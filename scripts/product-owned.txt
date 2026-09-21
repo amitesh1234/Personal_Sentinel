@@ -1,0 +1,15 @@
+requirements/
+tasks/
+tests/acceptance/
+logs/product/
+docs/
+scripts/
+lib/
+hooks/
+setup/
+.agents/
+checks.sh
+ralph.sh
+factory.conf
+constitution.md
+.card-reqs
