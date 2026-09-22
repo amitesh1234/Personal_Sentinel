@@ -149,3 +149,13 @@ trim_status() {   # trim_status <file>
   cat "$tmp" > "$file" || { rm -f "$tmp"; fail "trim_status: could not write '$file'"; }
   rm -f "$tmp"
 }
+
+# --- signal regexes ---------------------------------------------------
+# Defined ONCE, here, because ralph.sh greps for these and status-lint.sh
+# validates them. When the two files carried their own patterns they
+# disagreed on whether a signal is a bullet — the loop matched a bare line
+# start, the lint expected "- [ASSUME...]" — so a correctly-formatted
+# assumption blocked the round it was supposed to merely annotate.
+# Both spellings are accepted; the bullet form is what the template shows.
+export SIGNAL_CLARIFY_RE='^-?[[:space:]]*\[CLARIFY:'
+export SIGNAL_ASSUME_RE='^-?[[:space:]]*\[ASSUME:'

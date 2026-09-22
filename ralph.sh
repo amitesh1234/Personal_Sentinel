@@ -1,0 +1,187 @@
+#!/usr/bin/env bash
+# ============================================================================
+#  ralph.sh — the per-task loop
+#
+#  while ! ./checks.sh; do  <fresh claude session>  done
+#
+#  Fresh context every round. Progress lives in STATUS.md and git, NEVER in a
+#  context window — so a session can die at any moment and lose nothing.
+#
+#  EVERY EXIT PATH NOTIFIES AND STOPS. No exit path retries in silence: a loop
+#  that quietly tries again is a loop that burns quota on an unsatisfiable
+#  check while you assume it is working.
+#
+#  Human-owned. The worker cannot edit this file (product-owned, gate 8).
+# ============================================================================
+set -uo pipefail
+
+ROOT="$(cd "$(dirname "$0")" && pwd)"
+cd "$ROOT" || exit 1
+# shellcheck source=scripts/lib.sh
+. "$ROOT/scripts/lib.sh"
+# shellcheck source=factory.conf
+. ./factory.conf
+
+# An unset signal regex would make `grep -E ""` match EVERY line, so the loop
+# would see a [CLARIFY] on any STATUS.md and refuse to start. Fail loudly.
+if [ -z "${SIGNAL_CLARIFY_RE:-}" ] || [ -z "${SIGNAL_ASSUME_RE:-}" ]; then
+  fail "signal regexes missing from scripts/lib.sh"
+fi
+
+ID="${1:?usage: ralph.sh <task-id> [--resume]}"
+RESUME="${2:-}"
+LOG="logs/ralph-$ID.log"
+SENTINEL=".hardcap"
+mkdir -p logs
+
+notify() {  # never let a broken notifier swallow a task's exit path
+  ./lib/notify.sh "$ID" "$1" "${2:-}" || echo "warn: notify failed ($1)" >&2
+}
+
+# ---------------------------------------------------------------------------
+# [CLARIFY] resolution — finding B8
+#
+# The loop halts whenever STATUS.md carries a [CLARIFY]. Nothing in the
+# original design said who CLEARS it, and STATUS.md is delivery-owned so the
+# human editing it falls outside the ownership matrix. Result: the one task
+# that raises a clarification would exit on round 1 forever, costing both the
+# "agent asked a question" criterion and the "task merged" one.
+#
+# So: the human answers in answers/<ID>.md (product-owned) and relaunches with
+# --resume. Only --resume clears the line, and only when an answer exists.
+# ---------------------------------------------------------------------------
+clarify_line() { grep -nE "$SIGNAL_CLARIFY_RE" STATUS.md 2>/dev/null | head -1; }
+
+if [ -n "$(clarify_line)" ]; then
+  if [ "$RESUME" != "--resume" ]; then
+    echo "A [CLARIFY] is open on this task:" >&2
+    clarify_line >&2
+    echo "Answer it in answers/$ID.md, then relaunch with: ./ralph.sh $ID --resume" >&2
+    exit 1
+  fi
+  [ -f "answers/$ID.md" ] || {
+    echo "--resume needs answers/$ID.md. Refusing to clear a question nobody answered." >&2
+    exit 1; }
+  # Fold the answer into Assumptions and drop the question. Idempotent: the
+  # [CLARIFY] line is gone after the first run, so a second --resume is a no-op.
+  ans="$(sed 's/^/  /' "answers/$ID.md")"
+  # A LITERAL awk regex, not a dynamic one: awk reads "\\[" in a -v variable
+  # as a plain "[", which builds the invalid pattern "[CLARIFY:" and kills the
+  # rewrite mid-file. demo/t/s10-ralph.sh asserts this spelling and the grep
+  # one in lib.sh agree on the same fixtures.
+  awk -v a="$ans" '
+    /^-?[[:space:]]*\[CLARIFY:/ { next }
+    /^### Assumptions/ { print; print "- answered (see answers/): "; print a; next }
+    { print }' STATUS.md > STATUS.md.tmp && mv STATUS.md.tmp STATUS.md
+  echo "cleared the [CLARIFY]; resuming task $ID"
+fi
+
+rm -f "$SENTINEL"      # a sentinel left by a previous run must never be acted on twice
+
+i=0; soft=0; restarts=0; stalled=0
+# grep -c prints 0 AND returns 1 on no match, so `|| echo 0` would yield
+# "0\n0" and every arithmetic comparison below would fail.
+done_count() { local n; n=$(grep -c '^- \[[xX]\]' STATUS.md 2>/dev/null); echo "${n:-0}"; }
+prev_done=$(done_count)
+prev_head=$(git rev-parse HEAD 2>/dev/null || echo none)
+
+while ! ./checks.sh >>"$LOG" 2>&1; do
+
+  # B9 — status-lint runs BEFORE the round, not after. Without it nothing
+  # enforces the anchors in Rejected approaches, gate 10's carry-forward check
+  # finds nothing to carry, and the whole task-log discipline degrades to a
+  # no-op with every test still green.
+  if ! ./scripts/status-lint.sh STATUS.md >>"$LOG" 2>&1; then
+    notify failed "$(tail -30 "$LOG")"
+    echo "STATUS.md failed its lint — fix the schema before continuing" >&2
+    exit 1
+  fi
+
+  i=$((i + 1))
+  echo "── round $i/$MAX_ITER ──"
+
+  # S3 — bound the call itself. The wall-clock check below runs AFTER the
+  # model returns, so without this one hung session holds the loop open
+  # indefinitely: precisely the never-terminating session this design exists
+  # to avoid.
+  out=$(FACTORY_CARD_ID="$ID" FACTORY_ITER="$i" \
+        timeout "$MAX_SECONDS" claude -p "$(cat .agents/roles/work.md)
+
+Task: $ID
+Requirements claimed: $(cat .card-reqs)
+Your brief: $(find tasks -name "$ID-*.md" -print -quit 2>/dev/null)
+
+Read STATUS.md first. Run ./checks.sh. Commit when it passes." \
+        --output-format json 2>>"$LOG")
+  rc=$?
+
+  # B6 — the hook writes .hardcap before exiting 2, which is the only way this
+  # loop can learn the context cap was hit: the hook runs inside the claude
+  # subprocess and we see nothing but an exit code and possibly no JSON.
+  if [ -f "$SENTINEL" ]; then
+    hc_iter=$(sed -n 's/^iter=//p' "$SENTINEL" | head -1)
+    rm -f "$SENTINEL"
+    if [ "${hc_iter:-1}" = "1" ]; then
+      # Round 1 has the smallest STATUS.md this task will ever have. If that
+      # does not fit, nothing downstream gets cheaper — retrying is paying
+      # twice for the same answer.
+      notify too-big "hard cap on round 1 — this task should have been three tasks"
+      exit 1
+    fi
+    now_done=$(done_count)
+    if [ "$now_done" -gt "$prev_done" ] && [ "$restarts" -lt 2 ]; then
+      restarts=$((restarts + 1)); prev_done=$now_done
+      echo "hard cap, but Done grew — restarting fresh from STATUS.md ($restarts/2)"
+      continue
+    fi
+    notify too-big "hard cap with no progress, restart budget spent"
+    exit 1
+  fi
+
+  if [ "$rc" -eq 124 ]; then notify timeout "no response within ${MAX_SECONDS}s"; exit 1; fi
+  if [ "$rc" -ne 0 ]; then notify failed "$(tail -30 "$LOG")"; exit 1; fi
+
+  used=$(jq -e '.usage.input_tokens + .usage.output_tokens' <<<"$out" 2>/dev/null) || {
+    notify failed "claude returned no parseable usage — see $LOG"; exit 1; }
+
+  # [CLARIFY] — stop immediately and put the question itself on the phone.
+  q="$(grep -E "$SIGNAL_CLARIFY_RE" STATUS.md 2>/dev/null | head -1)"
+  if [ -n "$q" ]; then notify clarify "$q"; exit 1; fi
+
+  # S4 — an [ASSUME] is a merge blocker, not a stop. Surface it and continue.
+  a="$(grep -E "$SIGNAL_ASSUME_RE" STATUS.md 2>/dev/null | head -1)"
+  [ -n "$a" ] && notify clarify "assumption recorded, acknowledge before merge: $a"
+
+  # Soft token cap: one spike is fine, two consecutively means the task is
+  # too big for one context and no amount of retrying changes that.
+  if [ "$used" -gt "$SOFT_TOKENS" ]; then
+    soft=$((soft + 1)); trim_status STATUS.md
+    if [ "$soft" -ge 2 ]; then
+      notify too-big "two rounds over ${SOFT_TOKENS} tokens — split this task"; exit 1
+    fi
+  else
+    soft=0
+  fi
+
+  # DEC-1 — stop early when nothing is moving. "Stuck" and "slow" need
+  # different responses from you, and telling them apart costs four lines.
+  now_done=$(done_count)
+  now_head=$(git rev-parse HEAD 2>/dev/null || echo none)
+  if [ "$now_done" -le "$prev_done" ] && [ "$now_head" = "$prev_head" ]; then
+    stalled=$((stalled + 1))
+    if [ "$stalled" -ge 2 ]; then
+      notify stalled "$(tail -30 "$LOG")"; exit 1
+    fi
+  else
+    stalled=0
+  fi
+  prev_done=$now_done; prev_head=$now_head
+
+  if [ "$i" -ge "$MAX_ITER" ]; then
+    notify failed "$(tail -30 "$LOG")"; exit 1
+  fi
+done
+
+git push origin "HEAD:refs/heads/feature/$ID" >>"$LOG" 2>&1 || true
+notify pr "task $ID passed ./checks.sh — branch feature/$ID is ready for review"
+echo "PASS — task $ID is ready for review"

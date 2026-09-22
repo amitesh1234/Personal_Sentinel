@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# ============================================================================
+#  A fake `claude` binary. Put demo/stub first on PATH and ralph.sh drives
+#  this instead of the real model.
+#
+#  This exists so the loop can be TESTED. Without it, every ralph.sh assertion
+#  costs real quota and real minutes — which means in practice they would not
+#  be written, and the loop's failure paths are exactly where the bugs live.
+#
+#  Behaviour is driven by the environment:
+#    STUB_ACTION  none|progress|clarify|assume|hardcap|hang|garbage|fix
+#    STUB_TOKENS  what to report as usage (default 1000)
+#    STUB_EXIT    exit code to return (default 0)
+# ============================================================================
+set -uo pipefail
+
+ACTION="${STUB_ACTION:-none}"
+TOKENS="${STUB_TOKENS:-1000}"
+
+case "$ACTION" in
+  progress)
+    # Look busy: one more Done item, with a plausible SHA so status-lint passes.
+    sha=$(git rev-parse --short=9 HEAD 2>/dev/null || echo abcdef123)
+    awk -v s="$sha" '/^### Remaining/ && !d {
+        print "- [x] stub step — commit " s; d=1 } { print }' STATUS.md > .s && mv .s STATUS.md
+    ;;
+  clarify)
+    awk '/^### Blocked/ { print; print "- [CLARIFY:P1:REQ-000] Stub needs a decision."; b=1; next }
+         b && /^- none$/ { b=0; next } { print }' STATUS.md > .s && mv .s STATUS.md
+    ;;
+  assume)
+    awk '/^### Assumptions/ { print; print "- [ASSUME:P2:REQ-000] Stub filled a gap."; a=1; next }
+         a && /^- none$/ { a=0; next } { print }' STATUS.md > .s && mv .s STATUS.md
+    ;;
+  hardcap)
+    # Impersonate the PreCompact hook: write the sentinel ralph.sh reads.
+    printf 'iter=%s\ntokens=%s\n' "${FACTORY_ITER:-1}" "$TOKENS" > .hardcap
+    exit 2
+    ;;
+  hang)    sleep 600 ;;
+  garbage) printf 'not json at all\n'; exit 0 ;;
+  fix)
+    # Make the oracle pass: satisfy whatever the task was failing on.
+    rm -f src/broken.py
+    ;;
+esac
+
+printf '{"usage":{"input_tokens":%s,"output_tokens":0}}\n' "$TOKENS"
+exit "${STUB_EXIT:-0}"
