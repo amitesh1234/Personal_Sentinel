@@ -1,0 +1,6 @@
+src/
+tests/unit/
+knowledge/
+logs/tasks/
+STATUS.md
+CLAUDE.md

@@ -13,3 +13,4 @@ ralph.sh
 factory.conf
 constitution.md
 .card-reqs
+demo/

@@ -112,6 +112,7 @@ lib/
 hooks/
 setup/
 .agents/
+demo/
 checks.sh
 ralph.sh
 factory.conf
@@ -138,6 +139,61 @@ def test_req_000_baseline_repository_is_sound() -> None:
     assert True
 PY
 
+# --- baseline task log, so gate 10 passes on a fresh main -------------
+# Gate 10 demands a logs/tasks/<NNNN>-<slug>.md for the task named in
+# .card-reqs. The baseline task REQ-000 is a real task by that gate's reckoning,
+# so it gets a real record — written out in full rather than generated, because
+# scripts/handover.sh new derives commits and files_changed from git and there
+# is no history yet at scaffold time.
+#
+# index.md is the ONLY hand-written index that will ever exist here: every later
+# regeneration comes from scripts/handover.sh index, and gate 10's H15 fails the
+# moment this line and that regeneration disagree.
+[ -f logs/tasks/0000-baseline.md ] || cat > logs/tasks/0000-baseline.md <<'LOG'
+---
+type: Handover
+card: "0000"
+title: Baseline scaffold
+req_ids: [REQ-000]
+branch: main
+commits: []
+files_changed: 0
+status: scaffolded
+---
+
+## What changed
+setup/scaffold.sh created the invariant factory structure inside this
+repository: requirements/, tasks/, logs/, docs/, knowledge/, src/ and both test
+trees, plus factory.conf and the baseline REQ-000 acceptance test that makes
+`checks.sh` green on a fresh main meaningful from the first commit.
+
+## Why this approach
+Everything lives in one git repository because a second location is a second
+source of truth that can disagree with git, needs backing up, can be down, and
+produces rows that never appear in a PR diff. The per-project variation is
+confined to factory.conf so that checks.sh stays byte-identical everywhere.
+
+## Rejected approaches
+- none
+
+## Requirements satisfied
+- REQ-000 → tests/acceptance/baseline/test_req_000.py
+
+## Assumptions made
+- none
+
+## Knowledge docs touched
+- none
+
+## Watch out for
+This log describes the scaffold itself, not a piece of product work. It exists
+so that task 0000 satisfies gate 10 exactly as every later task must, rather
+than gate 10 carrying a special case for the first commit — a gate with an
+exemption is a gate with a route around it.
+LOG
+[ -f logs/tasks/index.md ] || \
+  printf -- '- 0000 · Baseline scaffold · REQ-000 · scaffolded\n' > logs/tasks/index.md
+
 # A fresh src/ with no .py files makes `mypy src` fail with "there are no
 # .py[i] files in directory" — gate 2 red on a brand-new project. Seed a
 # trivial typed module so gates 1-3 have something real to check.
@@ -159,6 +215,36 @@ collected) on a fresh repo, so exit 5 always means collection genuinely broke.""
 def test_baseline_collection_works() -> None:
     assert True
 PY
+
+# STATUS.md must exist from the first commit. Gate 10's H11 compares the task
+# log against STATUS.md's rejected approaches — and cannot fire at all when the
+# file is absent, which would be a route around the gate's most important check
+# for anyone willing to delete it.
+[ -f STATUS.md ] || cat > STATUS.md <<'MD'
+# STATUS.md
+
+### Card
+CARD-0000 · REQ-000
+
+### Done
+
+### Remaining
+- [ ] nothing yet
+
+### Rejected approaches
+<!-- NEVER trimmed. Every entry must name an OBSERVABLE failure: a test name,
+     a file:line, or an error string. "didn't work" fails the lint. -->
+- none
+
+### Assumptions
+- none
+
+### Blocked
+- none
+
+### Next single action
+Nothing in progress.
+MD
 
 [ -f .gitignore ] || printf '__pycache__/\n*.pyc\n.venv/\n.pytest_cache/\n.hardcap\nnode_modules/\n' > .gitignore
 

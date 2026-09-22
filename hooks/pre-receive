@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# ============================================================================
+#  pre-receive — push protection for the bare remote.  ONLY THE HUMAN MERGES.
+#
+#  Invariant 2 was enforced by nothing but the fact that ralph.sh happens to
+#  push a feature branch. A branch name is a convention; this is a gate.
+#  Audit finding B4.
+#
+#  Policy, in one sentence: a restricted user may only fast-write refs under
+#  refs/heads/feature/, and may delete nothing.
+#
+#  WHO IS PUSHING comes from `id -un` and nothing else. Over a local transport
+#  git runs receive-pack as the pushing user, so this is the kernel's opinion,
+#  not the pusher's. Anything the pusher could set — an environment variable,
+#  a global git config — would be an agent-controlled kill switch, which is
+#  the same defect as BASE_REF (audit B1).
+#
+#  The two lists live in the BARE REPO's config and are read with --local for
+#  that reason: ~/.gitconfig belongs to the pusher, and `git config --get-all`
+#  without --local would read it.
+#
+#    factory.restricted   always restricted, whatever else says (delivery)
+#    factory.admin        may push anything (root, product, the human)
+#
+#  Neither set = everyone restricted. Default deny.
+#
+#  This hook is policy. The ENFORCEMENT underneath it is filesystem: the bare
+#  repo's directories are sticky and its refs are not group-writable, so a
+#  pusher who bypasses git entirely (`git push --receive-pack=...`) still
+#  cannot replace refs/heads/main. See setup/30-remote.sh.
+# ============================================================================
+set -uo pipefail
+
+PUSHER="$(id -un 2>/dev/null || echo unknown)"
+ZERO='0000000000000000000000000000000000000000'
+
+in_list() {       # in_list <name> <config-key>
+  git config --local --get-all "$2" 2>/dev/null | tr ',' ' ' | tr ' ' '\n' | grep -qx "$1"
+}
+
+reject() {        # reject <ref> <why>
+  echo "pre-receive: REJECTED $1" >&2
+  echo "pre-receive: $2" >&2
+  echo "pre-receive: '$PUSHER' may push refs/heads/feature/* only. Only the human merges." >&2
+  exit 1
+}
+
+if in_list "$PUSHER" factory.restricted; then
+  ADMIN=0
+elif in_list "$PUSHER" factory.admin; then
+  ADMIN=1
+else
+  ADMIN=0
+fi
+
+while read -r _old new ref; do
+  [ -n "${ref:-}" ] || continue
+  [ "$ADMIN" -eq 1 ] && continue
+  case "$ref" in
+    refs/heads/feature/*) ;;
+    *) reject "$ref" "only refs/heads/feature/* is open to this account" ;;
+  esac
+  [ "$new" = "$ZERO" ] && reject "$ref" "deleting a ref destroys the audit trail"
+done
+
+exit 0

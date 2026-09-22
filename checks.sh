@@ -158,4 +158,25 @@ fi
 step "9  context budgets"
 ./scripts/check-doc-budgets.sh || fail "a doc is over its token budget"
 
+# ---------------------------------------------------------------------------
+# 10. THE TASK LOG
+#
+#     STATUS.md dies at merge and knowledge/ keeps no history, so without this
+#     gate nothing records what a task TRIED and rejected. That is the most
+#     expensive thing this system can lose: a dead end costs the next task the
+#     full token price of walking into it again, and the data cannot be
+#     backfilled — the anchor tests/unit/test_session.py:88 exists in the
+#     agent's head for about four minutes.
+#
+#     Deterministic: greps, parses and git queries. NO MODEL SCORES THIS FILE.
+#     A summary's failure mode is not verbosity, it is plausibility — it reads
+#     well and omits the dead end — so a judge here would be the correlated
+#     judge all over again, at the one place it would be hardest to notice.
+#
+#     Paid on every round of every task forever, so its cost is measured
+#     (S15.31) rather than assumed: file parsing and a handful of git queries.
+# ---------------------------------------------------------------------------
+step "10 task log"
+./scripts/check-handover.sh || fail "this task's log in logs/tasks/ is missing, incomplete, or drops something STATUS.md recorded"
+
 echo; echo "PASS — mergeable"

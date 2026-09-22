@@ -20,7 +20,8 @@ proj() {
   cp "$ROOT/checks.sh" "$P/"
   mkdir -p "$P/scripts"
   cp "$ROOT/scripts/lib.sh" "$ROOT/scripts/check-okf-freshness.sh" \
-     "$ROOT/scripts/check-doc-budgets.sh" "$P/scripts/"
+     "$ROOT/scripts/check-doc-budgets.sh" "$ROOT/scripts/check-handover.sh" \
+     "$P/scripts/"
   : > "$P/scripts/quarantine.txt"
   : > "$P/constitution.md"; : > "$P/CLAUDE.md"; : > "$P/knowledge/index.md"
   # Everything silenced: this function's ONLY stdout is the path. git prints

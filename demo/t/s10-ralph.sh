@@ -16,7 +16,8 @@ proj() {
   cp "$ROOT/checks.sh" "$ROOT/ralph.sh" "$P/"
   mkdir -p "$P/scripts" "$P/lib" "$P/.agents/roles" "$P/answers"
   cp "$ROOT"/scripts/lib.sh "$ROOT"/scripts/check-okf-freshness.sh \
-     "$ROOT"/scripts/check-doc-budgets.sh "$ROOT"/scripts/status-lint.sh "$P/scripts/"
+     "$ROOT"/scripts/check-doc-budgets.sh "$ROOT"/scripts/status-lint.sh \
+     "$ROOT"/scripts/check-handover.sh "$ROOT"/scripts/handover.sh "$P/scripts/"
   cp "$ROOT/.agents/roles/work.md" "$P/.agents/roles/"
   cp "$ROOT/STATUS.md" "$P/"
   : > "$P/scripts/quarantine.txt"; : > "$P/constitution.md"
