@@ -1,0 +1,161 @@
+#!/usr/bin/env bash
+# ============================================================================
+#  checks.sh — THE ORACLE
+#
+#  One per repo. IDENTICAL for every task. Edited only by a human.
+#  Exit 0 means "mergeable". Nothing else in this system decides that.
+#
+#  It is EXECUTED, never read into a context window, so it has no size limit.
+#  It behaves differently per task only because it READS per-task inputs:
+#     .card-reqs             the REQ-IDs this task claims
+#     tests/acceptance/**    globbed, never listed here
+#     factory.conf           the per-project gate commands
+#     scripts/product-owned.txt  the paths a worker may not touch
+#
+#  NO LLM CALL, EVER. No network. No secrets. An agent-judged gate would
+#  reintroduce the correlated judge at the one place this must be deterministic.
+# ============================================================================
+
+# -e  stop at the first failure — a gate that keeps going is not a gate
+# -u  an unset variable is a bug, not an empty string
+# -o pipefail  without it `failing_test | tee log` reports success and the
+#              oracle passes forever
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")" && pwd)"
+cd "$ROOT"
+# shellcheck source=scripts/lib.sh
+. "$ROOT/scripts/lib.sh"
+
+# Per-project gate commands. checks.sh is byte-identical in every repo;
+# this file is not. Same principle as .card-reqs: the script is fixed, its
+# inputs vary. factory.conf is product-owned, so a worker cannot weaken a gate.
+[ -f factory.conf ] || fail "factory.conf is missing — run setup/scaffold.sh"
+# shellcheck source=factory.conf
+. ./factory.conf
+
+# BASE is hardcoded inside base_ref(). It is NEVER read from the environment:
+# ralph.sh runs as `delivery` and spawns this script, so a trusted env var
+# would be an agent-controlled kill switch for gates 8 and 9. Finding B1.
+BASE="$(base_ref)" || BASE=""
+
+# The REQ-IDs this task claims. Stamped into the worktree; the worker cannot
+# edit it (product-owned, and gate 8 guards it).
+[ -f .card-reqs ] || fail ".card-reqs is missing — this worktree was never stamped"
+CARD_REQS="$(tr -d '\r' < .card-reqs | tr '\n' ' ')"
+[ -n "${CARD_REQS// /}" ] || fail ".card-reqs is empty — no task claims any requirement"
+
+# ---------------------------------------------------------------------------
+# 1-3. BUILD / TYPECHECK / LINT
+#      Cheapest first, so a broken build fails in seconds rather than after a
+#      five-minute test run.
+# ---------------------------------------------------------------------------
+step "1  build"      ; eval "$BUILD_CMD"     || fail "build"
+step "2  typecheck"  ; eval "$TYPECHECK_CMD" || fail "typecheck"
+step "3  lint"       ; eval "$LINT_CMD"      || fail "lint"
+
+# ---------------------------------------------------------------------------
+# 4. UNIT TESTS — owned by the worker. Fast, narrow, freely editable.
+# ---------------------------------------------------------------------------
+step "4  unit tests" ; eval "$UNIT_CMD"      || fail "unit tests"
+
+# ---------------------------------------------------------------------------
+# 5. ACCEPTANCE TESTS — owned by QA, written BEFORE the code.
+#
+#    GLOBBED, not listed. That is why QA needs no write access to this file:
+#    registering a test is adding a file. A permission removed beats a
+#    permission enforced.
+#
+#    THE FULL SUITE RUNS, not just this task's requirements. That is how a
+#    task breaking something it does not own gets caught.
+#
+#    Quarantined tests are skipped explicitly and visibly. One flaky test in
+#    the gate turns the oracle into a coin flip, and everything rests on it.
+# ---------------------------------------------------------------------------
+step "5  acceptance tests"
+QUAR=scripts/quarantine.txt
+DESELECT=()
+if [ -s "$QUAR" ]; then
+  while IFS= read -r q; do
+    [ -n "$q" ] || continue
+    case "$q" in \#*) continue;; esac
+    echo "  SKIP (quarantined): $q"
+    DESELECT+=(--deselect "$q")
+  done < "$QUAR"
+fi
+pytest "$ACCEPT_DIR" -q "${DESELECT[@]+"${DESELECT[@]}"}" || fail "acceptance tests"
+
+# ---------------------------------------------------------------------------
+# 6. REQ-ID COVERAGE  <- the gate that makes this different from normal CI
+#
+#    Every requirement the task claims must have an acceptance test naming it.
+#    Without this an agent can implement two of three requirements, watch
+#    every existing test pass, and open a green PR. That is precisely the
+#    failure that gets discovered in production.
+#
+#    A quarantined test does NOT count as coverage: gate 5 skipped it, so the
+#    requirement has zero executed verification and "covered" would be a lie.
+# ---------------------------------------------------------------------------
+step "6  REQ-ID coverage"
+for r in $CARD_REQS; do
+  # --include restricts the search to real test sources. Without it a stale
+  # __pycache__/*.pyc from a since-deleted test satisfies the gate, and a
+  # requirement with no live test reports as covered.
+  hit=$(grep -rlsI --include="$ACCEPT_PATTERN" -- "$r" "$ACCEPT_DIR" 2>/dev/null || true)
+  [ -n "$hit" ] || fail "$r is claimed by this task but no acceptance test names it"
+  live=""
+  for f in $hit; do
+    grep -qF -- "$f" "$QUAR" 2>/dev/null || live="$f"
+  done
+  [ -n "$live" ] || fail "$r is claimed by this task but its only acceptance test is quarantined"
+  echo "  ok   $r covered by $live"
+done
+
+# ---------------------------------------------------------------------------
+# 7. DOC FRESHNESS
+# ---------------------------------------------------------------------------
+step "7  knowledge doc freshness"
+./scripts/check-okf-freshness.sh || fail "a knowledge doc is older than the code it describes"
+
+# ---------------------------------------------------------------------------
+# 8. PATH GUARD  <- this file guards itself
+#
+#    A worker may not touch requirements/, tests/acceptance/, tasks/ or this
+#    script. If it could, the cheapest route to a green build is deleting the
+#    failing assertion. Because only a human can edit this file, the guarantee
+#    holds.
+#
+#    The forbidden list is READ FROM scripts/product-owned.txt — the same file
+#    setup/10-ownership.sh chowns from. One list, two consumers, so the
+#    filesystem boundary and this gate cannot drift apart. Finding B3.
+# ---------------------------------------------------------------------------
+step "8  path guard"
+if [ -z "$BASE" ]; then
+  echo "  (no commits yet — nothing to diff against)"
+else
+  [ -f scripts/product-owned.txt ] || fail "scripts/product-owned.txt is missing"
+  changed="$(git diff --name-only "$BASE"...HEAD)"
+  viol=""
+  while IFS= read -r owned; do
+    [ -n "$owned" ] || continue
+    case "$owned" in \#*) continue;; esac
+    while IFS= read -r f; do
+      [ -n "$f" ] || continue
+      case "$f" in "$owned"*) viol="$viol  $f (owned: $owned)"$'\n';; esac
+    done <<< "$changed"
+  done < scripts/product-owned.txt
+  if [ -n "$viol" ]; then
+    echo "FAIL: this task modified paths it does not own:" >&2
+    printf '%s' "$viol" >&2
+    exit 1
+  fi
+  echo "  ok   no forbidden path modified"
+fi
+
+# ---------------------------------------------------------------------------
+# 9. CONTEXT BUDGETS
+# ---------------------------------------------------------------------------
+step "9  context budgets"
+./scripts/check-doc-budgets.sh || fail "a doc is over its token budget"
+
+echo; echo "PASS — mergeable"

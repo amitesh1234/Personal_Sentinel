@@ -73,7 +73,7 @@ contains "S3.10 failure says the timestamp is unparseable" "unparseable" "$out"
 # git mv: the resource is renamed on this branch and the doc predates it.
 # Without --follow the renamed path reports no history and silently passes.
 (
-  cd "$FIX"
+  cd "$FIX" || exit 1
   git checkout -q -b feature/rename
   git mv src/gadget.py src/gizmo.py
   sed -i 's|resource: src/gadget.py|resource: src/gizmo.py|' knowledge/modules/gadget.md

@@ -15,7 +15,7 @@ bytes() { head -c "$1" /dev/zero | tr '\0' 'x' > "$2"; }
 
 setup() {  # a fresh fixture repo with a committed main to ratchet against
   local d="$1"
-  rm -rf "$d"; mkdir -p "$d/knowledge"; cd "$d"
+  rm -rf "$d"; mkdir -p "$d/knowledge"; cd "$d" || exit 1
   git init -q -b main
   git config user.email f@t; git config user.name f
   : > knowledge/index.md; : > CLAUDE.md; : > constitution.md
@@ -68,7 +68,7 @@ setup "$TMP/e"; rm -rf knowledge
 exits "S2.15 no knowledge/ at all → passes, nullglob handled" 0 "$G"
 
 # A repo with no commits has nothing to ratchet against. 9a must still apply.
-rm -rf "$TMP/f"; mkdir -p "$TMP/f/knowledge"; cd "$TMP/f"; git init -q -b main
+rm -rf "$TMP/f"; mkdir -p "$TMP/f/knowledge"; cd "$TMP/f" || exit 1; git init -q -b main
 bytes 3204 knowledge/big.md
 out=$("$G" 2>&1); rc=$?
 eq       "S2.16 no commits yet → 9a still enforced" 1 "$rc"
@@ -83,7 +83,7 @@ bytes 14400 knowledge/index.md
 out=$(BASE_REF=nonexistent-ref "$G" 2>&1); rc=$?
 eq  "S2.18 BASE_REF=garbage cannot disable the ratchet (finding B1)" 1 "$rc"
 
-cd "$ROOT"
+cd "$ROOT" || exit 1
 hits=$(grep -cE 'claude|anthropic|curl|wget|http' "$G" || true)
 eq  "S2.19 gate 9 makes no network or model call" 0 "$hits"
 

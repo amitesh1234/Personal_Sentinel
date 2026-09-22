@@ -100,3 +100,52 @@ base_ref() {
   fi
   fail "cannot resolve base ref '$base' in a repository that has commits"
 }
+
+# --- STATUS.md trimming -----------------------------------------------
+# Called when the soft token cap is breached. Collapses `### Done` to a single
+# count line and leaves every other section exactly as it was.
+#
+# `### Rejected approaches` IS NEVER TRIMMED, UNDER ANY CIRCUMSTANCE.
+# Done items are cheap to lose: the commits are still in git. A dead end is
+# not — nothing else records it, and the next round would pay the full token
+# cost of walking into it again. Trimming the wrong section here is the most
+# expensive mistake this file can make.
+#
+# Idempotent: the count line it writes is recognised on the next run and its
+# count carried forward, so trimming twice gives the same file as trimming
+# once (and a later trim adds new items to the existing count).
+trim_status() {   # trim_status <file>
+  local file="$1" tmp
+  [ -f "$file" ] || fail "trim_status: no file at '$file'"
+  tmp=$(mktemp) || fail "trim_status: cannot create a temp file"
+
+  # Two passes over one buffer: the count is only known at the end, but the
+  # count line replaces the FIRST collapsed item so it keeps its position.
+  awk '
+    {
+      line[NR] = $0
+      if ($0 ~ /^### /) { sec = $0; sub(/[[:space:]]+$/, "", sec); sec = substr(sec, 5) }
+      if (sec == "Done") {
+        if ($0 ~ /^- \[[xX]\] /) {
+          drop[NR] = 1; n++
+        } else if ($0 ~ /^- [0-9]+ items? completed \(trimmed\)$/) {
+          drop[NR] = 1
+          m = $0; sub(/^- /, "", m); sub(/ .*$/, "", m); n += m + 0
+        }
+        if (drop[NR] && !first) first = NR
+      }
+    }
+    END {
+      for (i = 1; i <= NR; i++) {
+        if (i == first) { printf "- %d items completed (trimmed)\n", n; continue }
+        if (drop[i]) continue
+        print line[i]
+      }
+    }
+  ' "$file" > "$tmp" || { rm -f "$tmp"; fail "trim_status: could not rewrite '$file'"; }
+
+  # Copy back rather than mv: keeps the original inode, mode and owner, which
+  # matters when the loop runs as one user and the repo is owned by another.
+  cat "$tmp" > "$file" || { rm -f "$tmp"; fail "trim_status: could not write '$file'"; }
+  rm -f "$tmp"
+}

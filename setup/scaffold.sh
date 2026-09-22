@@ -63,6 +63,7 @@ TOML
     LINT='ruff check src tests'
     UNIT='pytest tests/unit -q'
     AGLOB='tests/acceptance'
+    APAT='test_req_*.py'
     ;;
   node)
     mkdir -p src tests/unit tests/acceptance
@@ -71,6 +72,7 @@ TOML
     LINT='eslint .'
     UNIT='npm run test:unit -- --run'
     AGLOB='tests/acceptance'
+    APAT='req_*.test.ts'
     ;;
   *) echo "unknown --type: $TYPE" >&2; exit 1 ;;
 esac
@@ -86,6 +88,9 @@ TYPECHECK_CMD="$TYPECK"
 LINT_CMD="$LINT"
 UNIT_CMD="$UNIT"
 ACCEPT_DIR="$AGLOB"
+# Which files count as an acceptance test. Gate 6 matches ONLY these, so a
+# stale compiled artifact (.pyc) can never be mistaken for coverage.
+ACCEPT_PATTERN="$APAT"
 
 # Loop caps. A cap the agent can raise is not a cap.
 MAX_ITER=5
@@ -130,6 +135,28 @@ Acceptance criteria:
 
 
 def test_req_000_baseline_repository_is_sound() -> None:
+    assert True
+PY
+
+# A fresh src/ with no .py files makes `mypy src` fail with "there are no
+# .py[i] files in directory" — gate 2 red on a brand-new project. Seed a
+# trivial typed module so gates 1-3 have something real to check.
+mkdir -p src
+[ -f src/__init__.py ] || cat > src/__init__.py <<'PY'
+"""Product package."""
+
+
+def version() -> str:
+    return "0.1.0"
+PY
+
+mkdir -p tests/unit
+[ -f tests/unit/test_baseline.py ] || cat > tests/unit/test_baseline.py <<'PY'
+"""Baseline unit test: keeps `pytest tests/unit` from exiting 5 (no tests
+collected) on a fresh repo, so exit 5 always means collection genuinely broke."""
+
+
+def test_baseline_collection_works() -> None:
     assert True
 PY
 

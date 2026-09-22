@@ -1,0 +1,128 @@
+#!/usr/bin/env bash
+# ============================================================================
+#  lib/notify.sh — one-way Telegram notifier.
+#
+#  Usage: notify.sh <card-id> <reason> [excerpt-file-or-string]
+#  Reasons: clarify · stalled · failed · timeout · too-big · pr
+#
+#  ralph.sh calls this on EVERY exit path, always as `notify ... || true`.
+#  A broken notifier must never swallow a card failure, so: it is a child
+#  process (never sourced), every diagnostic goes to stderr, the network call
+#  is time-boxed, and the exit status is the caller's to discard.
+#
+#  The payload carries the card ID, the reason and the excerpt INLINE — the
+#  clarification question, or the tail of the failing output. The point is
+#  triage from a phone without opening anything.
+#
+#  DRY_RUN=1        print the exact payload, make no network call.
+#  NOTIFY_ENV_FILE  override the secret's path (tests only).
+# ============================================================================
+set -uo pipefail
+
+# shellcheck source-path=SCRIPTDIR
+# shellcheck source=../scripts/lib.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../scripts/lib.sh"
+
+MAX_LINES=30
+
+# Read one KEY=value out of the secret file WITHOUT sourcing it: a config file
+# that gets executed is a config file that can run anything.
+conf() {          # conf <file> <key>
+  sed -nE "s/^[[:space:]]*(export[[:space:]]+)?$2=[\"']?([^\"']*)[\"']?[[:space:]]*$/\2/p" "$1" | tail -n 1
+}
+
+# Telegram MarkdownV2 reserves 18 characters plus the backslash. One pass, so
+# the backslashes this inserts are not themselves re-escaped.
+esc() { sed -e 's/[]\[_*()~`>#+=|{}.!-]/\\&/g'; }
+
+if [ "$#" -lt 2 ] || [ "$#" -gt 3 ]; then
+  fail "notify: usage: notify.sh <card-id> <reason> [excerpt-file-or-string]"
+fi
+card="$1"; reason="$2"; src="${3:-}"
+
+case "$reason" in
+  clarify) subject="CLARIFY — a question is blocking the card" ;;
+  stalled) subject="STALLED — two rounds with no progress" ;;
+  failed)  subject="FAILED — checks still red at the iteration cap" ;;
+  timeout) subject="TIMEOUT — the wall clock cap was reached" ;;
+  too-big) subject="TOO BIG — split this card" ;;
+  pr)      subject="PR OPEN — ready for review" ;;
+  *) fail "notify: unknown reason '$reason' (clarify stalled failed timeout too-big pr)" ;;
+esac
+
+# The path override is honoured ONLY in dry-run. ralph.sh runs as `delivery`
+# and invokes this script, so on a real send an env var would let the agent
+# redirect the notifier at a config it controls. Same reasoning as the oracle
+# refusing BASE_REF (audit finding B1): anything the caller can set, the
+# caller can weaponise.
+if [ "${DRY_RUN:-0}" = "1" ]; then
+  env_file="${NOTIFY_ENV_FILE:-$HOME/.config/factory/telegram.env}"
+else
+  env_file="$HOME/.config/factory/telegram.env"
+fi
+
+# A world-readable secret is a leaked secret. Refuse rather than warn: the
+# error is visible in the card's log, a warning would scroll past.
+if [ -r "$env_file" ] && [ "${DRY_RUN:-0}" != "1" ]; then
+  mode=$(stat -c '%a' "$env_file" 2>/dev/null || echo '')
+  case "$mode" in
+    600|400) ;;
+    '') ;;
+    *) fail "notify: '$env_file' is mode $mode — must be 600. chmod 600 it." ;;
+  esac
+fi
+if [ ! -r "$env_file" ]; then
+  fail "notify: cannot read the Telegram secret at '$env_file' — expected mode 0600 holding TELEGRAM_TOKEN and TELEGRAM_CHAT_ID"
+fi
+token=$(conf "$env_file" TELEGRAM_TOKEN)
+chat=$(conf "$env_file" TELEGRAM_CHAT_ID)
+# Never print $token, not even a prefix of it, on any path.
+if [ -z "$token" ]; then fail "notify: no TELEGRAM_TOKEN in '$env_file'"; fi
+if [ -z "$chat" ];  then fail "notify: no TELEGRAM_CHAT_ID in '$env_file'"; fi
+
+# Locked to one chat. An inherited TELEGRAM_CHAT_ID may confirm the configured
+# destination; it may never redirect to another one.
+if [ "${TELEGRAM_CHAT_ID:-$chat}" != "$chat" ]; then
+  fail "notify: refusing to send — requested chat ID '${TELEGRAM_CHAT_ID:-}' is not the configured one"
+fi
+
+tmp=$(mktemp -d) || fail "notify: cannot create a temp dir"
+trap 'rm -rf "$tmp"' EXIT
+
+if [ -f "$src" ] && [ -r "$src" ]; then
+  cat -- "$src" > "$tmp/raw"
+else
+  printf '%s\n' "$src" > "$tmp/raw"
+fi
+# grep -c '' counts a final unterminated line too, and exits 1 on an empty
+# file — harmless here, the substitution still yields 0.
+total=$(grep -c '' "$tmp/raw")
+note=""
+if [ "$total" -gt "$MAX_LINES" ]; then
+  note="truncated: showing the last $MAX_LINES lines of $total"
+fi
+
+{
+  printf '*%s*\n' "$subject"
+  printf 'card: %s\n' "$(printf '%s' "$card" | esc)"
+  printf 'reason: %s\n\n' "$(printf '%s' "$reason" | esc)"
+  if [ -n "$note" ]; then printf '%s\n' "$note"; fi
+  tail -n "$MAX_LINES" "$tmp/raw" | esc
+} > "$tmp/text"
+
+if [ "${DRY_RUN:-0}" = "1" ]; then
+  step "notify · DRY_RUN · no network call"
+  printf 'chat_id=%s\nparse_mode=MarkdownV2\ntext:\n' "$chat"
+  cat "$tmp/text"
+  exit 0
+fi
+
+# The token goes in the URL path, so it is fed through a 0600 curl config file
+# rather than argv — otherwise every `ps` on the box reads the secret.
+printf 'url = "https://api.telegram.org/bot%s/sendMessage"\n' "$token" > "$tmp/rc"
+if ! curl -sS --connect-timeout 5 --max-time 15 --config "$tmp/rc" \
+     --data-urlencode "chat_id=$chat" \
+     --data-urlencode "parse_mode=MarkdownV2" \
+     --data-urlencode "text@$tmp/text" -o /dev/null; then
+  fail "notify: Telegram send failed for card '$card' (reason '$reason')"
+fi
