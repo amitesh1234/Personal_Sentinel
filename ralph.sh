@@ -160,17 +160,22 @@ Read STATUS.md first. Run ./checks.sh. Commit when it passes." \
   if [ "$rc" -eq 124 ]; then notify timeout "no response within ${MAX_SECONDS}s"; exit 1; fi
   if [ "$rc" -ne 0 ]; then notify failed "$(tail -30 "$LOG")"; exit 1; fi
 
-  # ALL FOUR fields, not just input+output. A real round reports
-  # input_tokens=2 / output_tokens=8 while cache_read_input_tokens=15565 and
-  # cache_creation_input_tokens=5522 — nearly the whole context sits in the
-  # cache fields. Summing only input+output undercounts by three orders of
-  # magnitude, so the soft cap would never fire and "two rounds over budget →
-  # split this task" would be dead code. Caught by the first live call; no
-  # stub would have shown this.
-  used=$(jq -e '(.usage.input_tokens // 0) + (.usage.output_tokens // 0)
-              + (.usage.cache_creation_input_tokens // 0)
-              + (.usage.cache_read_input_tokens // 0)' <<<"$out" 2>/dev/null) || {
+  # The soft cap asks "is this task too big for ONE context?", so the measure
+  # is the LARGEST SINGLE TURN, not the round's total.
+  #
+  # Summing is wrong twice over. input_tokens alone is ~2 because the context
+  # arrives as cache_read/cache_creation — that undercounts by three orders of
+  # magnitude. But summing cache_read across turns OVER-counts just as badly:
+  # one `claude -p` makes many internal turns and each re-reads the same cached
+  # prefix, so a 20k context reported across 30 turns looks like 600k.
+  #
+  # .usage.iterations[] carries per-turn figures. Take the max.
+  used=$(jq -e '[ (.usage.iterations // [ .usage ])[]
+                  | (.input_tokens // 0) + (.cache_read_input_tokens // 0)
+                  + (.cache_creation_input_tokens // 0) + (.output_tokens // 0) ]
+                | max' <<<"$out" 2>/dev/null) || {
     notify failed "claude returned no parseable usage — see $LOG"; exit 1; }
+  echo "  round $i: peak context ${used} tokens (soft cap ${SOFT_TOKENS})" | tee -a "$LOG"
 
   # [CLARIFY] — stop immediately and put the question itself on the phone.
   q="$(grep -E "$SIGNAL_CLARIFY_RE" STATUS.md 2>/dev/null | head -1)"
