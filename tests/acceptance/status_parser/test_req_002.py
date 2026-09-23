@@ -11,7 +11,6 @@ Acceptance criteria:
 from pathlib import Path
 
 import pytest
-
 from factory.status import MissingSection, parse_status
 
 COMPLETE = """### Card
