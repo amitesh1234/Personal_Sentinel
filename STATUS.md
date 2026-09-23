@@ -7,7 +7,7 @@ already current.
 Linted by `scripts/status-lint.sh` before every round.
 
 ### Card
-CARD-0001 · REQ-001 REQ-002
+CARD-0000 · REQ-000
 
 ### Done
 <!-- every item needs a 7+ char commit SHA -->
