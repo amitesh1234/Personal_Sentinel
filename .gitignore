@@ -7,3 +7,4 @@ node_modules/
 demo/t/*.trash
 On branch*
 .ralph/
+.pending-tests/
