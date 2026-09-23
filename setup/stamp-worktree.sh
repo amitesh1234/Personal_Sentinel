@@ -19,7 +19,10 @@ set -euo pipefail
 ID="${1:?usage: stamp-worktree.sh <card-id> \"REQ-001 REQ-002\"}"
 REQS="${2:?needs the REQ-IDs this card claims}"
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
-WT="${WORKTREE_ROOT:-$(dirname "$REPO")/worktrees}/$ID"
+# Default to the INVOKING USER'S home. The repo's parent is the human's home
+# directory, which delivery can traverse but not write — the worker's
+# workspace belongs in the worker's own home.
+WT="${WORKTREE_ROOT:-$HOME/worktrees}/$ID"
 
 [ "$(id -un)" = delivery ] || echo "  warn: not running as delivery — the worktree will be owned by $(id -un)" >&2
 
