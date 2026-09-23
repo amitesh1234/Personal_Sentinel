@@ -113,7 +113,10 @@ def test_commented_out_heading_does_not_satisfy_the_requirement(tmp_path: Path) 
 def test_the_repo_status_file_parses(tmp_path: Path) -> None:
     """The real STATUS.md is the one input this parser must never choke on."""
     got = parse_status(Path(__file__).resolve().parents[2] / "STATUS.md")
-    assert "CARD-0001" in " ".join(got["Card"])
+    # NOT a specific card id: STATUS.md is transient working state and names
+    # whichever card is in flight, so asserting one couples this unit test to
+    # the repo's current moment. Assert the shape instead.
+    assert got["Card"], "Card section should name the card in flight"
 
 
 def test_missing_file_raises_oserror(tmp_path: Path) -> None:
