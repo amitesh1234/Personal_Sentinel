@@ -105,17 +105,33 @@ fi
 demo 9 "shellcheck -x clean on every shell file" lint_all
 
 # --- 10-13 -------------------------------------------------------------
-if [ -s measurements.csv ]; then
-  demo 10 "five real tasks merged"            bash -c 'git log --oneline --merges | head'
-  demo 13 "four numbers recorded per task"    cat measurements.csv
-else
-  for n in 10 11 12 13; do
-    say ""; say "## Criterion $n"
-    say ""; say "**NOT DEMONSTRATED** — \`measurements.csv\` is empty. Needs the five real tasks (S14)."
-    printf '  %-3s %s\n' "$n" "NOT DEMONSTRATED (no tasks run yet)"
+# Criteria 10-13 are COUNTED, not merely shown. An evidence file that marks a
+# criterion demonstrated on one merged task when it requires five is worse
+# than no evidence file — it reads as done.
+rows=$(( $(wc -l < measurements.csv) - 1 ))
+merges=$(git log --oneline --merges | grep -c 'Merge CARD-' || true)
+clean=$(awk -F, 'NR>1 && $7==0' measurements.csv | wc -l)
+clarified=$(awk -F, 'NR>1 && $8+0>=1' measurements.csv | wc -l)
+
+check() {  # check <n> <claim> <actual> <required> <detail>
+  say ""; say "## Criterion $1 — $2"; say ""
+  if [ "$3" -ge "$4" ]; then
+    say "**DEMONSTRATED** — $3 of $4 required. $5"
+    printf '  %-3s %s (%s/%s)\n' "$1" "$2" "$3" "$4"
+  else
+    say "**NOT YET** — $3 of $4 required. $5"
+    printf '  %-3s NOT YET (%s/%s) %s\n' "$1" "$3" "$4" "$2"
     MISSING=$((MISSING + 1))
-  done
-fi
+  fi
+}
+
+check 10 "five real tasks merged"                   "$merges"    5 "\`git log --merges\`"
+check 11 "three of five reached a PR unattended"    "$clean"     3 "interventions_after_launch == 0"
+check 12 "at least one task raised a [CLARIFY]"     "$clarified" 1 "clarifies_raised >= 1"
+check 13 "four numbers recorded per task"           "$rows"      5 "rows in measurements.csv"
+
+say ""; say "### measurements.csv"; say ""; say '```'
+cat measurements.csv >> "$OUT"; say '```'
 
 say ""; say "---"; say ""
 say "Generated in $((SECONDS - START))s. **$MISSING criteria not yet demonstrated.**"
