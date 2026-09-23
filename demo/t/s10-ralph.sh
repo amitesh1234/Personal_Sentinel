@@ -141,6 +141,14 @@ eq  "S10.30 caps come from factory.conf, never hardcoded in the loop" 0 "$hits"
 contains "S10.31 factory.conf is product-owned, so gate 8 guards it" "factory.conf" \
          "$(cat "$ROOT/scripts/product-owned.txt")"
 
+# A live round reports input_tokens=2 / output_tokens=8 with ~21k in the cache
+# fields. Summing only input+output undercounts by 3 orders of magnitude and
+# the soft cap becomes dead code. The stub now emits the real shape, so this
+# reaching 'too-big' proves the cache fields are counted.
+P=$(proj); break_it "$P"
+out=$(STUB_ACTION=progress STUB_TOKENS=400000 ralph "$P"); rc=$?
+contains "S10.33 cached tokens count toward the soft cap" "too-big" "$(reasons "$P")"
+
 # The grep spelling (lib.sh) and the awk spelling (ralph.sh) must agree.
 # They are necessarily written differently — awk reads "\[" in a -v variable
 # as a plain "[" — so the only way to keep them honest is to test them.

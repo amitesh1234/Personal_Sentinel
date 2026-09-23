@@ -45,5 +45,8 @@ case "$ACTION" in
     ;;
 esac
 
-printf '{"usage":{"input_tokens":%s,"output_tokens":0}}\n' "$TOKENS"
+# The real wire shape: input/output are tiny, the context lives in the cache
+# fields. A stub that reported everything as input_tokens would have hidden
+# the accounting bug the first live call exposed.
+printf '{"usage":{"input_tokens":2,"output_tokens":8,"cache_creation_input_tokens":%s,"cache_read_input_tokens":0}}\n' "$TOKENS"
 exit "${STUB_EXIT:-0}"

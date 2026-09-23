@@ -141,7 +141,16 @@ Read STATUS.md first. Run ./checks.sh. Commit when it passes." \
   if [ "$rc" -eq 124 ]; then notify timeout "no response within ${MAX_SECONDS}s"; exit 1; fi
   if [ "$rc" -ne 0 ]; then notify failed "$(tail -30 "$LOG")"; exit 1; fi
 
-  used=$(jq -e '.usage.input_tokens + .usage.output_tokens' <<<"$out" 2>/dev/null) || {
+  # ALL FOUR fields, not just input+output. A real round reports
+  # input_tokens=2 / output_tokens=8 while cache_read_input_tokens=15565 and
+  # cache_creation_input_tokens=5522 — nearly the whole context sits in the
+  # cache fields. Summing only input+output undercounts by three orders of
+  # magnitude, so the soft cap would never fire and "two rounds over budget →
+  # split this task" would be dead code. Caught by the first live call; no
+  # stub would have shown this.
+  used=$(jq -e '(.usage.input_tokens // 0) + (.usage.output_tokens // 0)
+              + (.usage.cache_creation_input_tokens // 0)
+              + (.usage.cache_read_input_tokens // 0)' <<<"$out" 2>/dev/null) || {
     notify failed "claude returned no parseable usage — see $LOG"; exit 1; }
 
   # [CLARIFY] — stop immediately and put the question itself on the phone.
