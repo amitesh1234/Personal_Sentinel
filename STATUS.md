@@ -7,13 +7,13 @@ already current.
 Linted by `scripts/status-lint.sh` before every round.
 
 ### Card
-CARD-0000 · REQ-000
+CARD-0001 · REQ-001 REQ-002
 
 ### Done
 <!-- every item needs a 7+ char commit SHA -->
 
 ### Remaining
-- [ ] nothing yet
+- [ ] implement src/factory/status.py so both acceptance tests pass
 
 ### Rejected approaches
 <!-- NEVER trimmed, under any circumstance. Every entry must name an OBSERVABLE failure:
@@ -30,4 +30,4 @@ CARD-0000 · REQ-000
 - none
 
 ### Next single action
-Nothing in progress.
+Read tasks/status-parser/0001-parse-status.md, then write src/factory/status.py.
