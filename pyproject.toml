@@ -8,3 +8,12 @@ pythonpath = ["src"]
 
 [tool.ruff]
 line-length = 100
+
+[tool.ruff.lint.isort]
+# Pin the classification. Without this, ruff infers first-party from what is
+# ON DISK — so tests/acceptance/test_req_002.py lints one way when
+# src/factory/status.py exists and the opposite way when it does not.
+# Acceptance tests are written BEFORE the code by design, so their imports
+# would be un-lintable until the implementation lands, and would flip again
+# on any branch where it has not. Found by CARD-0001.
+known-first-party = ["factory"]
