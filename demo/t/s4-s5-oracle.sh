@@ -60,6 +60,9 @@ eq  "S4.6  failing acceptance test → fails at gate 5" 1 "$rc"
 
 # Quarantine: the failing test is skipped, visibly, and the run continues.
 echo "tests/acceptance/baseline/test_req_001.py::test_req_001" > "$P/scripts/quarantine.txt"
+# Commit it: quarantine.txt is product-owned, so leaving the edit uncommitted
+# now (correctly) trips gate 8 and the assertion would measure that instead.
+( cd "$P" || exit 1; git add -A; git commit -q -m quarantine ) >/dev/null 2>&1
 out=$(run "$P"); rc=$?
 eq       "S4.7  quarantined failing test → skipped, run continues" 0 "$rc"
 contains "S4.8  ...and the skip is printed" "SKIP (quarantined)" "$out"
@@ -103,6 +106,7 @@ eq       "S4.15 empty .card-reqs → fails" 1 "$rc"
 contains "S4.16 ...without blaming a poller that does not exist yet" "no task claims" "$out"
 
 P=$(proj); printf 'REQ-000\r\n' > "$P/.card-reqs"
+( cd "$P" || exit 1; git add -A; git commit -q -m crlf ) >/dev/null 2>&1
 out=$(run "$P"); rc=$?
 eq  "S4.17 CRLF in .card-reqs is tolerated" 0 "$rc"
 

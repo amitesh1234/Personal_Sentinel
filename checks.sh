@@ -143,7 +143,13 @@ if [ -z "$BASE" ]; then
   echo "  (no commits yet — nothing to diff against)"
 else
   [ -f scripts/product-owned.txt ] || fail "scripts/product-owned.txt is missing"
-  changed="$(git diff --name-only "$BASE"...HEAD)"
+  # Union of the working tree and the index. The working tree alone misses
+  # content staged via `git update-index --cacheinfo` without touching the
+  # file (the plumbing bypass); the index alone misses plain edits. Committed
+  # changes show in both. BASE...HEAD would miss everything uncommitted, and
+  # the agent only commits once the oracle passes — which it cannot do until
+  # the gate sees the work.
+  changed="$( { git diff --name-only "$BASE"; git diff --name-only --cached "$BASE"; } | sort -u )"
   viol=""
   while IFS= read -r owned; do
     [ -n "$owned" ] || continue

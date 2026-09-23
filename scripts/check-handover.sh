@@ -502,7 +502,7 @@ for c in $FM_COMMITS; do
 done
 
 # --- H10: knowledge docs listed are exactly the knowledge docs changed -----
-CHANGED_K="$(git diff --name-only "$BASE"...HEAD -- knowledge 2>/dev/null \
+CHANGED_K="$(git diff --name-only "$BASE" -- knowledge 2>/dev/null; git diff --name-only --cached "$BASE" -- knowledge 2>/dev/null \
              | grep -E '\.md$' | LC_ALL=C sort)"
 LISTED_K="$(sec_body "$DOC" "Knowledge docs touched" | strip_noise | fold_entries \
             | grep -E '^[-*] ' | sed 's/^[-*][[:space:]]*//' | unquote \
@@ -531,7 +531,7 @@ while IFS= read -r f; do
     continue
   fi
   err H14 "this task modifies $f, which belongs to another task — $LOGDIR/ is append-only"
-done <<< "$(git diff --name-only "$BASE"...HEAD -- "$LOGDIR" 2>/dev/null)"
+done <<< "$( { git diff --name-only "$BASE" -- "$LOGDIR"; git diff --name-only --cached "$BASE" -- "$LOGDIR"; } 2>/dev/null | sort -u)"
 
 # --- H17: the index budget, ratcheted --------------------------------------
 # Same ratchet as the knowledge manifest. Pre-existing debt raises [SCOPE:P2]
