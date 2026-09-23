@@ -44,7 +44,15 @@ project: the script is fixed, its inputs vary.
 - **Acceptance tests** are `tests/acceptance/<story_slug>/test_req_<nnn>.py` — one file per REQ-ID,
   one test function per acceptance criterion, the requirement quoted verbatim in the docstring.
 - **Unit tests** are `tests/unit/test_<module>.py`. Yours, freely editable.
-- Python ≥3.12, type hints on public functions, `ruff` defaults, line length 100.
+- Python ≥3.12, type hints on public functions, line length 100. Gate 3 runs `ruff` with the
+  repo `pyproject.toml`, which sets `line-length` and an isort `known-first-party` pin and nothing
+  else — the rule *selection* is therefore ruff's own default, but on ruff 0.16.8 that default is
+  wider than the `E4,E7,E9,F` this handbook used to
+  claim: `ruff check --isolated` (no config at all) still fires `I001` and `RUF022`. Expect isort
+  and `RUF` rules. Do **not** measure the selection with `ruff check --show-settings` — its
+  `linter.rules.enabled` list prints 826 entries with and without the `pyproject.toml`, so it
+  reports what ruff knows, not what it enforces. Probe a rule instead:
+  `printf '<snippet>' | ruff check --isolated --stdin-filename f.py -`.
 
 ## Gotchas
 
@@ -56,3 +64,22 @@ project: the script is fixed, its inputs vary.
 - Gate 9a fails any `knowledge/` file over 800 tokens with *split this into two concepts*.
 - A `Module` doc needs a real `resource:` path. `Term`, `Constraint`, `Decision` and `Runbook`
   docs must not have one — gate 7 would fail on a resource that does not exist.
+- Gate 3 lints `tests/acceptance/` too, which you may not edit. `factory` is **first-party**, so
+  isort wants it in its own block below the third-party one. That is now pinned by
+  `known-first-party = ["factory"]` in `pyproject.toml` (`a5989f5`) and no longer inferred. It used
+  to be inferred from disk — `linter.src` is `[<root>, <root>/src]`, so ruff called `factory`
+  first-party only where `src/factory/` existed and third-party everywhere else, which made the
+  *same* acceptance test lint two opposite ways. Acceptance tests are written before the code they
+  import, so that flip was guaranteed. Verify before believing either way:
+  `ruff check --select I --stdin-filename <the-real-path> -` reads the path, so piping
+  a candidate import block through it tells you the answer for that file without editing it.
+  A non-conformant acceptance test can only be fixed by the product owner — report it and stop;
+  editing pyproject.toml to silence the rule is weakening a gate.
+- Most gate scripts under `scripts/` are refused by the Bash permission layer, so an early gate
+  failure leaves every later gate genuinely unverified — `./checks.sh` is the entry point. The
+  exception is `./scripts/status-lint.sh <file>`, which **is** allowed: run it directly to confirm
+  STATUS.md's schema rather than spending a round discovering the break.
+- `### Assumptions` in STATUS.md passes only if its body is exactly `- none` or **every** bullet
+  carries an `[ASSUME:P<n>:REQ-###]` tag. A `- none` sharing the section with anything else stops
+  being the exempt literal and fails too. An answer to a `[CLARIFY]` is not an assumption: it
+  belongs in `answers/<card>.md` and is referenced from STATUS.md, never pasted into it.

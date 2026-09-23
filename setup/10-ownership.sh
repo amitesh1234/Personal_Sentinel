@@ -87,7 +87,12 @@ echo "  ok   default: everything product:product, world-unwritable"
 # --- 4. delivery's trees -----------------------------------------------
 while IFS= read -r p; do
   chown -R "$DELIVERY:$DELIVERY" "$p"
-  chmod -R u+rwX,go+rX,go-w "$p"
+  # GROUP-WRITABLE, deliberately. Merging touches both product-owned and
+  # delivery-owned paths, so no single identity can do it — and only the human
+  # may merge (invariant 2). The human is in both groups; delivery is in
+  # neither of product's. Without g+w here, nobody on the box can merge a card.
+  chmod -R u+rwX,g+rwX,o+rX,o-w "$p"
+  find "$p" -type d -exec chmod g+s {} + 2>/dev/null || true
   echo "  ok   $p → $DELIVERY:$DELIVERY"
 done < <(read_list "$DOWNED")
 for p in "${RUNTIME[@]}"; do
