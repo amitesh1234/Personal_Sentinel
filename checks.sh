@@ -37,7 +37,16 @@ cd "$ROOT"
 # BASE is hardcoded inside base_ref(). It is NEVER read from the environment:
 # ralph.sh runs as `delivery` and spawns this script, so a trusted env var
 # would be an agent-controlled kill switch for gates 8 and 9. Finding B1.
-BASE="$(base_ref)" || BASE=""
+# base_ref returns 2 when git itself is broken, and that must ABORT rather
+# than skip: a broken git is indistinguishable from "fresh repo" unless the
+# two are given different exit codes, and the skip path silently disables
+# gate 8 and all three ratchets while printing a reassuring note.
+BASE="$(base_ref)"; base_rc=$?
+case "$base_rc" in
+  0) ;;
+  1) BASE="" ;;                      # genuinely no commits yet
+  *) fail "the oracle cannot verify gate 8 or the ratchets — see above" ;;
+esac
 
 # The REQ-IDs this task claims. Stamped into the worktree; the worker cannot
 # edit it (product-owned, and gate 8 guards it).

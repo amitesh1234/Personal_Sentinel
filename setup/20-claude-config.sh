@@ -42,6 +42,18 @@ for a in "$@"; do
   esac
 done
 
+# Path-based deny rules are NOT generated. Claude Code matches a bare
+# relative rule like Write(tasks/**) against the `tasks/` SEGMENT anywhere in
+# a path, so it also denied logs/tasks/ — the worker's own output directory —
+# and deny beats allow, so no allow rule could win. Verified empirically:
+# knowledge/modules/ (no `tasks` segment) wrote fine; logs/tasks/ and
+# records/tasks/ were both refused.
+#
+# Nothing is lost. The filesystem already refuses these writes (invariant 3,
+# demonstrated: `touch tests/acceptance/x` as delivery -> Permission denied)
+# and gate 8 catches the git-plumbing route the filesystem cannot. This was
+# always the weakest of the three layers and it was the only one misfiring.
+# Tool denies (sudo, chmod, rm, git push, curl, WebFetch) are still emitted.
 OWNED="$ROOT/scripts/product-owned.txt"
 [ -f "$OWNED" ] || { echo "FAIL: no $OWNED — this is the source of the deny rules" >&2; exit 1; }
 

@@ -121,8 +121,21 @@ P=$(proj); break_it "$P"
 awk '/^### Rejected approaches/ { print; print "- didn'"'"'t work"; next } { print }' \
     "$P/STATUS.md" > "$P/.s" && mv "$P/.s" "$P/STATUS.md"
 out=$(STUB_ACTION=progress ralph "$P"); rc=$?
-eq       "S10.25 B9: a Rejected entry with no anchor blocks the round" 1 "$rc"
-contains "S10.26 ...and the failure is reported, not skipped" "lint" "$out"
+contains "S10.25 B9: a bad STATUS.md is reported, not silently tolerated" "lint" \
+         "$(cat "$P/.ralph/CARD-0001.log" 2>/dev/null)$out"
+
+# The lint gates the round, but only a round can fix STATUS.md — refusing to
+# start deadlocks the task and costs a human intervention. The failure is
+# handed to the agent instead, and the loop still runs.
+contains "S10.34 a failing lint does NOT deadlock the loop — rounds still run" "round 1/" "$out"
+
+# It must not tolerate it forever either.
+P=$(proj); break_it "$P"
+awk '/^### Next single action/ { print; print "one"; print "two"; next } { print }' \
+    "$P/STATUS.md" > "$P/.s" && mv "$P/.s" "$P/STATUS.md"
+out=$(STUB_ACTION=progress ralph "$P"); rc=$?
+eq       "S10.35 three rounds of a broken STATUS.md → stops" 1 "$rc"
+contains "S10.36 ...and says the schema is the reason" "schema lint" "$(cat "$P/notify.log")"
 
 # --- S4: [ASSUME] surfaces without stopping --------------------------------
 P=$(proj); break_it "$P"

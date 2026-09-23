@@ -91,14 +91,33 @@ ratchet() {       # ratchet <label> <path> <cap> <base-ref>
 #
 # The only legitimate skip is a repo with no commits at all.
 base_ref() {
-  local base=main
+  local base=main err
+  # FIRST establish that git works AT ALL. Without this, ANY git failure —
+  # dubious-ownership, a broken index, a missing binary — looks identical to
+  # "fresh repo, no commits yet", and the caller skips gate 8 and all three
+  # ratchets while printing a reassuring note. The oracle silently stops being
+  # an oracle. Found by the first real agent run, which hit dubious-ownership
+  # as `delivery` and noticed the gates passing vacuously.
+  # NOTE the exit codes. `fail` cannot be used here: base_ref runs inside
+  # $( ), so `exit 1` kills only the subshell and the caller's `|| BASE=""`
+  # swallows it — a guard that cannot reach the process it guards. The caller
+  # must distinguish the two failures itself.
+  #   0 = usable base on stdout
+  #   1 = repository has no commits yet  (legitimate skip)
+  #   2 = git is broken                  (MUST abort)
+  if ! err=$(git rev-parse --git-dir 2>&1); then
+    echo "git is not usable here: ${err%%$'\n'*}" >&2
+    return 2
+  fi
   if git rev-parse --verify -q "$base" >/dev/null 2>&1; then
     echo "$base"; return 0
   fi
+  # A repository with zero commits is the ONLY legitimate skip.
   if ! git rev-parse --verify -q HEAD >/dev/null 2>&1; then
-    return 1          # no commits yet — caller skips, prints a note
+    return 1
   fi
-  fail "cannot resolve base ref '$base' in a repository that has commits"
+  echo "cannot resolve base ref '$base' in a repository that has commits" >&2
+  return 2
 }
 
 # --- STATUS.md trimming -----------------------------------------------

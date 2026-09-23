@@ -35,6 +35,10 @@ belongs to `Module` docs only.
 - `constraints/invariants.md` · Constraint · Non-negotiable rules. A change violating any of these is rejected regardless of merit. · BRIEF.md
 - `constraints/oracle-constraints.md` · Constraint · What checks.sh may never do, never contain, and never exceed. · checks.sh
 
+## Modules
+
+- `modules/status.md` · Module · `parse_status()` reads STATUS.md into sections; `MissingSection` names every absent one. · src/factory/status.py
+
 ## Decisions
 
 - `decisions/adr-0001-repo-layout.md` · Decision · Factory scripts and product code share one repo, separated by Unix ownership not repo walls. · accepted

@@ -81,7 +81,7 @@ fi
 
 rm -f "$SENTINEL"      # a sentinel left by a previous run must never be acted on twice
 
-i=0; soft=0; restarts=0; stalled=0
+i=0; soft=0; restarts=0; stalled=0; lint_fails=0
 # grep -c prints 0 AND returns 1 on no match, so `|| echo 0` would yield
 # "0\n0" and every arithmetic comparison below would fail.
 done_count() { local n; n=$(grep -c '^- \[[xX]\]' STATUS.md 2>/dev/null); echo "${n:-0}"; }
@@ -94,10 +94,26 @@ while ! ./checks.sh >>"$LOG" 2>&1; do
   # enforces the anchors in Rejected approaches, gate 10's carry-forward check
   # finds nothing to carry, and the whole task-log discipline degrades to a
   # no-op with every test still green.
-  if ! ./scripts/status-lint.sh STATUS.md >>"$LOG" 2>&1; then
-    notify failed "$(tail -30 "$LOG")"
-    echo "STATUS.md failed its lint — fix the schema before continuing" >&2
-    exit 1
+  # The lint gates the round, but ONLY a round can fix STATUS.md — refusing to
+  # start therefore deadlocks the task permanently, and costs a human
+  # intervention to break. So: hand the failure TO the agent as its first
+  # instruction instead of locking it out. The file still cannot stay broken,
+  # because the gate keeps failing until it is fixed.
+  LINT_FIX=""
+  if ! lint_out=$(./scripts/status-lint.sh STATUS.md 2>&1); then
+    printf '%s\n' "$lint_out" >>"$LOG"
+    lint_fails=$((lint_fails + 1))
+    if [ "$lint_fails" -ge 3 ]; then
+      notify failed "STATUS.md has failed its schema lint three rounds running:
+$lint_out"
+      echo "STATUS.md still fails its lint after three rounds — stopping" >&2
+      exit 1
+    fi
+    LINT_FIX="BEFORE ANYTHING ELSE, repair STATUS.md. It fails its schema lint:
+$lint_out
+Fix exactly that, then continue with the task.
+
+"
   fi
 
   i=$((i + 1))
@@ -108,7 +124,7 @@ while ! ./checks.sh >>"$LOG" 2>&1; do
   # indefinitely: precisely the never-terminating session this design exists
   # to avoid.
   out=$(FACTORY_CARD_ID="$ID" FACTORY_ITER="$i" \
-        timeout "$MAX_SECONDS" claude -p "$(cat .agents/roles/work.md)
+        timeout "$MAX_SECONDS" claude -p "${LINT_FIX}$(cat .agents/roles/work.md)
 
 Task: $ID
 Requirements claimed: $(cat .card-reqs)
