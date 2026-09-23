@@ -4,7 +4,7 @@ title: STATUS.md parser
 description: parse_status() reads STATUS.md into sections; MissingSection names every absent one.
 tags: [status, parser, phase-2]
 resource: src/factory/status.py
-timestamp: 2026-09-23T08:40:00Z
+timestamp: 2026-09-23T09:18:33+00:00
 ---
 
 # STATUS.md parser
