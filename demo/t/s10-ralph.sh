@@ -19,7 +19,9 @@ proj() {
      "$ROOT"/scripts/check-doc-budgets.sh "$ROOT"/scripts/status-lint.sh \
      "$ROOT"/scripts/check-handover.sh "$ROOT"/scripts/handover.sh "$P/scripts/"
   cp "$ROOT/.agents/roles/work.md" "$P/.agents/roles/"
-  cp "$ROOT/STATUS.md" "$P/"
+  # Do NOT copy the repo's STATUS.md: it is stamped for whatever card is live
+  # here, and the fixture would inherit a card that does not exist in it.
+  # scaffold.sh seeds a neutral one.
   : > "$P/scripts/quarantine.txt"; : > "$P/constitution.md"
   : > "$P/CLAUDE.md"; : > "$P/knowledge/index.md"
   # Record every notify call instead of sending one.

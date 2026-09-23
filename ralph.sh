@@ -30,9 +30,12 @@ fi
 
 ID="${1:?usage: ralph.sh <task-id> [--resume]}"
 RESUME="${2:-}"
-LOG="logs/ralph-$ID.log"
+# logs/ is product-owned (logs/product/ lives there). The loop writes to
+# .ralph/, which delivery creates for itself in the sticky repo root —
+# no chown, no loosening of a product-owned directory.
+LOG=".ralph/$ID.log"
 SENTINEL=".hardcap"
-mkdir -p logs
+mkdir -p .ralph
 
 notify() {  # never let a broken notifier swallow a task's exit path
   ./lib/notify.sh "$ID" "$1" "${2:-}" || echo "warn: notify failed ($1)" >&2
