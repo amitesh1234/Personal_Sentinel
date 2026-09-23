@@ -60,7 +60,11 @@ for doc in "$KDIR"/**/*.md; do
   # --follow so a `git mv` of the resource does not look like "no history".
   # Without it a just-renamed file reports no commits and takes the pass
   # branch below — exactly the refactor case where staleness matters most.
-  code_epoch=$(git log -1 --follow --format=%ct -- "$res" 2>/dev/null)
+  # --no-merges: a merge commit does not change content, but it IS the last
+  # commit touching the file afterwards — so without this every knowledge doc
+  # goes stale the moment its card is merged, having been fresh one second
+  # earlier on the branch. Found merging CARD-0001.
+  code_epoch=$(git log -1 --no-merges --follow --format=%ct -- "$res" 2>/dev/null)
 
   if [ -z "$code_epoch" ]; then
     echo "  skip $doc — '$res' has no commits yet"

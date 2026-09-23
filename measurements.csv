@@ -1,1 +1,2 @@
 task_id,req_ids,wall_clock_to_merged_min,your_review_min,rework_cycles,post_merge_defects_14d,interventions_after_launch,clarifies_raised,rounds,tokens_total,notes
+CARD-0001,REQ-001 REQ-002,150,40,5,pending-14d,5,2,4,116k-peak,"walking skeleton; 7 defects found ALL in the machine not the agent; the 5 interventions were my errors: no worktree, silent gate skip, token measurement, lint deadlock, answers/ unowned, ruff inference, gate-10 circularity"
