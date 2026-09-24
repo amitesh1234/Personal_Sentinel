@@ -1,11 +1,12 @@
 ---
 type: Handover
 card: "0001"
+status: merged
+merged_at: 2026-09-23T09:20:00Z
 title: STATUS.md parser
 req_ids: [REQ-001, REQ-002]
 branch: feature/CARD-0001
 commits: []
-status: blocked-on-environment
 ---
 
 ## What changed

@@ -1,0 +1,672 @@
+"""Unit coverage for :mod:`factory.board`.
+
+The acceptance tests pin the requirement. These pin what makes the index safe:
+that it is *derived*. A rebuild from nothing and a rebuild over the top agree,
+every status is recomputed from the files rather than read from a column
+somebody could have edited, and an unreadable file stops the build instead of
+quietly leaving a task off the board.
+
+Each test builds its own miniature repo. Status is a function of which files
+exist, so a shared fixture would make "no review thread yet" untestable the
+moment one test wrote one.
+"""
+
+import sqlite3
+from pathlib import Path
+from textwrap import dedent
+
+import pytest
+
+from factory.board import (
+    DEFAULT_DB_PATH,
+    MalformedFrontmatter,
+    board,
+    build_index,
+    tasks,
+)
+
+REPO = Path(__file__).resolve().parents[2]
+
+STORY = """\
+---
+type: Story
+title: {title}
+description: Letting a user reset a forgotten password.
+---
+
+# Story: {title}
+
+## Requirements
+{body}
+"""
+
+TASK = """\
+---
+task: "{number}"
+story: {story}
+title: Token expiry validation
+claims: [REQ-006, REQ-007]
+files: [src/auth/reset_tokens.py]
+tier: 1
+depends_on: ["0002"]
+{extra}
+---
+
+## What this task does
+
+Plain description.
+"""
+
+TASK_LOG = """\
+---
+type: Handover
+card: "{number}"
+title: Token expiry validation
+req_ids: [REQ-006, REQ-007]
+branch: feature/CARD-{number}
+commits: {commits}
+{extra}
+---
+
+## What changed
+
+Plain description.
+"""
+
+
+def write(path: Path, text: str) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(dedent(text).lstrip("\n"), encoding="utf-8")
+    return path
+
+
+def make_repo(tmp_path: Path, *, max_review_cycles: int = 3) -> Path:
+    """A repo with one story and one task, and nothing else that has happened."""
+    repo = tmp_path / "repo"
+    write(repo / "factory.conf", f'UNIT_CMD="pytest"\nMAX_REVIEW_CYCLES={max_review_cycles}\n')
+    add_story(repo, "password-reset")
+    add_task(repo, "0003", "password-reset")
+    return repo
+
+
+def add_story(repo: Path, slug: str, *, title: str = "Password reset", body: str = "") -> Path:
+    return write(repo / "requirements" / f"{slug}.md", STORY.format(title=title, body=body))
+
+
+def add_task(
+    repo: Path,
+    number: str,
+    story: str,
+    *,
+    slug: str = "token-expiry",
+    extra: str = "",
+) -> Path:
+    return write(
+        repo / "tasks" / story / f"{number}-{slug}.md",
+        TASK.format(number=number, story=story, extra=extra),
+    )
+
+
+def add_task_log(
+    repo: Path,
+    number: str,
+    *,
+    slug: str = "token-expiry",
+    commits: str = "[]",
+    extra: str = "",
+) -> Path:
+    return write(
+        repo / "logs" / "tasks" / f"{number}-{slug}.md",
+        TASK_LOG.format(number=number, commits=commits, extra=extra),
+    )
+
+
+def add_review(repo: Path, number: str, text: str) -> Path:
+    return write(repo / "review" / f"{number}.md", text)
+
+
+def add_branch(repo: Path, number: str) -> Path:
+    """Write the loose ref git would write for ``feature/CARD-<NNNN>``."""
+    ref = repo / ".git" / "refs" / "heads" / "feature" / f"CARD-{number}"
+    ref.parent.mkdir(parents=True, exist_ok=True)
+    ref.write_text("a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0\n", encoding="utf-8")
+    return ref
+
+
+def only_task(repo: Path, db: Path) -> dict:
+    build_index(repo, db)
+    found = tasks(db)
+    assert len(found) == 1, found
+    return found[0]
+
+
+def status_of(repo: Path, db: Path) -> str:
+    return str(only_task(repo, db)["status"])
+
+
+def assignee_of(repo: Path, db: Path) -> str:
+    return str(only_task(repo, db)["assignee"])
+
+
+# --- derived, not stored ----------------------------------------------------
+
+
+def test_rebuild_after_deleting_the_db_reproduces_it(tmp_path: Path) -> None:
+    """The property the whole design rests on: delete it, get it back."""
+    repo = make_repo(tmp_path)
+    add_branch(repo, "0003")
+    add_review(repo, "0003", "[DEFECT:P1:REQ-006] wrong boundary\n")
+    db = tmp_path / "board.db"
+
+    build_index(repo, db)
+    before = board(repo, db)
+
+    db.unlink()
+    build_index(repo, db)
+    after = board(repo, db)
+
+    assert after["stories"] == before["stories"]
+    assert after["orphan_tasks"] == before["orphan_tasks"]
+
+
+def test_rebuilding_over_an_existing_db_is_idempotent(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path)
+    db = tmp_path / "board.db"
+
+    build_index(repo, db)
+    first = board(repo, db)
+    build_index(repo, db)
+    second = board(repo, db)
+
+    assert second["stories"] == first["stories"]
+    assert len(tasks(db)) == 1, "a rebuild must replace rows, not append them"
+
+
+def test_board_builds_the_index_when_it_is_absent(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path)
+    db = tmp_path / ".board" / "board.db"
+
+    got = board(repo, db)
+
+    assert db.exists()
+    assert [story["slug"] for story in got["stories"]] == ["password-reset"]
+
+
+def test_generated_at_records_the_build_not_the_read(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path)
+    db = tmp_path / "board.db"
+    build_index(repo, db)
+    assert board(repo, db)["generated_at"] == board(repo, db)["generated_at"]
+
+
+# --- review_cycles ----------------------------------------------------------
+
+
+def test_review_cycles_counts_defect_lines(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path)
+    add_review(
+        repo,
+        "0003",
+        "[DEFECT:P1:REQ-006] one\nprose in between\n[DEFECT:P1:REQ-006] two\n",
+    )
+    assert only_task(repo, tmp_path / "board.db")["review_cycles"] == 2
+
+
+def test_review_cycles_is_zero_when_there_is_no_thread(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path)
+    assert not (repo / "review").exists()
+    assert only_task(repo, tmp_path / "board.db")["review_cycles"] == 0
+
+
+def test_review_cycles_is_zero_for_an_empty_thread(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path)
+    add_review(repo, "0003", "")
+    assert only_task(repo, tmp_path / "board.db")["review_cycles"] == 0
+
+
+def test_a_defect_quoted_mid_line_is_not_a_cycle(tmp_path: Path) -> None:
+    """qa.sh anchors its count at column 0; counting elsewhere would inflate it."""
+    repo = make_repo(tmp_path)
+    add_review(repo, "0003", "the earlier [DEFECT:P1:REQ-006] said otherwise\n[READY]\n")
+    assert only_task(repo, tmp_path / "board.db")["review_cycles"] == 0
+
+
+# --- status precedence ------------------------------------------------------
+
+
+def test_status_is_draft_when_nothing_has_happened(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path)
+    assert status_of(repo, tmp_path / "board.db") == "draft"
+
+
+def test_status_is_working_when_a_branch_exists(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path)
+    add_branch(repo, "0003")
+    assert status_of(repo, tmp_path / "board.db") == "working"
+
+
+def test_status_is_working_for_a_packed_branch(tmp_path: Path) -> None:
+    """A packed ref is no less a branch than a loose one."""
+    repo = make_repo(tmp_path)
+    write(
+        repo / ".git" / "packed-refs",
+        "# pack-refs with: peeled fully-peeled sorted\n"
+        "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0 refs/heads/feature/CARD-0003\n",
+    )
+    assert status_of(repo, tmp_path / "board.db") == "working"
+
+
+def test_a_branch_for_another_card_does_not_count(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path)
+    add_branch(repo, "0004")
+    assert status_of(repo, tmp_path / "board.db") == "draft"
+
+
+def test_status_is_defect_when_the_last_verdict_is_a_defect(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path)
+    add_branch(repo, "0003")
+    add_review(repo, "0003", "[READY]\n[DEFECT:P1:REQ-006] regressed\n")
+    assert status_of(repo, tmp_path / "board.db") == "defect"
+
+
+def test_status_is_review_when_the_last_verdict_is_ready(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path)
+    add_branch(repo, "0003")
+    add_review(repo, "0003", "[DEFECT:P1:REQ-006] fixed since\n[READY] verified\n")
+    assert status_of(repo, tmp_path / "board.db") == "review"
+
+
+def test_a_thread_with_no_verdict_yet_falls_through(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path)
+    add_branch(repo, "0003")
+    add_review(repo, "0003", "reading the diff now\n")
+    assert status_of(repo, tmp_path / "board.db") == "working"
+
+
+def test_status_is_blocked_at_the_cap(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path)
+    add_branch(repo, "0003")
+    add_review(repo, "0003", "[DEFECT:P1:REQ-006] a\n" * 3)
+    assert status_of(repo, tmp_path / "board.db") == "blocked"
+
+
+def test_one_cycle_below_the_cap_is_still_a_defect(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path)
+    add_review(repo, "0003", "[DEFECT:P1:REQ-006] a\n" * 2)
+    assert status_of(repo, tmp_path / "board.db") == "defect"
+
+
+def test_the_cap_is_read_from_factory_conf(tmp_path: Path) -> None:
+    """Two defects block a repo whose cap is 2 — the board cannot hold its own."""
+    repo = make_repo(tmp_path, max_review_cycles=2)
+    add_review(repo, "0003", "[DEFECT:P1:REQ-006] a\n" * 2)
+    assert status_of(repo, tmp_path / "board.db") == "blocked"
+
+
+def test_status_is_merged_when_the_task_log_says_so(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path)
+    add_task_log(repo, "0003", extra="status: merged\nmerged_at: 2026-09-19T14:00:00Z")
+    assert status_of(repo, tmp_path / "board.db") == "merged"
+
+
+def test_merged_outranks_the_review_cap(tmp_path: Path) -> None:
+    """A merged card's review history is history, not a live escalation."""
+    repo = make_repo(tmp_path)
+    add_task_log(repo, "0003", extra="status: merged")
+    add_review(repo, "0003", "[DEFECT:P1:REQ-006] a\n" * 4)
+    assert status_of(repo, tmp_path / "board.db") == "merged"
+
+
+def test_an_unmerged_task_log_does_not_make_a_card_merged(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path)
+    add_task_log(repo, "0003", extra="status: blocked-on-environment")
+    assert status_of(repo, tmp_path / "board.db") == "draft"
+
+
+# --- assignee ---------------------------------------------------------------
+
+
+def test_review_is_assigned_to_the_human(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path)
+    add_branch(repo, "0003")
+    add_review(repo, "0003", "[READY] verified\n")
+    assert assignee_of(repo, tmp_path / "board.db") == "human"
+
+
+def test_blocked_is_assigned_to_the_human(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path)
+    add_review(repo, "0003", "[DEFECT:P1:REQ-006] a\n" * 3)
+    assert assignee_of(repo, tmp_path / "board.db") == "human"
+
+
+def test_a_scope_verdict_is_assigned_to_the_human(tmp_path: Path) -> None:
+    """A requirement question terminates at the human — constitution, rule 4."""
+    repo = make_repo(tmp_path)
+    add_branch(repo, "0003")
+    add_task_log(repo, "0003", commits="[a3f9c21]")
+    add_review(repo, "0003", "[SCOPE:P1:REQ-006] the requirement does not say\n")
+    assert assignee_of(repo, tmp_path / "board.db") == "human"
+
+
+def test_a_committed_branch_is_assigned_to_qa(tmp_path: Path) -> None:
+    """A worker only commits once checks.sh exits 0 — that is the green signal."""
+    repo = make_repo(tmp_path)
+    add_branch(repo, "0003")
+    add_task_log(repo, "0003", commits="[a3f9c21]")
+    assert assignee_of(repo, tmp_path / "board.db") == "qa"
+
+
+def test_a_branch_with_no_commit_yet_stays_with_delivery(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path)
+    add_branch(repo, "0003")
+    add_task_log(repo, "0003")
+    assert assignee_of(repo, tmp_path / "board.db") == "delivery"
+
+
+def test_a_defect_goes_back_to_delivery(tmp_path: Path) -> None:
+    """qa.sh exits 3 on a defect: the worker runs again, not QA."""
+    repo = make_repo(tmp_path)
+    add_branch(repo, "0003")
+    add_task_log(repo, "0003", commits="[a3f9c21]")
+    add_review(repo, "0003", "[DEFECT:P1:REQ-006] off by one\n")
+    assert assignee_of(repo, tmp_path / "board.db") == "delivery"
+
+
+def test_a_draft_belongs_to_delivery(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path)
+    assert assignee_of(repo, tmp_path / "board.db") == "delivery"
+
+
+# --- board(): story to task nesting -----------------------------------------
+
+
+def test_tasks_nest_under_their_story(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path)
+    add_task(repo, "0004", "password-reset", slug="token-issue")
+    add_story(repo, "audit-log", title="Audit log")
+    add_task(repo, "0005", "audit-log", slug="append-only")
+
+    got = board(repo, tmp_path / "board.db")
+
+    nested = {
+        story["slug"]: [task["id"] for task in story["tasks"]] for story in got["stories"]
+    }
+    assert nested == {"audit-log": ["0005"], "password-reset": ["0003", "0004"]}
+    assert got["orphan_tasks"] == []
+
+
+def test_a_story_with_no_tasks_still_appears(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path)
+    add_story(repo, "audit-log", title="Audit log")
+
+    got = board(repo, tmp_path / "board.db")
+
+    empty = [story for story in got["stories"] if story["slug"] == "audit-log"]
+    assert empty and empty[0]["tasks"] == []
+
+
+def test_a_task_with_no_story_is_reported_not_dropped(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path)
+    add_task(repo, "0009", "no-such-story", slug="orphan")
+
+    got = board(repo, tmp_path / "board.db")
+
+    nested = [task["id"] for story in got["stories"] for task in story["tasks"]]
+    assert nested == ["0003"], "an orphan must not be nested under a story it does not name"
+    assert [task["id"] for task in got["orphan_tasks"]] == ["0009"]
+    assert got["orphan_tasks"][0]["story"] == "no-such-story"
+    assert len(tasks(tmp_path / "board.db")) == 2, "and it must still be indexed"
+
+
+def test_story_fields_come_through(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path)
+    story = board(repo, tmp_path / "board.db")["stories"][0]
+    assert story["title"] == "Password reset"
+    assert story["description"] == "Letting a user reset a forgotten password."
+
+
+def test_requirements_are_read_from_the_story_body(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path)
+    add_story(
+        repo,
+        "password-reset",
+        body=(
+            "\n**REQ-006** — WHEN a reset token is older than 30 minutes\n"
+            "THE SYSTEM SHALL reject it with 401.\n"
+            "\n**REQ-007** — WHEN the token is unknown\n"
+            "THE SYSTEM SHALL reject it with 401.\n"
+        ),
+    )
+
+    requirements = board(repo, tmp_path / "board.db")["stories"][0]["requirements"]
+
+    assert [req["id"] for req in requirements] == ["REQ-006", "REQ-007"]
+    assert requirements[0]["text"] == (
+        "WHEN a reset token is older than 30 minutes THE SYSTEM SHALL reject it with 401."
+    )
+
+
+def test_task_list_fields_decode_back_into_lists(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path)
+    task = only_task(repo, tmp_path / "board.db")
+    assert task["claims"] == ["REQ-006", "REQ-007"]
+    assert task["files"] == ["src/auth/reset_tokens.py"]
+    assert task["depends_on"] == ["0002"]
+    assert task["tier"] == 1
+    assert task["priority"] is None
+    assert task["path"] == "tasks/password-reset/0003-token-expiry.md"
+
+
+# --- tasks(): filtering -----------------------------------------------------
+
+
+def test_filtering_by_story(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path)
+    add_story(repo, "audit-log", title="Audit log")
+    add_task(repo, "0005", "audit-log", slug="append-only")
+    db = tmp_path / "board.db"
+    build_index(repo, db)
+
+    assert [task["id"] for task in tasks(db, story="audit-log")] == ["0005"]
+    assert [task["id"] for task in tasks(db, story="password-reset")] == ["0003"]
+    assert tasks(db, story="nope") == []
+
+
+def test_filtering_by_status(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path)
+    add_task(repo, "0004", "password-reset", slug="token-issue")
+    add_branch(repo, "0004")
+    db = tmp_path / "board.db"
+    build_index(repo, db)
+
+    assert [task["id"] for task in tasks(db, status="working")] == ["0004"]
+    assert [task["id"] for task in tasks(db, status="draft")] == ["0003"]
+    assert tasks(db, status="merged") == []
+
+
+def test_filtering_by_both(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path)
+    add_story(repo, "audit-log", title="Audit log")
+    add_task(repo, "0005", "audit-log", slug="append-only")
+    db = tmp_path / "board.db"
+    build_index(repo, db)
+
+    assert tasks(db, story="audit-log", status="working") == []
+    assert [task["id"] for task in tasks(db, story="audit-log", status="draft")] == ["0005"]
+
+
+def test_priority_orders_the_board_and_blanks_sort_last(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path)
+    add_task(repo, "0004", "password-reset", slug="p1", extra="priority: P1")
+    add_task(repo, "0005", "password-reset", slug="p0", extra="priority: P0")
+    db = tmp_path / "board.db"
+    build_index(repo, db)
+
+    assert [task["id"] for task in tasks(db)] == ["0005", "0004", "0003"]
+
+
+def test_querying_a_missing_index_says_how_to_make_one(tmp_path: Path) -> None:
+    with pytest.raises(FileNotFoundError) as excinfo:
+        tasks(tmp_path / "nope.db")
+    assert "build_index" in str(excinfo.value)
+
+
+# --- schema -----------------------------------------------------------------
+
+
+def test_the_schema_has_the_tables_and_indexes_the_board_queries(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path)
+    db = tmp_path / "board.db"
+    build_index(repo, db)
+
+    conn = sqlite3.connect(db)
+    try:
+        tables = {
+            row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+        }
+        indexes = {
+            row[0]
+            for row in conn.execute(
+                "SELECT sql FROM sqlite_master WHERE type = 'index' AND tbl_name = 'tasks'"
+                " AND sql IS NOT NULL"
+            )
+        }
+    finally:
+        conn.close()
+
+    assert {"stories", "tasks"} <= tables
+    for column in ("story", "status", "priority"):
+        assert any(f"({column})" in sql for sql in indexes), f"no index on tasks.{column}"
+
+
+def test_the_index_lives_somewhere_gitignored() -> None:
+    """Committing it would create the second source of truth ADR-0007 refuses."""
+    assert DEFAULT_DB_PATH.parts[0] == ".board"
+    ignored = [line.strip() for line in (REPO / ".gitignore").read_text(encoding="utf-8").split()]
+    assert ".board/" in ignored
+
+
+# --- malformed input --------------------------------------------------------
+
+
+def test_a_file_with_no_frontmatter_raises_with_its_name(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path)
+    bad = write(repo / "requirements" / "broken.md", "# Story: broken\n\nno frontmatter here\n")
+
+    with pytest.raises(MalformedFrontmatter) as excinfo:
+        build_index(repo, tmp_path / "board.db")
+
+    assert str(bad) in str(excinfo.value)
+    assert excinfo.value.path == str(bad)
+
+
+def test_an_unterminated_frontmatter_block_raises(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path)
+    bad = write(repo / "requirements" / "broken.md", "---\ntype: Story\ntitle: Broken\n")
+
+    with pytest.raises(MalformedFrontmatter) as excinfo:
+        build_index(repo, tmp_path / "board.db")
+
+    assert str(bad) in str(excinfo.value)
+    assert "never closed" in str(excinfo.value)
+
+
+def test_a_line_that_is_not_a_key_raises_with_the_line_number(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path)
+    bad = write(repo / "requirements" / "broken.md", "---\ntype: Story\nthis is prose\n---\n")
+
+    with pytest.raises(MalformedFrontmatter) as excinfo:
+        build_index(repo, tmp_path / "board.db")
+
+    assert str(bad) in str(excinfo.value)
+    assert "line 3" in str(excinfo.value)
+
+
+def test_a_task_missing_a_required_key_raises_rather_than_skipping(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path)
+    bad = write(
+        repo / "tasks" / "password-reset" / "0004-nameless.md",
+        '---\ntask: "0004"\nstory: password-reset\n---\n\n## What this task does\n',
+    )
+
+    with pytest.raises(MalformedFrontmatter) as excinfo:
+        build_index(repo, tmp_path / "board.db")
+
+    assert str(bad) in str(excinfo.value)
+    assert "title" in str(excinfo.value)
+
+
+def test_a_malformed_task_log_raises_too(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path)
+    bad = write(repo / "logs" / "tasks" / "0003-token-expiry.md", "no frontmatter\n")
+
+    with pytest.raises(MalformedFrontmatter) as excinfo:
+        build_index(repo, tmp_path / "board.db")
+
+    assert str(bad) in str(excinfo.value)
+
+
+def test_an_index_file_is_not_mistaken_for_a_card(tmp_path: Path) -> None:
+    """``index.md`` is generated, carries no frontmatter, and is not a story."""
+    repo = make_repo(tmp_path)
+    write(repo / "requirements" / "index.md", "# Stories\n\n- password-reset\n")
+    write(repo / "logs" / "tasks" / "index.md", "# Task logs\n\n- 0003 · Token expiry\n")
+
+    got = board(repo, tmp_path / "board.db")
+
+    assert [story["slug"] for story in got["stories"]] == ["password-reset"]
+
+
+def test_a_block_sequence_reads_as_a_list(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path)
+    write(
+        repo / "tasks" / "password-reset" / "0003-token-expiry.md",
+        """
+        ---
+        task: "0003"
+        story: password-reset
+        title: Token expiry validation
+        claims:
+          - REQ-006
+          - REQ-007
+        ---
+
+        ## What this task does
+        """,
+    )
+    assert only_task(repo, tmp_path / "board.db")["claims"] == ["REQ-006", "REQ-007"]
+
+
+# --- the constraints this module is under -----------------------------------
+
+
+def test_the_module_reaches_no_further_than_the_filesystem() -> None:
+    """The index must never become a dependency the offline oracle lacks.
+
+    ``checks.sh`` runs with no network and no secrets in any fresh worktree, so
+    a board that fetched anything, or shelled out to git, would be unrunnable
+    exactly where it matters most. Pinned here because the failure is invisible
+    on a developer machine where the network happens to work.
+    """
+    import factory.board
+
+    source = Path(factory.board.__file__).read_text(encoding="utf-8")
+    forbidden = ("requests", "urllib", "http", "subprocess", "socket", "os.system", "popen")
+    hits = [
+        f"{number}: {line.strip()}"
+        for number, line in enumerate(source.splitlines(), start=1)
+        for token in forbidden
+        if token in line.lower()
+    ]
+    assert hits == []
+
+
+def test_the_real_repo_indexes(tmp_path: Path) -> None:
+    """The repo itself is the one input this scanner must never choke on."""
+    got = board(REPO, tmp_path / "board.db")
+
+    assert got["stories"], "requirements/ holds stories"
+    assert got["orphan_tasks"] == [], "every task under tasks/ names a story that exists"
+    for story in got["stories"]:
+        assert story["title"]
+    assert all(task["status"] for story in got["stories"] for task in story["tasks"])

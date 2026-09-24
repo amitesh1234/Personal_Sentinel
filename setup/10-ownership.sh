@@ -42,7 +42,11 @@ QOWNED="$ROOT/scripts/qa-owned.txt"
 # The tool caches are here because `delivery` runs the oracle: pytest, mypy
 # and ruff all write into them, and a product-owned cache directory turns
 # every gate into a warning storm at best and a failure at worst.
-RUNTIME=(.hardcap .pytest_cache .mypy_cache .ruff_cache)
+# .board is the DERIVED index (ADR-0007) and .ralph the loop's own logs.
+# Both are gitignored build artefacts, not part of the permission boundary:
+# any identity that can rebuild the index must be able to write it, and
+# nothing in them is authoritative — delete either and it regenerates.
+RUNTIME=(.hardcap .pytest_cache .mypy_cache .ruff_cache .board .ralph)
 
 # read_list <file> — non-empty, non-comment lines.
 read_list() { grep -v '^[[:space:]]*#' "$1" | grep -v '^[[:space:]]*$' || true; }

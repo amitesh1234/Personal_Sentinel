@@ -1,0 +1,777 @@
+"""Derived SQLite index over the board's markdown.
+
+The markdown in git is the source of truth. This module builds a *derived*
+read index from it and nothing else: every value written here already exists in
+a file, so the index can never hold a fact the diff cannot show. Delete
+``.board/board.db`` and :func:`build_index` reconstructs it with identical
+contents — which is why drift is not a failure mode worth reconciling. You
+regenerate rather than repair. See ``knowledge/decisions/adr-0007-sqlite-index.md``.
+
+Two consequences shape the code.
+
+**The oracle never reads it.** ``checks.sh`` has to run offline in any fresh
+worktree, so the index serves the UI and never a gate. This module reaches no
+further than the filesystem: it reads files and writes one SQLite file, over no
+network and in no child process. Branch existence is read out of ``.git/refs``
+directly for that reason.
+
+**``status`` and ``assignee`` are computed, never stored.** They are derived on
+every build from observable state: the task log's frontmatter, the verdict
+lines in ``review/<NNNN>.md``, and whether ``feature/CARD-<NNNN>`` exists. There
+is no second place to update, so there is nothing to go stale. A ``status:``
+field in the task markdown would be the lie ADR-0007 refuses.
+
+Frontmatter is read by the small parser below rather than by a YAML library:
+the repo declares no third-party dependency, and ``fm()`` in
+``scripts/lib.sh`` — the parser every gate already shares — accepts only
+``key: value``, ``key: [a, b]`` and block sequences. Anything outside that set
+raises :class:`MalformedFrontmatter` naming the file. A file skipped for being
+unparseable is a task silently missing from the board, which is strictly worse
+than a loud failure.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import sqlite3
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+__all__ = [
+    "DEFAULT_DB_PATH",
+    "MalformedFrontmatter",
+    "board",
+    "build_index",
+    "tasks",
+]
+
+#: Where the index lives, relative to the repo root: ``repo / DEFAULT_DB_PATH``.
+#:
+#: ``.board/`` is gitignored. Committing it would create the second source of
+#: truth this design exists to refuse — and a second store that can disagree
+#: with git leaves nothing to say which one is right.
+DEFAULT_DB_PATH = Path(".board") / "board.db"
+
+#: Used when ``factory.conf`` cannot be read. It matches the value shipped by
+#: ``setup/scaffold.sh``; the file is authoritative whenever it is present.
+DEFAULT_MAX_REVIEW_CYCLES = 3
+
+_FENCE = "---"
+_INDEX = "index.md"
+
+# `**REQ-###** — text`, the shape requirements/<story>.md uses for a
+# requirement line. The dash is optional and may be any of the three the repo's
+# prose mixes; the text runs on until a blank line.
+_REQ_LINE = re.compile(r"^\*\*(REQ-\d+)\*\*\s*[—–-]?\s*(.*)$")
+
+# A frontmatter key. Deliberately narrow: `key: value` and `key:` only, so a
+# nested mapping is a parse error rather than a half-read value.
+_FM_KEY = re.compile(r"^([A-Za-z_][A-Za-z0-9_.-]*):(?:\s+(.*))?$")
+
+# `<NNNN>-<slug>.md`. The number is the global card counter, so it is what
+# pairs a task brief with logs/tasks/ and review/.
+_TASK_FILENAME = re.compile(r"^(\d+)-(.+)$")
+
+# The three verdicts qa.sh recognises, anchored at column 0 exactly as its own
+# `grep -E '^\[(DEFECT|SCOPE|READY)'` anchors them. One definition read by two
+# consumers would be better; until lib.sh is importable, this comment is the
+# link, and a disagreement shows up as a card whose board status contradicts
+# the exit code qa.sh gave it.
+_VERDICT = re.compile(r"^\[(DEFECT|SCOPE|READY)")
+
+_DEFECT_PREFIX = "[DEFECT"
+_READY_PREFIX = "[READY"
+_SCOPE_PREFIX = "[SCOPE"
+
+# Columns holding a JSON list. Stored encoded because SQLite has no list type
+# and a delimiter-joined string would need an escaping rule of its own.
+_JSON_COLUMNS = ("claims", "files", "depends_on", "requirements")
+
+_SCHEMA = """
+DROP TABLE IF EXISTS tasks;
+DROP TABLE IF EXISTS stories;
+DROP TABLE IF EXISTS meta;
+
+CREATE TABLE stories (
+    slug         TEXT PRIMARY KEY,
+    title        TEXT NOT NULL,
+    description  TEXT NOT NULL DEFAULT '',
+    requirements TEXT NOT NULL DEFAULT '[]',
+    path         TEXT NOT NULL
+);
+
+CREATE TABLE tasks (
+    id            TEXT PRIMARY KEY,
+    slug          TEXT NOT NULL,
+    story         TEXT NOT NULL,
+    title         TEXT NOT NULL,
+    claims        TEXT NOT NULL DEFAULT '[]',
+    files         TEXT NOT NULL DEFAULT '[]',
+    depends_on    TEXT NOT NULL DEFAULT '[]',
+    tier          INTEGER,
+    priority      TEXT,
+    status        TEXT NOT NULL,
+    assignee      TEXT NOT NULL,
+    review_cycles INTEGER NOT NULL DEFAULT 0,
+    branch        TEXT,
+    path          TEXT NOT NULL
+);
+
+CREATE TABLE meta (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+CREATE INDEX tasks_by_story    ON tasks(story);
+CREATE INDEX tasks_by_status   ON tasks(status);
+CREATE INDEX tasks_by_priority ON tasks(priority);
+"""
+
+# tasks.story carries NO foreign key to stories.slug on purpose. A task
+# naming a story that does not exist is a real condition the board has to
+# SHOW — board() returns it under "orphan_tasks" — and a constraint here would
+# turn that into a failed rebuild, which reports the problem by hiding the
+# whole index.
+
+# Priority first so P0 leads the board, then the card number. NULLs sort last
+# rather than first: an unprioritised task is not more urgent than a P0.
+_TASK_ORDER = (
+    "ORDER BY CASE WHEN priority IS NULL OR priority = '' THEN 1 ELSE 0 END, priority, id"
+)
+
+
+class MalformedFrontmatter(Exception):
+    """Raised when a scanned file's frontmatter cannot be read.
+
+    Carries the path because the alternative — skipping the file — makes a task
+    vanish from the board with nothing to grep for.
+    """
+
+    def __init__(self, path: str | Path, reason: str) -> None:
+        self.path = str(path)
+        self.reason = reason
+        super().__init__(f"{self.path}: {reason}")
+
+
+def build_index(repo: Path, db_path: Path) -> None:
+    """Rebuild the whole index from the markdown under ``repo``.
+
+    A full rebuild, every time: the tables are dropped and recreated inside one
+    transaction. Incremental update would need to know what changed, and the
+    only honest answer to that is another scan.
+
+    Args:
+        repo: The repo root — the directory holding ``requirements/``,
+            ``tasks/``, ``logs/tasks/``, ``review/`` and ``factory.conf``.
+        db_path: Where to write the index. Parent directories are created.
+            Conventionally ``repo / DEFAULT_DB_PATH``.
+
+    Raises:
+        MalformedFrontmatter: If any scanned file's frontmatter cannot be read
+            or is missing a key the board needs. The message names the file.
+        OSError: If the repo or the database cannot be read or written.
+    """
+    repo = Path(repo)
+    story_rows = _scan_stories(repo)
+    task_rows = _scan_tasks(repo)
+
+    db_path = Path(db_path)
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(db_path)
+    try:
+        with conn:
+            conn.executescript(_SCHEMA)
+            conn.executemany(
+                "INSERT INTO stories (slug, title, description, requirements, path)"
+                " VALUES (:slug, :title, :description, :requirements, :path)",
+                story_rows,
+            )
+            conn.executemany(
+                "INSERT INTO tasks (id, slug, story, title, claims, files, depends_on,"
+                " tier, priority, status, assignee, review_cycles, branch, path)"
+                " VALUES (:id, :slug, :story, :title, :claims, :files, :depends_on,"
+                " :tier, :priority, :status, :assignee, :review_cycles, :branch, :path)",
+                task_rows,
+            )
+            conn.executemany(
+                "INSERT INTO meta (key, value) VALUES (?, ?)",
+                [("generated_at", _now()), ("repo", str(repo))],
+            )
+    finally:
+        conn.close()
+
+
+def board(repo: Path, db_path: Path) -> dict[str, Any]:
+    """Return the whole board: stories, each with its tasks nested.
+
+    Builds the index first if ``db_path`` does not exist. That is the property
+    ADR-0007 rests on — the index is derived, so its absence is not an error
+    state, it is one scan away from being current.
+
+    Args:
+        repo: The repo root, used only if the index has to be built.
+        db_path: The index to read.
+
+    Returns:
+        ``{"stories": [...], "orphan_tasks": [...], "generated_at": str}``.
+
+        Each story is ``{"slug", "title", "description", "requirements",
+        "tasks"}``, where ``requirements`` is a list of ``{"id", "text"}`` read
+        from the story body and ``tasks`` is the list of task rows naming that
+        story, ordered by priority then card number. The UI segregates on both
+        levels, so the nesting is the shape it draws.
+
+        ``orphan_tasks`` holds tasks whose ``story:`` matches no file in
+        ``requirements/``. They are reported rather than dropped: a task
+        pointing at a story that does not exist is a repo problem, and a board
+        that silently omitted it would be the reason nobody noticed.
+
+        ``generated_at`` is when the index was built, not when it was read — the
+        age of the data is the thing a reader needs.
+
+    Raises:
+        MalformedFrontmatter: If the index has to be built and a file is
+            unreadable. The message names the file.
+        OSError: If the index cannot be read.
+    """
+    db_path = Path(db_path)
+    if not db_path.exists():
+        build_index(repo, db_path)
+
+    conn = _connect(db_path)
+    try:
+        stories = [dict(row) for row in conn.execute("SELECT * FROM stories ORDER BY slug")]
+        task_rows = [_task_dict(row) for row in conn.execute(f"SELECT * FROM tasks {_TASK_ORDER}")]
+        generated_at = _meta(conn, "generated_at")
+    finally:
+        conn.close()
+
+    by_story: dict[str, list[dict[str, Any]]] = {story["slug"]: [] for story in stories}
+    orphans: list[dict[str, Any]] = []
+    for task in task_rows:
+        by_story.get(task["story"], orphans).append(task)
+
+    return {
+        "stories": [
+            {
+                "slug": story["slug"],
+                "title": story["title"],
+                "description": story["description"],
+                "requirements": json.loads(story["requirements"]),
+                "tasks": by_story[story["slug"]],
+            }
+            for story in stories
+        ],
+        "orphan_tasks": orphans,
+        "generated_at": generated_at,
+    }
+
+
+def tasks(
+    db_path: Path,
+    *,
+    story: str | None = None,
+    status: str | None = None,
+) -> list[dict[str, Any]]:
+    """Query task rows, optionally filtered.
+
+    Takes no ``repo``: this is the read path the UI calls per keystroke, and it
+    must not be able to trigger a scan. A missing index is a caller error, not
+    something to paper over.
+
+    Args:
+        db_path: The index to read.
+        story: Keep only tasks whose ``story`` equals this slug.
+        status: Keep only tasks with this derived status — one of ``merged``,
+            ``blocked``, ``review``, ``defect``, ``working``, ``draft``.
+
+    Returns:
+        Task rows ordered by priority then card number, each a dict with
+        ``claims``, ``files`` and ``depends_on`` decoded back into lists. An
+        unmatched filter yields an empty list.
+
+    Raises:
+        FileNotFoundError: If ``db_path`` does not exist. Run
+            :func:`build_index` — the index is derived and cheap to rebuild.
+        OSError: If the index cannot be read.
+    """
+    db_path = Path(db_path)
+    if not db_path.exists():
+        raise FileNotFoundError(f"{db_path}: no index here — run build_index() to create it")
+
+    clauses: list[str] = []
+    params: list[str] = []
+    if story is not None:
+        clauses.append("story = ?")
+        params.append(story)
+    if status is not None:
+        clauses.append("status = ?")
+        params.append(status)
+    where = f"WHERE {' AND '.join(clauses)} " if clauses else ""
+
+    conn = _connect(db_path)
+    try:
+        cursor = conn.execute(f"SELECT * FROM tasks {where}{_TASK_ORDER}", params)
+        return [_task_dict(row) for row in cursor]
+    finally:
+        conn.close()
+
+
+# --- scanning ---------------------------------------------------------------
+
+
+def _scan_stories(repo: Path) -> list[dict[str, Any]]:
+    """Read every ``requirements/<story>.md`` into a story row.
+
+    ``index.md`` is skipped by name: STRUCTURE.md reserves it for the generated
+    story index, which carries no frontmatter and is not a story.
+    """
+    rows: list[dict[str, Any]] = []
+    for path in sorted((repo / "requirements").glob("*.md")):
+        if path.name == _INDEX:
+            continue
+        frontmatter, body = _read_frontmatter(path)
+        _require(frontmatter, ("title",), path)
+        rows.append(
+            {
+                "slug": path.stem,
+                "title": _text(frontmatter["title"]),
+                "description": _text(frontmatter.get("description", "")),
+                "requirements": json.dumps(_requirements(body)),
+                "path": _relative(path, repo),
+            }
+        )
+    return rows
+
+
+def _scan_tasks(repo: Path) -> list[dict[str, Any]]:
+    """Read every ``tasks/<story>/<NNNN>-<slug>.md`` into a task row.
+
+    The per-task derived fields are computed here, from the review thread, the
+    task log and the ref directory — the three places that observe what has
+    actually happened to the card.
+    """
+    max_cycles = _max_review_cycles(repo)
+    branches = _branch_names(repo)
+
+    rows: list[dict[str, Any]] = []
+    for path in sorted((repo / "tasks").glob("*/*.md")):
+        if path.name == _INDEX:
+            continue
+        frontmatter, _ = _read_frontmatter(path)
+        _require(frontmatter, ("task", "story", "title"), path)
+
+        number = _card_number(frontmatter["task"])
+        cycles, verdict = _review_state(repo / "review" / f"{number}.md")
+        log = _task_log(repo, number)
+        branch = f"feature/CARD-{number}"
+        on_a_branch = branch in branches
+
+        status = _derive_status(
+            log_status=_text(log.get("status", "")),
+            review_cycles=cycles,
+            verdict=verdict,
+            on_a_branch=on_a_branch,
+            max_cycles=max_cycles,
+        )
+        rows.append(
+            {
+                "id": number,
+                "slug": _task_slug(path),
+                "story": _text(frontmatter["story"]),
+                "title": _text(frontmatter["title"]),
+                "claims": json.dumps(_as_list(frontmatter.get("claims", []))),
+                "files": json.dumps(_as_list(frontmatter.get("files", []))),
+                "depends_on": json.dumps(_as_list(frontmatter.get("depends_on", []))),
+                "tier": _as_int(frontmatter.get("tier")),
+                "priority": _text(frontmatter.get("priority", "")) or None,
+                "status": status,
+                "assignee": _derive_assignee(
+                    status=status,
+                    verdict=verdict,
+                    on_a_branch=on_a_branch,
+                    commits=_as_list(log.get("commits", [])),
+                ),
+                "review_cycles": cycles,
+                "branch": branch if on_a_branch else None,
+                "path": _relative(path, repo),
+            }
+        )
+    return rows
+
+
+def _task_log(repo: Path, number: str) -> dict[str, Any]:
+    """Return the frontmatter of ``logs/tasks/<number>-*.md``, or ``{}``."""
+    for path in sorted((repo / "logs" / "tasks").glob(f"{number}-*.md")):
+        frontmatter, _ = _read_frontmatter(path)
+        return frontmatter
+    return {}
+
+
+def _review_state(path: Path) -> tuple[int, str | None]:
+    """Return ``(review_cycles, last verdict line)`` for one review thread.
+
+    ``review_cycles`` is the number of ``[DEFECT`` lines — the count *is* the
+    thread, so there is no counter to increment and nothing that can disagree
+    with what a human reads in the file. An absent thread is zero cycles, not
+    an error: every card starts without one.
+    """
+    if not path.is_file():
+        return 0, None
+
+    cycles = 0
+    verdict: str | None = None
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.rstrip()
+        if line.startswith(_DEFECT_PREFIX):
+            cycles += 1
+        if _VERDICT.match(line):
+            verdict = line
+    return cycles, verdict
+
+
+# --- derivation -------------------------------------------------------------
+
+
+def _derive_status(
+    *,
+    log_status: str,
+    review_cycles: int,
+    verdict: str | None,
+    on_a_branch: bool,
+    max_cycles: int,
+) -> str:
+    """Derive a task's status from observable state, in strict precedence.
+
+    ``merged`` beats everything: a merged card's review history is history.
+    ``blocked`` comes next because the cap is an escalation — a card at the cap
+    belongs to a human whatever its last verdict said, which is exactly the
+    branch qa.sh takes before it reads the thread at all.
+    """
+    if log_status == "merged":
+        return "merged"
+    if review_cycles >= max_cycles:
+        return "blocked"
+    if verdict is not None:
+        if verdict.startswith(_READY_PREFIX):
+            return "review"
+        if verdict.startswith(_DEFECT_PREFIX):
+            return "defect"
+    if on_a_branch:
+        return "working"
+    return "draft"
+
+
+def _derive_assignee(
+    *,
+    status: str,
+    verdict: str | None,
+    on_a_branch: bool,
+    commits: list[str],
+) -> str:
+    """Derive who owns a task next.
+
+    ``human`` for anything only a human can answer — work waiting to be merged,
+    a card at the escalation cap, or a ``[SCOPE`` verdict, which is a
+    requirement question and terminates at the human by constitution.
+
+    ``qa`` needs a branch and green checks. Green is not directly observable
+    from the files, and running the oracle here is not an option — it must stay
+    the thing a gate runs, offline, and this module starts no child process. The
+    proxy is the task log's ``commits:``, because a worker only commits once
+    ``checks.sh`` exits 0; a card with a recorded commit reached green at least
+    once. A ``[DEFECT`` verdict withdraws that claim — independent verification
+    has since said the code is wrong — and a merged card has nothing left to
+    verify, so neither is offered to QA.
+
+    Everything else is ``delivery``: the work is not finished.
+    """
+    if status in ("review", "blocked") or (verdict or "").startswith(_SCOPE_PREFIX):
+        return "human"
+    checks_are_green = bool(commits) and status not in ("defect", "merged")
+    if on_a_branch and checks_are_green:
+        return "qa"
+    return "delivery"
+
+
+def _requirements(body: list[str]) -> list[dict[str, str]]:
+    """Extract ``**REQ-###** — ...`` requirements from a story body.
+
+    A requirement's text runs to the next blank line, so the EARS phrasing —
+    which the repo wraps across three lines — survives as one string rather
+    than as its first line.
+    """
+    found: list[dict[str, str]] = []
+    current: dict[str, str] | None = None
+    for raw in body:
+        line = raw.strip()
+        match = _REQ_LINE.match(line)
+        if match:
+            current = {"id": match.group(1), "text": match.group(2).strip()}
+            found.append(current)
+            continue
+        if current is None:
+            continue
+        if not line or line.startswith(("#", "**", "-", "|")):
+            current = None
+            continue
+        current["text"] = f"{current['text']} {line}".strip()
+    return found
+
+
+def _max_review_cycles(repo: Path) -> int:
+    """Read ``MAX_REVIEW_CYCLES`` from ``factory.conf``.
+
+    Read, never hardcoded: the cap is product-owned, and a board that carried
+    its own copy would draw a card as blocked while qa.sh kept reviewing it.
+    """
+    conf = repo / "factory.conf"
+    if not conf.is_file():
+        return DEFAULT_MAX_REVIEW_CYCLES
+    for raw in conf.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line.startswith("MAX_REVIEW_CYCLES="):
+            continue
+        value = line.split("=", 1)[1].split("#", 1)[0].strip().strip("\"'")
+        if value.isdigit():
+            return int(value)
+    return DEFAULT_MAX_REVIEW_CYCLES
+
+
+def _branch_names(repo: Path) -> frozenset[str]:
+    """Return every local branch name, read straight out of the ref store.
+
+    Loose refs under ``refs/heads`` plus ``packed-refs``, because git keeps
+    branches in either and a branch that has been packed is no less real. Read
+    rather than asked for: this module starts no child process, so that the
+    index has no dependency the offline gates do not already have.
+    """
+    git_dir = _git_common_dir(repo)
+    if git_dir is None:
+        return frozenset()
+
+    names: set[str] = set()
+    heads = git_dir / "refs" / "heads"
+    if heads.is_dir():
+        names.update(
+            ref.relative_to(heads).as_posix() for ref in heads.rglob("*") if ref.is_file()
+        )
+
+    packed = git_dir / "packed-refs"
+    if packed.is_file():
+        for raw in packed.read_text(encoding="utf-8").splitlines():
+            line = raw.strip()
+            # `^<sha>` is the peeled target of the tag above it, never a branch.
+            if not line or line.startswith(("#", "^")):
+                continue
+            _, _, ref = line.partition(" ")
+            if ref.startswith("refs/heads/"):
+                names.add(ref[len("refs/heads/") :])
+    return frozenset(names)
+
+
+def _git_common_dir(repo: Path) -> Path | None:
+    """Locate the git directory holding ``refs/heads`` for ``repo``.
+
+    In a linked worktree — which is how the factory runs a card — ``.git`` is a
+    file pointing at ``…/.git/worktrees/<name>``, and that directory's
+    ``commondir`` points on to the shared store where branches actually live.
+    Stopping at the first hop would report every branch as absent, and every
+    card as a draft.
+    """
+    dot_git = repo / ".git"
+    if dot_git.is_dir():
+        git_dir = dot_git
+    elif dot_git.is_file():
+        pointer = dot_git.read_text(encoding="utf-8").strip()
+        prefix = "gitdir:"
+        if not pointer.startswith(prefix):
+            return None
+        git_dir = _resolve(repo, pointer[len(prefix) :].strip())
+    else:
+        return None
+
+    common = git_dir / "commondir"
+    if common.is_file():
+        git_dir = _resolve(git_dir, common.read_text(encoding="utf-8").strip())
+    return git_dir
+
+
+def _resolve(base: Path, target: str) -> Path:
+    """Resolve ``target``, which git writes as either absolute or relative."""
+    path = Path(target)
+    return path if path.is_absolute() else (base / path).resolve()
+
+
+# --- frontmatter ------------------------------------------------------------
+
+
+def _read_frontmatter(path: Path) -> tuple[dict[str, Any], list[str]]:
+    """Split a markdown file into its frontmatter and its body lines.
+
+    Accepts the shapes ``scripts/lib.sh`` accepts and no more: ``key: value``,
+    ``key: [a, b]``, and a block sequence of ``- item`` lines under a bare
+    ``key:``. Anything else raises rather than parsing half of it — a value
+    read as empty would show on the board as a task with no title.
+
+    Args:
+        path: The markdown file to read.
+
+    Returns:
+        The frontmatter mapping, and the body lines that follow the closing
+        fence.
+
+    Raises:
+        MalformedFrontmatter: If the block is absent, unterminated, or holds a
+            line outside the accepted shapes. The message names the file and
+            the line number.
+        OSError: If the file cannot be read.
+    """
+    lines = path.read_text(encoding="utf-8").splitlines()
+    if not lines or lines[0].strip() != _FENCE:
+        raise MalformedFrontmatter(path, "no `---` frontmatter block on the first line")
+
+    data: dict[str, Any] = {}
+    pending: str | None = None  # the key a block sequence would attach to
+
+    for number, raw in enumerate(lines[1:], start=2):
+        line = raw.rstrip()
+        stripped = line.strip()
+        if stripped == _FENCE:
+            return data, lines[number:]
+        if not stripped:
+            continue
+
+        if stripped.startswith("- "):
+            if pending is None:
+                raise MalformedFrontmatter(
+                    path, f"line {number}: list item under no key: {stripped!r}"
+                )
+            if not isinstance(data[pending], list):
+                data[pending] = []
+            data[pending].append(_unquote(stripped[2:]))
+            continue
+
+        match = _FM_KEY.match(line)
+        if match is None:
+            raise MalformedFrontmatter(path, f"line {number}: not `key: value`: {stripped!r}")
+        key, value = match.group(1), match.group(2)
+        if value is None or not value.strip():
+            # Either an empty value or the head of a block sequence. Which one
+            # it is only becomes knowable on the next line.
+            data[key] = ""
+            pending = key
+        else:
+            data[key] = _scalar(value)
+            pending = None
+
+    raise MalformedFrontmatter(path, "frontmatter block is never closed by `---`")
+
+
+def _scalar(raw: str) -> Any:
+    """Read one frontmatter value: an inline list, or a string."""
+    text = raw.strip()
+    if text.startswith("[") and text.endswith("]"):
+        inner = text[1:-1].strip()
+        return [_unquote(item) for item in inner.split(",") if item.strip()] if inner else []
+    return _unquote(text)
+
+
+def _unquote(raw: str) -> str:
+    """Strip one matching pair of surrounding quotes, as ``fm()`` does."""
+    text = raw.strip()
+    if len(text) >= 2 and text[0] == text[-1] and text[0] in "\"'":
+        return text[1:-1]
+    return text
+
+
+def _require(frontmatter: dict[str, Any], keys: tuple[str, ...], path: Path) -> None:
+    """Raise unless every key in ``keys`` carries a value.
+
+    Missing keys are reported together. A board built from files with holes in
+    them is worse than one that will not build: the holes are invisible.
+    """
+    missing = [key for key in keys if not frontmatter.get(key)]
+    if missing:
+        plural = "key" if len(missing) == 1 else "keys"
+        raise MalformedFrontmatter(path, f"missing required {plural}: {', '.join(missing)}")
+
+
+# --- small conversions ------------------------------------------------------
+
+
+def _text(value: Any) -> str:
+    """Flatten a frontmatter value to a string; a list joins with commas."""
+    if isinstance(value, list):
+        return ", ".join(str(item) for item in value)
+    return str(value).strip()
+
+
+def _as_list(value: Any) -> list[str]:
+    """Flatten a frontmatter value to a list of strings."""
+    if isinstance(value, list):
+        return [str(item).strip() for item in value]
+    text = str(value).strip()
+    return [text] if text else []
+
+
+def _as_int(value: Any) -> int | None:
+    """Read an integer frontmatter value, or ``None`` when it is not one."""
+    text = _text(value) if value is not None else ""
+    return int(text) if text.lstrip("-").isdigit() else None
+
+
+def _card_number(value: Any) -> str:
+    """Normalise a card number to the 4-digit form the filenames use.
+
+    ``task: "0003"`` and ``task: 3`` have to land on the same string, because
+    the number is what pairs a brief with ``logs/tasks/`` and ``review/``.
+    """
+    text = _text(value)
+    return text.zfill(4) if text.isdigit() else text
+
+
+def _task_slug(path: Path) -> str:
+    """The ``<slug>`` half of a ``<NNNN>-<slug>.md`` task filename."""
+    match = _TASK_FILENAME.match(path.stem)
+    return match.group(2) if match else path.stem
+
+
+def _relative(path: Path, repo: Path) -> str:
+    """The path as written in the repo, so a row can be traced to its file."""
+    try:
+        return path.relative_to(repo).as_posix()
+    except ValueError:
+        return path.as_posix()
+
+
+def _now() -> str:
+    """The build time, in UTC, to the second."""
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+# --- database ---------------------------------------------------------------
+
+
+def _connect(db_path: Path) -> sqlite3.Connection:
+    """Open the index with rows that behave like mappings."""
+    conn = sqlite3.connect(db_path)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def _meta(conn: sqlite3.Connection, key: str) -> str:
+    """Read one ``meta`` value, or ``""`` when it is absent."""
+    row = conn.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
+    return str(row["value"]) if row is not None else ""
+
+
+def _task_dict(row: sqlite3.Row) -> dict[str, Any]:
+    """Turn a task row into a dict, decoding the JSON list columns."""
+    task = dict(row)
+    for column in _JSON_COLUMNS:
+        if column in task:
+            task[column] = json.loads(task[column])
+    return task
