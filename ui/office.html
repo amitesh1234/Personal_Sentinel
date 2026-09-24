@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Factory — office</title>
+<title>Agentic Office</title>
 <style>
 :root{
   --font:-apple-system,BlinkMacSystemFont,"SF Pro Text","Inter",system-ui,sans-serif;
@@ -43,9 +43,20 @@ main{display:flex;gap:20px;padding:22px;max-width:1320px;margin:0 auto;align-ite
   border-radius:var(--r-card);padding:14px 18px;text-align:center;backdrop-filter:blur(10px)}
 .stale-note .box p{margin:0 0 9px;font-size:12.5px;color:var(--muted)}
 .stage{position:relative;flex:1 1 720px;min-width:360px}
-canvas{width:100%;height:auto;display:block;image-rendering:pixelated;
-  border-radius:var(--r-card);border:1px solid var(--separator)}
-.overlay{position:absolute;inset:0}
+/* The viewport clips; the world inside it is transformed. Scaling a wrapper
+   rather than redrawing at a new size keeps the pixel grid exact — redrawing
+   would resample and the art would soften at every step. */
+.viewport{position:relative;overflow:hidden;border-radius:var(--r-card);
+  border:1px solid var(--separator);background:#2a2a30;height:min(70vh,560px);
+  cursor:grab;touch-action:none}
+.viewport.dragging{cursor:grabbing}
+.world{position:absolute;left:0;top:0;transform-origin:0 0;will-change:transform}
+canvas{display:block;image-rendering:pixelated}
+.overlay{position:absolute;left:0;top:0;width:620px;height:420px;pointer-events:none}
+.overlay .desk{pointer-events:auto}
+.sign{position:absolute;transform:translate(-50%,-100%);font-size:9.5px;font-weight:600;
+  letter-spacing:.06em;text-transform:uppercase;color:var(--muted);white-space:nowrap;
+  pointer-events:none;opacity:.75}
 .desk{position:absolute;transform:translate(-50%,-100%);text-align:center;cursor:pointer;
   background:none;border:none;color:inherit;font:inherit;padding:0;line-height:1.3}
 .face{margin-right:4px;font-size:12px;line-height:1}
@@ -80,14 +91,24 @@ footer{max-width:1320px;margin:0 auto;padding:4px 22px 40px;font-size:11.5px;col
 </head>
 <body>
 <header>
-  <h1>Factory</h1>
+  <h1>Agentic Office</h1>
   <span class="sub" id="stamp">…</span>
-  <span class="right"><a class="btn" href="/">Board →</a></span>
+  <span class="right">
+    <button class="btn" id="zout" title="Zoom out">−</button>
+    <span class="sub" id="zlevel">100%</span>
+    <button class="btn" id="zin" title="Zoom in">+</button>
+    <button class="btn" id="zfit">Fit</button>
+    <a class="btn" href="/board">Board →</a>
+  </span>
 </header>
 <main>
   <div class="stage" id="stage">
-    <canvas id="c" width="360" height="258"></canvas>
-    <div class="overlay" id="ov"></div>
+    <div class="viewport" id="vp">
+      <div class="world" id="world">
+        <canvas id="c" width="620" height="420"></canvas>
+        <div class="overlay" id="ov"></div>
+      </div>
+    </div>
     <div class="stale-note"><div class="box">
       <p id="stale-since">not connected</p>
       <button class="btn" id="reconnect">Reconnect</button>
@@ -103,7 +124,7 @@ footer{max-width:1320px;margin:0 auto;padding:4px 22px 40px;font-size:11.5px;col
 <script>
 // --- projection (SCENE.md) ------------------------------------------------
 // +gx moves down-right, +gy down-left. Back corner is top-centre.
-const P = (gx, gy, z = 0) => ({ x: 156 + (gx - gy) * 16, y: 78 + (gx + gy) * 8 - z });
+const P = (gx, gy, z = 0) => ({ x: 310 + (gx - gy) * 16, y: 54 + (gx + gy) * 8 - z });
 
 const c = document.getElementById("c");
 const ctx = c.getContext("2d");
@@ -204,15 +225,32 @@ function desk(d) {
       LAMP[d.state] || "#444", LAMP[d.state] || "#333");
 }
 
-function paint(crew) {
-  ctx.clearRect(0, 0, 360, 258);
-  poly([P(0, 0), P(9, 0), P(9, 9), P(0, 9)], "#2a2a30");             // back shadow
-  for (let gx = 0; gx < 9; gx++)                                      // floor
-    for (let gy = 0; gy < 9; gy++)
-      tile(gx, gy, (gx + gy) % 2 ? "#3c3c44" : "#43434c");
-  poly([P(0, 0, 0), P(9, 0, 0), P(9, 0, 46), P(0, 0, 46)], "#4e4e59"); // walls
-  poly([P(0, 0, 0), P(0, 9, 0), P(0, 9, 46), P(0, 0, 46)], "#45454f");
-  // Painter's algorithm: far desks first.
+function room(r) {
+  for (let x = r.x; x < r.x + r.w; x++)
+    for (let y = r.y; y < r.y + r.h; y++)
+      tile(x, y, (x + y) % 2 ? r.floor : shade(r.floor, 6));
+  // Low partitions, so a room reads as a room without hiding what is in it.
+  for (let x = r.x; x < r.x + r.w; x++) {
+    box(x, r.y - 0.08, 1, 0.08, 9, "#5a5a66", "#4a4a55", "#3e3e48");
+  }
+  for (let y = r.y; y < r.y + r.h; y++) {
+    box(r.x - 0.08, y, 0.08, 1, 9, "#5a5a66", "#4a4a55", "#3e3e48");
+  }
+}
+const shade = (hex, d) => {
+  const n = parseInt(hex.slice(1), 16);
+  const c = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map((v) => Math.max(0, Math.min(255, v + d)));
+  return "#" + c.map((v) => v.toString(16).padStart(2, "0")).join("");
+};
+
+function paint(crew, rooms) {
+  ctx.clearRect(0, 0, 620, 420);
+  // Corridor underneath everything, so the gaps between rooms read as floor
+  // rather than as holes.
+  for (let x = -1; x < 13; x++)
+    for (let y = -1; y < 12; y++) tile(x, y, (x + y) % 2 ? "#33333a" : "#37373f");
+  (rooms || []).forEach(room);
+  // Painter's algorithm: far desks first, so a near desk can overlap a far one.
   [...crew].sort((a, b) => (a.gx + a.gy) - (b.gx + b.gy)).forEach(desk);
 }
 
@@ -235,12 +273,16 @@ const esc = (s) => String(s ?? "").replace(/[&<>"]/g,
 
 let SELECTED = null;
 
-function overlay(crew) {
+function overlay(crew, rooms) {
   const ov = document.getElementById("ov");
-  ov.innerHTML = crew.map((d) => {
+  const signs = (rooms || []).map((r) => {
+    const p = P(r.x + r.w / 2, r.y, 26);
+    return `<span class="sign" style="left:${p.x}px;top:${p.y}px">${esc(r.name)}</span>`;
+  }).join("");
+  ov.innerHTML = signs + crew.map((d) => {
     const p = P(d.gx, d.gy, 30);
     return `<button class="desk" data-id="${esc(d.id)}"
-        style="left:${(p.x / 360) * 100}%;top:${(p.y / 258) * 100}%"
+        style="left:${p.x}px;top:${p.y}px"
         aria-label="${esc(d.name)} — ${esc(MOOD[d.state](d))}">
       <span class="plate"><span class="face" aria-hidden="true">${FACE[d.state]}</span>${esc(d.name)}</span>
       <span class="mood ${esc(d.state)}">${esc(MOOD[d.state](d))}</span>
@@ -268,11 +310,96 @@ function showPanel(crew) {
             <span>${esc(t.title)}</span>
             <span class="st">${esc(t.status)}</span>
           </li>`).join("")}</ul>
-         <p style="margin:12px 0 0"><a class="btn" href="/">Expand to the board →</a></p>`
+         <p style="margin:12px 0 0"><a class="btn" href="/board">Expand to the board →</a></p>`
       : `<p class="empty">Nothing on this desk. That is not idleness — it is capacity.</p>`}`;
 }
 
 let LAST_SEEN = 0, ES = null, PREV_DESK = {};
+
+// ---- zoom and pan -------------------------------------------------------
+// The world is transformed, never redrawn at a new size. Redrawing would
+// resample the art and the pixel grid would soften a little at every step;
+// a CSS transform on top of image-rendering:pixelated stays exact.
+const WORLD_W = 620, WORLD_H = 420;
+const MIN_Z = 0.5, MAX_Z = 4;
+let zoom = 1, panX = 0, panY = 0;
+
+function applyTransform() {
+  const w = document.getElementById("world");
+  w.style.transform = `translate(${panX}px, ${panY}px) scale(${zoom})`;
+  document.getElementById("zlevel").textContent = Math.round(zoom * 100) + "%";
+}
+
+function clampPan() {
+  // Let the edges come to the middle rather than sticking to the frame —
+  // a floor you cannot pull past its corner is a floor you cannot read
+  // the corner of.
+  const vp = document.getElementById("vp").getBoundingClientRect();
+  const w = WORLD_W * zoom, h = WORLD_H * zoom;
+  const slackX = Math.max(vp.width * 0.5, vp.width - w + vp.width * 0.5);
+  const slackY = Math.max(vp.height * 0.5, vp.height - h + vp.height * 0.5);
+  panX = Math.min(vp.width - w + slackX, Math.max(-slackX, panX));
+  panY = Math.min(vp.height - h + slackY, Math.max(-slackY, panY));
+}
+
+function setZoom(next, cx, cy) {
+  const vp = document.getElementById("vp").getBoundingClientRect();
+  const px = cx === undefined ? vp.width / 2 : cx - vp.left;
+  const py = cy === undefined ? vp.height / 2 : cy - vp.top;
+  const z = Math.min(MAX_Z, Math.max(MIN_Z, next));
+  // Keep the point under the cursor fixed, so zooming feels like leaning in
+  // rather than the floor jumping.
+  panX = px - ((px - panX) / zoom) * z;
+  panY = py - ((py - panY) / zoom) * z;
+  zoom = z;
+  clampPan(); applyTransform();
+}
+
+function fit() {
+  const vp = document.getElementById("vp").getBoundingClientRect();
+  zoom = Math.min(vp.width / WORLD_W, vp.height / WORLD_H);
+  zoom = Math.max(MIN_Z, Math.min(MAX_Z, zoom));
+  panX = (vp.width - WORLD_W * zoom) / 2;
+  panY = (vp.height - WORLD_H * zoom) / 2;
+  applyTransform();
+}
+
+(function wireViewport() {
+  const vp = document.getElementById("vp");
+  vp.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    setZoom(zoom * (e.deltaY < 0 ? 1.12 : 1 / 1.12), e.clientX, e.clientY);
+  }, { passive: false });
+
+  let dragging = false, sx = 0, sy = 0, ox = 0, oy = 0, moved = 0;
+  vp.addEventListener("pointerdown", (e) => {
+    dragging = true; moved = 0;
+    sx = e.clientX; sy = e.clientY; ox = panX; oy = panY;
+    vp.setPointerCapture(e.pointerId); vp.classList.add("dragging");
+  });
+  vp.addEventListener("pointermove", (e) => {
+    if (!dragging) return;
+    moved += Math.abs(e.clientX - sx) + Math.abs(e.clientY - sy);
+    panX = ox + (e.clientX - sx); panY = oy + (e.clientY - sy);
+    clampPan(); applyTransform();
+  });
+  const stop = (e) => {
+    if (!dragging) return;
+    dragging = false; vp.classList.remove("dragging");
+    // A drag must not also count as a click on the desk underneath.
+    if (moved > 6) { const k = (ev) => ev.stopPropagation();
+      vp.addEventListener("click", k, { capture: true, once: true }); }
+  };
+  vp.addEventListener("pointerup", stop);
+  vp.addEventListener("pointercancel", stop);
+
+  document.getElementById("zin").onclick = () => setZoom(zoom * 1.25);
+  document.getElementById("zout").onclick = () => setZoom(zoom / 1.25);
+  document.getElementById("zfit").onclick = fit;
+  window.addEventListener("resize", () => { clampPan(); applyTransform(); });
+  fit();
+})();
+
 
 function ago(ms) {
   const sec = Math.round((Date.now() - ms) / 1000);
@@ -324,8 +451,8 @@ function apply(s) {
   LAST_SEEN = Date.now();
   setStale(false);
   document.getElementById("stamp").textContent = s.generated_at;
-  paint(s.crew);
-  overlay(s.crew);
+  paint(s.crew, s.rooms);
+  overlay(s.crew, s.rooms);
   walk(s.crew);
   showPanel(s.crew);
   document.getElementById("foot").textContent =
@@ -333,14 +460,46 @@ function apply(s) {
     "the only movement is a real reassignment.";
 }
 
+// Paint FIRST, stream second. A view that renders nothing until a push
+// arrives is blank whenever the push is slow — and a proxy that buffers
+// event-streams (Cloudflare quick tunnels do) makes "slow" mean "never".
+async function pull() {
+  try {
+    const r = await fetch("/api/state", { cache: "no-store" });
+    const s = await r.json();
+    if (s.error) throw new Error(s.error);
+    apply(s);
+    return true;
+  } catch (e) {
+    document.getElementById("foot").textContent = "cannot read /api/state — " + e.message;
+    setStale(true);
+    return false;
+  }
+}
+
+let POLL = null;
 function connect() {
+  pull();                                  // always one immediate paint
   if (ES) ES.close();
-  ES = new EventSource("/api/stream");
-  ES.addEventListener("state", (e) => { try { apply(JSON.parse(e.data)); } catch {} });
-  // A heartbeat arrives even when nothing changes, so the browser can tell
-  // "quiet" from "dead". Without it a frozen office looks like a calm one.
-  ES.onmessage = () => { LAST_SEEN = Date.now(); setStale(false); };
-  ES.onerror = () => setStale(true);
+  if (POLL) { clearInterval(POLL); POLL = null; }
+  try {
+    ES = new EventSource("/api/stream");
+    ES.addEventListener("state", (e) => { try { apply(JSON.parse(e.data)); } catch {} });
+    // A heartbeat arrives even when nothing has changed, so the browser can
+    // tell "quiet" from "dead". Without it a frozen office looks calm.
+    ES.onmessage = () => { LAST_SEEN = Date.now(); setStale(false); };
+    ES.onerror = () => {
+      // Not every network refuses SSE outright; some just never deliver. Fall
+      // back to polling rather than showing a stale board behind a button
+      // nobody knows to press.
+      if (!POLL) POLL = setInterval(pull, 5000);
+    };
+  } catch {
+    POLL = setInterval(pull, 5000);
+  }
+  // If the stream has produced nothing after 8s, assume it is buffered and
+  // poll alongside it.
+  setTimeout(() => { if (!POLL && Date.now() - LAST_SEEN > 8000) POLL = setInterval(pull, 5000); }, 8000);
 }
 
 document.getElementById("reconnect").onclick = connect;

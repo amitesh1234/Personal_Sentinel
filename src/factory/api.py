@@ -93,6 +93,7 @@ def state(repo: Path | None = None, db_path: Path | None = None) -> dict[str, An
         "counts": counts,
         "stories": raw.get("stories", []),
         "orphan_tasks": raw.get("orphan_tasks", []),
+        "rooms": ROOMS,
     }
     result["crew"] = crew(result, repo)
     return result
@@ -102,10 +103,23 @@ def state(repo: Path | None = None, db_path: Path | None = None) -> dict[str, An
 #: so a desk exists for a role whether or not anyone is at it today — an empty
 #: desk is information.
 CREW: list[dict[str, Any]] = [
-    {"id": "product",  "name": "Product",   "role": "requirements", "gx": 2.2, "gy": 1.4},
-    {"id": "delivery", "name": "Worker",    "role": "implements",   "gx": 6.4, "gy": 1.6},
-    {"id": "qa",       "name": "QA",        "role": "verifies",     "gx": 6.6, "gy": 5.6},
-    {"id": "human",    "name": "You",       "role": "decides",      "gx": 2.0, "gy": 5.4},
+    # gx/gy are floor coordinates; `room` groups desks into walled areas.
+    # A desk exists for a role whether or not anyone is at it today — an empty
+    # desk is information, and a floor that rearranges itself as people come
+    # and go is a floor you cannot learn.
+    {"id": "human",    "name": "You",     "role": "decides",      "room": "ceo",     "gx": 1.6, "gy": 1.6},
+    {"id": "product",  "name": "Product", "role": "requirements", "room": "product", "gx": 8.4, "gy": 1.7},
+    {"id": "delivery", "name": "Worker",  "role": "implements",   "room": "floor",   "gx": 8.6, "gy": 7.4},
+    {"id": "qa",       "name": "QA",      "role": "verifies",     "room": "qa",      "gx": 2.2, "gy": 8.6},
+]
+
+#: Rooms, drawn as floors with partitions. Purely presentational — the factory
+#: does not care where anyone sits, but you do.
+ROOMS: list[dict[str, Any]] = [
+    {"id": "ceo",     "name": "CEO",       "x": 0, "y": 0, "w": 4, "h": 4, "floor": "#4a4038"},
+    {"id": "product", "name": "Product",   "x": 7, "y": 0, "w": 5, "h": 4, "floor": "#3e3a4a"},
+    {"id": "floor",   "name": "The floor", "x": 6, "y": 5, "w": 6, "h": 6, "floor": "#3a3f48"},
+    {"id": "qa",      "name": "QA",        "x": 0, "y": 6, "w": 5, "h": 5, "floor": "#4a4038"},
 ]
 
 #: Thresholds. Read from factory.conf where it defines them, never hardcoded
@@ -375,7 +389,18 @@ class _Handler(BaseHTTPRequestHandler):
             self._send(200, body, "application/json")
             return
 
-        rel = "index.html" if path in ("/", "") else path.lstrip("/")
+        # The office IS the home page. The board is a place you go from it.
+        # The REAL office is home. The supplied app is a design reference
+        # until its model is met — a board showing another factory's data is
+        # worse than no board, because it looks fine.
+        if path in ("/", ""):
+            rel = "office.html"
+        elif path in ("/gaps", "/gaps/"):
+            rel = "gaps.html"
+        elif path in ("/board", "/board/"):
+            rel = "index.html"
+        else:
+            rel = path.lstrip("/")
         target = (self.ui_dir / rel).resolve()
         if not target.is_file() or self.ui_dir.resolve() not in target.parents:
             self._send(404, b"not found", "text/plain")

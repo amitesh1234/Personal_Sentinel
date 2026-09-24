@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>What is not built yet</title>
+<style>
+:root{--font:-apple-system,BlinkMacSystemFont,"SF Pro Text",system-ui,sans-serif;
+ --mono:ui-monospace,SFMono-Regular,Menlo,monospace;
+ --bg:#f5f5f7;--ink:#1d1d1f;--muted:#6b6f75;--sep:rgba(0,0,0,.09);--fill:rgba(118,118,128,.12);
+ --green:#1d8b45;--amber:#b06f00;--red:#d70015;--accent:#0071e3}
+@media(prefers-color-scheme:dark){:root{--bg:#161618;--ink:#f5f5f7;--muted:#98989d;
+ --sep:rgba(255,255,255,.11);--fill:rgba(120,120,128,.2);--green:#30d158;--amber:#ffd60a;
+ --red:#ff453a;--accent:#0a84ff}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--font);
+ line-height:1.5}
+header{border-bottom:1px solid var(--sep);padding:16px 22px;display:flex;gap:14px;align-items:baseline}
+h1{font-size:17px;font-weight:600;margin:0}
+a.btn{font-size:12px;padding:4px 11px;border-radius:8px;border:1px solid var(--sep);
+ background:var(--fill);color:var(--ink);text-decoration:none}
+main{max-width:940px;margin:0 auto;padding:22px}
+h2{font-size:14px;font-weight:600;margin:26px 0 10px;padding-bottom:7px;border-bottom:1px solid var(--sep)}
+table{width:100%;border-collapse:collapse;font-size:13px}
+td{padding:8px 10px;border-bottom:1px solid var(--sep);vertical-align:top}
+td:first-child{width:34%;font-weight:550}
+.s{font-family:var(--mono);font-size:11px;padding:2px 8px;border-radius:6px;white-space:nowrap}
+.built{background:rgba(48,209,88,.16);color:var(--green)}
+.partial{background:rgba(255,214,10,.18);color:var(--amber)}
+.soon{background:rgba(120,120,128,.2);color:var(--muted)}
+.none{background:rgba(255,69,58,.16);color:var(--red)}
+p.lead{font-size:13.5px;color:var(--muted);margin:0 0 6px}
+code{font-family:var(--mono);font-size:12px}
+</style></head><body>
+<header><h1>What is not built yet</h1>
+  <a class="btn" href="/">Office</a><a class="btn" href="/board">Board</a>
+  </header>
+<main>
+<p class="lead">Written so nothing on a screen can be mistaken for something that works.
+Every row says which it is.</p>
+
+<h2>The factory itself</h2>
+<table>
+<tr><td>Oracle — <code>checks.sh</code>, ten gates</td><td><span class="s built">built</span> 490 shell tests, 1.0s on main</td></tr>
+<tr><td>Worker loop — <code>ralph.sh</code></td><td><span class="s built">built</span> caps, stall detector, [CLARIFY] stop, --resume</td></tr>
+<tr><td>QA agent — <code>qa.sh</code></td><td><span class="s partial">built, never run for real</span> only exercised against the stub</td></tr>
+<tr><td>Orchestrator — <code>run.sh</code></td><td><span class="s partial">built, never run for real</span> the work↔QA cycle has not executed once</td></tr>
+<tr><td>Permission boundary</td><td><span class="s built">built</span> three users, sticky root, push guard — proven live</td></tr>
+<tr><td>Branch hierarchy</td><td><span class="s built">built</span> main ← story/* ← feature/CARD-*</td></tr>
+<tr><td>Telegram notifier</td><td><span class="s partial">built, no credentials</span> never sent a real message</td></tr>
+<tr><td>Git remote / backup</td><td><span class="s none">not configured</span> 40+ commits, nothing has left this disk</td></tr>
+</table>
+
+<h2>Phase 1's actual deliverable — the measurement</h2>
+<table>
+<tr><td>Cards merged</td><td><span class="s partial">1 of 5</span></td></tr>
+<tr><td>Unattended runs (needs 3 of 5)</td><td><span class="s none">0 of 3</span> card 1 took five interventions</td></tr>
+<tr><td>Four numbers per card</td><td><span class="s partial">1 of 5 rows</span></td></tr>
+<tr><td>GO / NO-GO verdict</td><td><span class="s none">not written</span> it has no numbers to stand on</td></tr>
+</table>
+
+<h2>The UI</h2>
+<table>
+<tr><td>Real office — <code>/</code></td><td><span class="s built">built</span> five states, live data, SSE with polling fallback</td></tr>
+<tr><td>Real board — <code>/board</code></td><td><span class="s built">built</span> live data</td></tr>
+<tr><td>Authenticated writes</td><td><span class="s built">built</span> answer a [CLARIFY], append a requirement</td></tr>
+<tr><td>Stale greyscale</td><td><span class="s partial">built, unproven</span> never seen fire on a real disconnect</td></tr>
+<tr><td>Desk-to-desk movement</td><td><span class="s partial">built, never fired</span> needs a real reassignment to happen</td></tr>
+<tr><td>Tests for the API and UI</td><td><span class="s none">zero</span> the blank-page bug you found is exactly what one test would have caught</td></tr>
+</table>
+
+<h2>What the supplied app's model needs that the factory does not have</h2>
+<p class="lead">The mock app has been removed — nothing on any screen is invented now.
+These remain real gaps in the factory, not adapter work.</p>
+<table>
+<tr><td>Projects above stories</td><td><span class="s soon">coming soon</span> no such level exists — the app's ACC / FAC are invented</td></tr>
+<tr><td>Per-criterion pass/fail</td><td><span class="s soon">coming soon</span> each acceptance criterion is a test function, so this is real information currently thrown away by reporting per task</td></tr>
+<tr><td>Status vocabulary</td><td><span class="s soon">coming soon</span> it wants submitted / completed / failed / stopped; the factory has draft / working / defect / review / blocked / merged</td></tr>
+<tr><td>Requirement structure</td><td><span class="s soon">coming soon</span> it wants trigger, behaviour, criteria[], source. The files hold prose</td></tr>
+<tr><td><code>dependsOn</code> between issues</td><td><span class="s soon">coming soon</span> in task frontmatter, not surfaced</td></tr>
+</table>
+
+<h2>Explicitly later, by design</h2>
+<table>
+<tr><td>Poller — cards flow without being launched</td><td><span class="s soon">phase 3</span></td></tr>
+<tr><td>Tech lead agent</td><td><span class="s soon">phase 4</span> the queue already supports it: one <code>claim(db, agent)</code> call</td></tr>
+<tr><td>spec / qa-design agents</td><td><span class="s soon">phase 4</span> you write requirements and tests by hand today</td></tr>
+<tr><td>Concurrency above one card</td><td><span class="s soon">phase 3</span> and the real ceiling is the subscription, not the machine</td></tr>
+</table>
+</main></body></html>
