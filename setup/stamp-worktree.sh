@@ -39,6 +39,21 @@ fi
 printf '%s\n' "$REQS" > "$WT/.card-reqs"
 echo "  ok   .card-reqs = $REQS"
 
+# A card's acceptance tests are written BEFORE its code, so they fail until
+# the card lands. Keeping them on main would leave main red for the whole life
+# of the card — and "checks.sh green on main" is a hard gate, not a nicety.
+# They wait in .pending-tests/ and are dealt into the worktree here.
+STORY="$(sed -n 's/^story: *//p' "$(find "$REPO/tasks" -name "$ID-*.md" -o -name "${ID#CARD-}-*.md" 2>/dev/null | head -1)" 2>/dev/null)"
+for d in "$REPO"/.pending-tests/*/; do
+  [ -d "$d" ] || continue
+  name="$(basename "$d")"
+  if [ -z "$STORY" ] || [ "$name" = "${STORY//-/_}" ] || [ "$name" = "$STORY" ]; then
+    mkdir -p "$WT/tests/acceptance"
+    cp -r "$d" "$WT/tests/acceptance/"
+    echo "  ok   dealt acceptance tests: $name"
+  fi
+done
+
 # The card's own loop log lives beside it, not in the product-owned logs/.
 mkdir -p "$WT/.ralph"
 echo

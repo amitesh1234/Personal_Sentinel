@@ -10,6 +10,10 @@ timestamp: 2026-09-19T00:00:00Z
 
 # ADR-0005 · No database server
 
+> **Amended by [[decisions/adr-0007-sqlite-index.md]].** The source-of-truth ruling
+> below stands. The indexing ruling does not: a derived SQLite read index was
+> adopted once measurement showed scan time, not disk, was the constraint.
+
 ## Context
 
 Per-card handover records need a permanent home, keyed by card number, queryable later. A

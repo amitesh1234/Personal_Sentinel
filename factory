@@ -1,0 +1,568 @@
+#!/usr/bin/env bash
+# ============================================================================
+#  factory — the one command an operator runs against this repository
+#
+#  Five verbs in one script, because they share one definition of where a card
+#  lives: tasks/<story>/<NNNN>-*.md, logs/tasks/<NNNN>-*.md, review/<NNNN>.md.
+#  Five scripts would be five chances for that definition to drift, and the
+#  drift would be invisible until `card` and `board` disagreed about a number.
+#
+#    board [--json]    the derived index, rendered by story or raw
+#    rebuild           regenerate the index from the markdown
+#    doctor            can a fresh clone of this repo be brought up and run?
+#    card <ID>         everything about one card: brief, status, review, log
+#    query <terms>     search past task logs (a front for scripts/handover.sh)
+#
+#  READ-ONLY WITH ONE EXCEPTION. `rebuild` writes .board/board.db, which is
+#  DERIVED (ADR-0007): markdown in git stays the only source of truth, and
+#  deleting the index loses nothing a rebuild cannot reconstruct. Nothing here
+#  writes markdown, and NO VERB RUNS A GIT COMMAND THAT WRITES — `doctor` asks
+#  git questions (rev-parse, remote get-url) and never tells it anything.
+#
+#  Deterministic. No model, no network. Same guarantee checks.sh carries, for
+#  the same reason: an operator has to be able to trust what this prints on a
+#  machine with no connectivity and no credentials.
+# ============================================================================
+
+# -u  an unset variable is a bug, not an empty string
+# NOT -e: `doctor` has to keep going past a failing check. A health report that
+#         stops at the first problem tells you one thing and hides nine.
+set -uo pipefail
+
+ROOT="$(cd "$(dirname "$0")" && pwd)" || exit 1
+cd "$ROOT" || exit 1
+
+# scripts/lib.sh carries fail/warn/step and the frontmatter reader. It is
+# SOURCED, never executed, so it is mode 644 by design — do not test it for +x.
+[ -f "$ROOT/scripts/lib.sh" ] || {
+  echo "factory: scripts/lib.sh is missing from $ROOT — this is not a factory repository" >&2
+  exit 1
+}
+# shellcheck source=scripts/lib.sh
+. "$ROOT/scripts/lib.sh"
+
+# The index lives where ADR-0007 put it. Derived, gitignored, disposable.
+MODULE="src/factory/board.py"
+DB=".board/board.db"
+
+# The oracle is the slowest check `doctor` runs, and a hung gate must not hang
+# the health report. 300s is the ceiling the phase-1 acceptance criterion uses
+# for the same command, so a run that exceeds it has already failed that bar.
+ORACLE_TIMEOUT=300
+
+usage() {
+  cat >&2 <<'USAGE'
+usage: factory board [--json]     print the board grouped by story; --json emits
+                                  the raw index JSON
+       factory rebuild            regenerate .board/board.db from the markdown
+       factory doctor             can a fresh clone of this repo be brought up
+                                  and run? PASS/FAIL/SKIP per check
+       factory card <ID>          one card end to end: brief, status, review, log
+       factory query <terms...>   search past task logs before choosing an
+                                  approach (front for scripts/handover.sh query)
+USAGE
+  exit 2
+}
+
+# ===========================================================================
+#  The bridge into src/factory/board.py
+#
+#  Written by a different card. Three things can go wrong with it and a Python
+#  traceback is the wrong answer to all three: the module is not in this clone,
+#  it is there but does not export the function, or the call itself raised.
+#  Each gets its own sentence naming the file, because
+#  "ModuleNotFoundError: No module named 'factory.board'" tells an operator
+#  nothing about which of the three happened or what to do next.
+# ===========================================================================
+
+# py_import <symbol> — prove the symbol is callable before calling it.
+py_import() {
+  local sym="$1" err
+  [ -f "$MODULE" ] || fail "$MODULE is not in this clone, so there is no board index to read.
+       The index is derived from that module and nothing else provides it.
+       Pull the branch that adds $MODULE, then run: ./factory rebuild"
+  if ! err=$(PYTHONPATH="$ROOT/src" python3 -c "from factory.board import $sym" 2>&1); then
+    fail "$MODULE exists but does not provide a usable $sym(): ${err##*$'\n'}"
+  fi
+}
+
+# py_call <symbol> <statement> — run one call, hand back its stdout.
+# stderr goes to a file rather than into stdout: a function that prints a
+# warning and succeeds must not have that warning parsed as JSON.
+py_call() {
+  local sym="$1" stmt="$2" out errf rc
+  py_import "$sym"
+  errf=$(mktemp) || fail "cannot create a temp file"
+  out=$(PYTHONPATH="$ROOT/src" python3 -c "
+import json, sys
+from pathlib import Path
+from factory.board import $sym
+$stmt
+" "$ROOT" "$DB" 2>"$errf")
+  rc=$?
+  if [ "$rc" -ne 0 ]; then
+    local last; last=$(tail -1 "$errf"); rm -f "$errf"
+    fail "$MODULE: $sym() failed — ${last:-no message, exit $rc}"
+  fi
+  rm -f "$errf"
+  printf '%s' "$out"
+}
+
+# ===========================================================================
+#  rebuild
+# ===========================================================================
+cmd_rebuild() {
+  # Prove the module is there BEFORE creating .board/. A rebuild that cannot
+  # run should leave no trace of having been attempted — an empty .board/ in a
+  # clone with no board.py is a directory someone has to wonder about later.
+  py_import build_index
+  mkdir -p "$(dirname "$DB")" || fail "cannot create $(dirname "$DB")/ — the index has nowhere to live"
+  py_call build_index 'build_index(Path(sys.argv[1]), Path(sys.argv[2]))' >/dev/null
+  echo "  rebuilt $DB from the markdown in $ROOT"
+}
+
+# ===========================================================================
+#  board
+#
+#  --json emits board() verbatim: the raw index, for anything that wants to
+#  parse it. The rendered form is built from tasks() instead, because the
+#  human board is one row per task and tasks() is the per-task row list.
+#
+#  Field names are read TOLERANTLY (id // task // card, priority // tier).
+#  This script and board.py are written by different cards against a contract
+#  that fixes the function signatures and not the dict keys; guessing one
+#  spelling and printing "(untitled)" for every row is a worse failure than
+#  accepting two.
+# ===========================================================================
+cmd_board() {
+  local json=0
+  case "${1:-}" in
+    --json) json=1; shift ;;
+    -*)     echo "factory board: unknown option '$1'" >&2; usage ;;
+    '')     ;;
+    *)      echo "factory board: takes no arguments, got '$1'" >&2; usage ;;
+  esac
+  [ "$#" -eq 0 ] || usage
+
+  ensure_index
+  if [ "$json" = 1 ]; then
+    py_call board 'print(json.dumps(board(Path(sys.argv[1]), Path(sys.argv[2])), indent=2, default=str))'
+    echo
+    return 0
+  fi
+
+  local rows
+  rows=$(py_call tasks 'print(json.dumps(tasks(Path(sys.argv[2])), default=str))')
+  command -v jq >/dev/null 2>&1 || fail "jq is not on PATH and the board is rendered from JSON"
+
+  step "board · $ROOT"
+  printf '%s' "$rows" | jq -r '
+      def story_of: (.story  // .epic  // "(no story)") | tostring;
+      def id_of:    (.id     // .task  // .card  // "?") | tostring;
+      def title_of: (.title  // "(untitled)") | tostring;
+      def stat_of:  (.status // "unknown") | tostring;
+      def prio_of:  (.priority // .tier // "-") | tostring;
+      def cyc_of:   (.review_cycles // .cycles // 0) | tostring;
+      (. // []) | sort_by(story_of) | group_by(story_of)[] | .[]
+      | [story_of, id_of, title_of, stat_of, prio_of, cyc_of] | @tsv
+  ' 2>/dev/null |
+  awk -F'\t' '
+    { if ($1 != cur) { cur = $1; printf "\n  %s\n", cur }
+      printf "    %-6s %-40.40s %-12s pri %-4s %s review cycle(s)\n", $2, $3, $4, $5, $6
+      n++ }
+    END { if (n == 0) print "  (no tasks in the index — is there anything under tasks/?)"
+          else printf "\n  %d task(s)\n", n }
+  '
+}
+
+# The index is derived, so a missing one is not an error — it is a rebuild
+# that has not happened yet. Say so on stderr and do it, rather than making
+# the operator run a second command to learn what the first one wanted.
+ensure_index() {
+  [ -f "$DB" ] && return 0
+  # Establish the module is usable before announcing a build, so a clone
+  # without board.py gets one message about what is missing rather than a
+  # reassuring "building it" followed by a failure.
+  py_import build_index
+  echo "  (no index at $DB yet — building it)" >&2
+  cmd_rebuild >&2
+}
+
+# ===========================================================================
+#  card <ID>
+#
+#  One card's whole paper trail, assembled from the four places it is written
+#  down. The pairing is by NUMBER, which STRUCTURE.md makes globally unique
+#  precisely so that tasks/…/0003-*.md, logs/tasks/0003-*.md and review/0003.md
+#  can be found by inspection without an index.
+# ===========================================================================
+cmd_card() {
+  local id="$1" num brief log review verdict defects
+
+  num="${id#CARD-}"; num="${num#card-}"
+  case "$num" in
+    ''|*[!0-9]*) fail "card: '$id' is not a card id — expected 0003 or CARD-0003" ;;
+  esac
+  num=$(printf '%04d' "$((10#$num))")
+
+  brief=$(find tasks     -name "$num-*.md" -print -quit 2>/dev/null)
+  log=$(find logs/tasks  -name "$num-*.md" -print -quit 2>/dev/null)
+  review="review/$num.md"
+  [ -f "$review" ] || review=""
+
+  if [ -z "$brief" ] && [ -z "$log" ] && [ -z "$review" ]; then
+    fail "no card $num in this repository — nothing under tasks/, logs/tasks/ or review/ carries that number"
+  fi
+
+  step "card $num${brief:+ · $(fm "$brief" title)}"
+  printf '  %-10s %s\n' "story"  "${brief:+$(fm "$brief" story)}"
+  printf '  %-10s %s\n' "claims" "${brief:+$(fm "$brief" claims)}"
+  printf '  %-10s %s\n' "brief"  "${brief:-(none — this card has no task brief)}"
+  printf '  %-10s %s\n' "log"    "${log:-(none — nothing recorded in logs/tasks/)}"
+  printf '  %-10s %s\n' "review" "${review:-(none — QA has not written one)}"
+
+  # The indexed row is BEST EFFORT. `card` has to keep working on a clone
+  # where board.py has not landed or the index was never built; refusing to
+  # show a brief that is sitting right there because a derived file is absent
+  # would be the tail wagging the dog.
+  printf '  %-10s %s\n' "indexed" "$(index_row "$num")"
+
+  if [ -n "$brief" ]; then
+    step "brief · $brief"
+    cat "$brief"
+  fi
+
+  if [ -n "$review" ]; then
+    step "review · $review"
+    # Only the signal lines. The prose is the QA agent talking to a human and
+    # can be read in the file; the verdict is what an operator came here for.
+    verdict=$(grep -E '^\[(DEFECT|SCOPE|READY)' "$review" || true)
+    defects=$(grep -c '^\[DEFECT' "$review" 2>/dev/null); defects=${defects:-0}
+    printf '  %s defect round(s) recorded\n' "$defects"
+    if [ -n "$verdict" ]; then printf '%s\n' "$verdict" | while IFS= read -r l; do printf '  %s\n' "$l"; done
+    else echo "  (no verdict line yet)"; fi
+  fi
+
+  if [ -n "$log" ]; then
+    step "log · $log"
+    printf '  %-10s %s\n' "status"  "$(fm "$log" status)"
+    printf '  %-10s %s\n' "commits" "$(fm "$log" commits)"
+    printf '  %-10s %s\n' "files"   "$(fm "$log" files_changed)"
+    grep -n '^## ' "$log" | while IFS= read -r l; do printf '  %s\n' "$l"; done
+  fi
+  echo
+}
+
+# index_row <NNNN> — the board's row for one card, or a note saying why not.
+# Never fails the command: every branch returns 0.
+index_row() {
+  local js
+  [ -f "$MODULE" ] || { echo "(no $MODULE in this clone)"; return 0; }
+  [ -f "$DB" ]     || { echo "(no index — run ./factory rebuild)"; return 0; }
+  command -v jq >/dev/null 2>&1 || { echo "(jq is not on PATH)"; return 0; }
+  js=$(PYTHONPATH="$ROOT/src" python3 -c "
+import json, sys
+from pathlib import Path
+from factory.board import tasks
+print(json.dumps(tasks(Path(sys.argv[2])), default=str))
+" "$ROOT" "$DB" 2>/dev/null) || { echo "(the index could not be read)"; return 0; }
+  printf '%s' "$js" | jq -r --arg id "$1" '
+      def id_of: (.id // .task // .card // "") | tostring;
+      def pad:   (if (id_of|length) < 4 then ("0000" + id_of)[-4:] else id_of end);
+      [ (. // [])[] | select(pad == $id) ]
+      | if length == 0 then "(not in the index)"
+        else (.[0] | "status=\(.status // "unknown") pri=\(.priority // .tier // "-") cycles=\(.review_cycles // .cycles // 0)")
+        end
+  ' 2>/dev/null || echo "(the index row could not be parsed)"
+}
+
+# ===========================================================================
+#  query — a thin front for scripts/handover.sh
+#
+#  Deliberately thin. The log bundle's search semantics (fixed strings, OR-ed,
+#  case-insensitive, no match exits 0) are decided in ONE place, and a second
+#  implementation here would be a second set of semantics for operators to
+#  learn and for the two to disagree about.
+# ===========================================================================
+cmd_query() {
+  [ -x scripts/handover.sh ] \
+    || fail "scripts/handover.sh is missing or not executable — 'factory query' is a front for it and has nothing to call"
+  ./scripts/handover.sh query "$@"
+}
+
+# ===========================================================================
+#  doctor — can a fresh clone of this repo be brought up and run?
+#
+#  One question, asked of the things that actually stop a clone dead. It
+#  overlaps setup/verify-ownership.sh and does not repeat it: that script
+#  answers "does the permission boundary hold", this one answers "is anything
+#  MISSING". Run both; doctor points at it rather than reimplementing it.
+#
+#  PASS / FAIL / SKIP, and the SKIP rule is verify-ownership.sh's, verbatim:
+#  a check THIS ACCOUNT CANNOT PERFORM is a SKIP, never a FAIL. A false
+#  negative here is worse than no check at all — it sends someone to re-run a
+#  setup step that already succeeded, and the second run is the one that
+#  breaks something.
+# ===========================================================================
+D_PASS=0; D_FAIL=0; D_SKIP=0
+
+row() {           # row <PASS|FAIL|SKIP> <what> <detail>
+  case "$1" in
+    PASS) D_PASS=$((D_PASS + 1)); printf '  \033[32mPASS\033[0m  %-46s %s\n' "$2" "$3" ;;
+    SKIP) D_SKIP=$((D_SKIP + 1)); printf '  \033[33mSKIP\033[0m  %-46s %s\n' "$2" "$3" ;;
+    *)    D_FAIL=$((D_FAIL + 1)); printf '  \033[31mFAIL\033[0m  %-46s %s\n' "$2" "$3" ;;
+  esac
+}
+loud() { printf '        \033[31m%s\033[0m\n' "$*"; }
+read_list() { grep -v '^[[:space:]]*#' "$1" 2>/dev/null | grep -v '^[[:space:]]*$' || true; }
+mode_of() { stat -c '%a' "$1" 2>/dev/null || echo '?'; }
+
+# conf_has / conf_value — read one knob out of factory.conf.
+#
+# Sourced in a SUBSHELL, exactly as checks.sh sources it, so that what doctor
+# reports is what the oracle will actually see. Reading it with grep instead
+# would pass a file whose quoting is broken in a way that kills the oracle.
+# $n is captured before the subshell: a conf file containing `set --` would
+# otherwise rewrite the positional parameters out from under the lookup.
+conf_has() {
+  local n="$1"
+  (
+    set +u
+    # shellcheck source=factory.conf
+    . ./factory.conf >/dev/null 2>&1 || exit 1
+    [ -n "${!n+x}" ]
+  )
+}
+conf_value() {
+  local n="$1"
+  (
+    set +u
+    # shellcheck source=factory.conf
+    . ./factory.conf >/dev/null 2>&1 || exit 0
+    printf '%s' "${!n-}"
+  )
+}
+
+# The *.sh paths checks.sh and ralph.sh name. Extracted from the two files
+# rather than listed here, because a list here would go stale the first time
+# a gate script is added and nothing would notice.
+#
+# The `[$]` spelling is deliberate: a bare `\$ROOT` inside a single-quoted
+# regex reads to a human (and to shellcheck) as a variable that failed to
+# expand. It is a literal dollar in a pattern, and the character class says so.
+oracle_refs() {
+  grep -hoE '(\./|[$]ROOT/|[$]HERE/)[A-Za-z0-9_./-]*\.sh' checks.sh ralph.sh 2>/dev/null \
+    | while IFS= read -r r; do
+        r="${r#./}"; r="${r#\$ROOT/}"; r="${r#\$HERE/}"
+        printf '%s\n' "$r"
+      done | sort -u
+}
+# A sourced file needs to be READABLE, not executable: scripts/lib.sh is mode
+# 644 on purpose ("Sourced, never executed"). Demanding +x on it would be a
+# fabricated failure, and chmod +x to silence doctor would be a real regression.
+is_sourced() {
+  grep -hE '^[[:space:]]*(\.|source)[[:space:]]' checks.sh ralph.sh 2>/dev/null \
+    | grep -qF -- "$1"
+}
+
+doctor_owned_paths() {
+  step "owned paths · does this clone contain everything the lists name"
+  local list f p parent
+  for list in product delivery qa; do
+    f="scripts/${list}-owned.txt"
+    if [ ! -f "$f" ]; then
+      row FAIL "$f" "missing — nothing defines the $list boundary"
+      continue
+    fi
+    while IFS= read -r p; do
+      [ -n "$p" ] || continue
+      case "$p" in \#*) continue ;; esac
+      parent=$(dirname "${p%/}")
+      if [ -e "$p" ]; then
+        row PASS "$list: $p" "present, mode $(mode_of "$p")"
+      elif [ ! -r "$parent" ]; then
+        # Cannot stat it, which is not the same as it being absent.
+        row SKIP "$list: $p" "cannot stat from $(id -un) — $parent/ is unreadable"
+      else
+        row FAIL "$list: $p" "does not exist — this clone is incomplete"
+      fi
+    done < <(read_list "$f")
+  done
+}
+
+doctor_conf() {
+  step "factory.conf · every knob the machine dereferences"
+  # checks.sh and ralph.sh run under `set -u`. A knob that is merely absent is
+  # not a soft default there — it is an unbound-variable abort on the first run
+  # in a fresh project, at the moment nobody yet knows what is normal.
+  local knobs="BUILD_CMD TYPECHECK_CMD LINT_CMD UNIT_CMD ACCEPT_DIR ACCEPT_PATTERN \
+MAX_ITER MAX_SECONDS SOFT_TOKENS MAX_REVIEW_CYCLES"
+  local k v
+  if [ ! -f factory.conf ]; then
+    row FAIL "factory.conf" "missing — run setup/scaffold.sh"
+    for k in $knobs; do
+      row FAIL "factory.conf: $k" "undefined — there is no factory.conf to define it"
+    done
+    return
+  fi
+  row PASS "factory.conf" "present, mode $(mode_of factory.conf)"
+  for k in $knobs; do
+    if ! conf_has "$k"; then
+      row FAIL "factory.conf: $k" "NOT DEFINED — set -u aborts the first run on it"
+    else
+      v=$(conf_value "$k")
+      if [ -z "$v" ]; then
+        row FAIL "factory.conf: $k" "defined but empty — as dead as undefined"
+      else
+        row PASS "factory.conf: $k" "$v"
+      fi
+    fi
+  done
+}
+
+doctor_scripts() {
+  step "scripts · everything checks.sh and ralph.sh reach for"
+  local s
+  for s in checks.sh ralph.sh; do
+    if [ ! -f "$s" ]; then
+      row FAIL "$s" "missing — there is no oracle and no loop in this clone"
+    elif [ -x "$s" ]; then
+      row PASS "$s" "mode $(mode_of "$s")"
+    else
+      row FAIL "$s" "mode $(mode_of "$s") — not executable"
+    fi
+  done
+  while IFS= read -r s; do
+    [ -n "$s" ] || continue
+    case "$s" in checks.sh|ralph.sh) continue ;; esac
+    if [ ! -e "$s" ]; then
+      if [ ! -r "$(dirname "$s")" ]; then
+        row SKIP "referenced: $s" "cannot stat from $(id -un)"
+      else
+        row FAIL "referenced: $s" "named by the oracle or the loop, absent from this clone"
+      fi
+    elif is_sourced "$s"; then
+      if [ -r "$s" ]; then
+        row PASS "sourced: $s" "mode $(mode_of "$s") — sourced, so +x is not required"
+      else
+        row SKIP "sourced: $s" "exists, unreadable from $(id -un)"
+      fi
+    elif [ -x "$s" ]; then
+      row PASS "executable: $s" "mode $(mode_of "$s")"
+    else
+      row FAIL "executable: $s" "mode $(mode_of "$s") — invoked as a command, not executable"
+    fi
+  done < <(oracle_refs)
+}
+
+doctor_git() {
+  step "git · the substrate gates 8, 9 and 10 are built on"
+  local err dir url others
+  if dir=$(git rev-parse --git-dir 2>&1); then
+    row PASS "git is usable here" "git-dir $dir"
+  else
+    err="${dir%%$'\n'*}"
+    row FAIL "git is usable here" "$err"
+    loud "git does not work in this directory. This is not a cosmetic failure:"
+    loud "base_ref() cannot resolve a base, so gate 8 (the path guard) and all"
+    loud "three ratchets SKIP THEMSELVES and the oracle goes green vacuously."
+    loud "Fix git before trusting a single ./checks.sh run in this clone."
+  fi
+
+  url=$(git remote get-url origin 2>/dev/null)
+  if [ -n "${url:-}" ]; then
+    row PASS "a remote is configured" "origin → $url"
+  else
+    others=$(git remote 2>/dev/null | head -3 | tr '\n' ' ')
+    if [ -n "${others// /}" ]; then
+      row FAIL "a remote is configured" "no 'origin'; remotes present: $others"
+      loud "ralph.sh pushes to 'origin' by name. Any other remote is not a substitute."
+    else
+      row FAIL "a remote is configured" "there is no remote at all"
+      loud "NOTHING IN THIS REPOSITORY HAS EVER LEFT THIS BOX. There is no backup:"
+      loud "every requirement, task brief, task log and commit exists on one disk"
+      loud "and nowhere else. ralph.sh's push at the end of a green task is a"
+      loud "silent no-op (it ends in '|| true'), so the loop reports success and"
+      loud "ships nothing. Run: sudo setup/30-remote.sh"
+    fi
+  fi
+}
+
+doctor_tools() {
+  step "tools · what the gates and the loop shell out to"
+  local t p
+  for t in python3 pytest ruff mypy shellcheck jq git tmux; do
+    if p=$(command -v "$t" 2>/dev/null); then
+      row PASS "tool: $t" "$p"
+    else
+      row FAIL "tool: $t" "not on PATH — a fresh clone cannot run without it"
+    fi
+  done
+}
+
+doctor_oracle() {
+  step "the oracle · ./checks.sh exits 0"
+  local out rc
+  if [ ! -f checks.sh ]; then
+    row FAIL "./checks.sh exits 0" "there is no checks.sh to run"
+    return
+  fi
+  if [ ! -x checks.sh ]; then
+    row FAIL "./checks.sh exits 0" "checks.sh is not executable"
+    return
+  fi
+  out=$(timeout "$ORACLE_TIMEOUT" ./checks.sh 2>&1); rc=$?
+  case "$rc" in
+    0)   row PASS "./checks.sh exits 0" "the oracle is green on this tree" ;;
+    124) row FAIL "./checks.sh exits 0" "did not finish within ${ORACLE_TIMEOUT}s" ;;
+    *)   row FAIL "./checks.sh exits 0" "exit $rc — $(printf '%s' "$out" | grep -E '^FAIL' | tail -1)"
+         printf '%s\n' "$out" | tail -8 | while IFS= read -r l; do printf '        %s\n' "$l"; done ;;
+  esac
+}
+
+cmd_doctor() {
+  echo
+  echo "factory doctor · $ROOT · as $(id -un)"
+  echo "asking one question: can a fresh clone of this repository be brought up and run?"
+
+  doctor_owned_paths
+  doctor_conf
+  doctor_scripts
+  doctor_git
+  doctor_tools
+  doctor_oracle
+
+  step "not covered here"
+  echo "  The PERMISSION BOUNDARY is setup/verify-ownership.sh's question, not this"
+  echo "  one, and it is not repeated here. Run it too:  setup/verify-ownership.sh"
+
+  echo
+  if [ "$D_FAIL" -gt 0 ]; then
+    printf 'VERDICT: \033[31mNOT READY\033[0m — %d failed, %d passed, %d skipped. A fresh clone of this repo cannot be brought up as it stands.\n' \
+      "$D_FAIL" "$D_PASS" "$D_SKIP"
+    return 1
+  fi
+  printf 'VERDICT: \033[32mREADY\033[0m — %d passed, %d skipped, 0 failed. A fresh clone of this repo can be brought up and run.\n' \
+    "$D_PASS" "$D_SKIP"
+  return 0
+}
+
+# ===========================================================================
+#  dispatch
+#
+#  `board`, `rebuild` and `doctor` genuinely take no arguments, so calling
+#  them with none is correct usage and not an error. The verbs that need an
+#  argument — `card`, `query` — print usage and exit 2 without one, as does
+#  `factory` with no verb at all.
+# ===========================================================================
+[ "$#" -ge 1 ] || usage
+verb="$1"; shift
+case "$verb" in
+  board)          cmd_board "$@" ;;
+  rebuild)        [ "$#" -eq 0 ] || usage; cmd_rebuild ;;
+  doctor)         [ "$#" -eq 0 ] || usage; cmd_doctor ;;
+  card)           [ "$#" -eq 1 ] || usage; cmd_card "$1" ;;
+  query)          [ "$#" -ge 1 ] || usage; cmd_query "$@" ;;
+  help|-h|--help) usage ;;
+  *)              echo "factory: unknown verb '$verb'" >&2; usage ;;
+esac

@@ -215,6 +215,20 @@ Read STATUS.md first. Run ./checks.sh. Commit when it passes." \
   fi
 done
 
-git push origin "HEAD:refs/heads/feature/$ID" >>"$LOG" 2>&1 || true
+# NOT `|| true`. A card that passed every gate but could not be delivered is
+# not ready for review — it is a card that shipped nothing while reporting
+# success. That is the one thing this loop must never do: every exit path
+# notifies and stops, and a silent push failure is a silent exit.
+if ! git remote get-url origin >/dev/null 2>&1; then
+  notify failed "$ID passed every gate but there is NO REMOTE configured — nothing was delivered. Run setup/30-remote.sh."
+  echo "FAIL: $ID is green but has nowhere to push. Run setup/30-remote.sh." >&2
+  exit 1
+fi
+if ! git push origin "HEAD:refs/heads/feature/$ID" >>"$LOG" 2>&1; then
+  notify failed "$ID passed every gate but the push failed:
+$(tail -5 "$LOG")"
+  echo "FAIL: $ID is green but the push failed — see $LOG" >&2
+  exit 1
+fi
 notify pr "task $ID passed ./checks.sh — branch feature/$ID is ready for review"
 echo "PASS — task $ID is ready for review"

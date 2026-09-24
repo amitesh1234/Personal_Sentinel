@@ -46,6 +46,7 @@ belongs to `Module` docs only.
 - `decisions/adr-0003-iteration-cap.md` · Decision · Caps live in a config file the agent cannot write, and a stalled card stops before burning all five rounds. · accepted
 - `decisions/adr-0004-handover-document.md` · Decision · A permanent record of what each card did and why, so rejected approaches survive merge. · accepted
 - `decisions/adr-0005-no-database.md` · Decision · Card history, handovers and any future index live as markdown in git, never in a service. · accepted
+- `decisions/adr-0007-sqlite-index.md` · Decision · A derived SQLite read index; markdown stays the source of truth · accepted
 - `decisions/adr-0006-tmux-over-containers.md` · Decision · Sessions run in per-user tmux servers; containers are deferred until concurrency exceeds one. · accepted
 
 ## Runbooks
