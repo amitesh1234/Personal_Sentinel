@@ -558,6 +558,21 @@ cmd_doctor() {
 [ "$#" -ge 1 ] || usage
 verb="$1"; shift
 case "$verb" in
+  ui)
+    # Serve the board. Read-only by construction: the handler implements GET
+    # and nothing else, and binds to 127.0.0.1 rather than 0.0.0.0.
+    # The port goes through the environment, not string interpolation into the
+    # python source — a shell variable spliced into code is how you get a
+    # syntax error the day someone passes something unexpected.
+    FACTORY_PORT="${2:-8080}" PYTHONPATH=src python3 - <<'SERVE'
+import os
+from pathlib import Path
+
+from factory.api import serve
+
+serve(Path("."), Path("ui"), int(os.environ.get("FACTORY_PORT", "8080")))
+SERVE
+    ;;
   board)          cmd_board "$@" ;;
   rebuild)        [ "$#" -eq 0 ] || usage; cmd_rebuild ;;
   doctor)         [ "$#" -eq 0 ] || usage; cmd_doctor ;;
