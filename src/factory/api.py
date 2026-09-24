@@ -86,13 +86,77 @@ def state(repo: Path | None = None, db_path: Path | None = None) -> dict[str, An
             task["pressure"] = _pressure(task, max_cycles)
             counts[status] = counts.get(status, 0) + 1
 
-    return {
+    result = {
         "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "max_review_cycles": max_cycles,
         "counts": counts,
         "stories": raw.get("stories", []),
         "orphan_tasks": raw.get("orphan_tasks", []),
     }
+    result["crew"] = crew(result)
+    return result
+
+
+#: Who sits where, and what they are for. The office is a view of the factory,
+#: so a desk exists for a role whether or not anyone is at it today — an empty
+#: desk is information.
+CREW: list[dict[str, Any]] = [
+    {"id": "product",  "name": "Product",   "role": "requirements", "gx": 2.2, "gy": 1.4},
+    {"id": "delivery", "name": "Worker",    "role": "implements",   "gx": 6.4, "gy": 1.6},
+    {"id": "qa",       "name": "QA",        "role": "verifies",     "gx": 6.6, "gy": 5.6},
+    {"id": "human",    "name": "You",       "role": "decides",      "gx": 2.0, "gy": 5.4},
+]
+
+#: Tasks in hand before a desk reads as under pressure. Small on purpose: a
+#: queue of four on one desk is already a queue you should have noticed.
+COMFORTABLE_LOAD = 2
+
+
+def _crew_state(assigned: list[dict[str, Any]]) -> tuple[str, float]:
+    """A desk's state and how hard it is being pushed, 0.0 to 1.0.
+
+    Computed HERE, never in the office view. The scene is a pure function of
+    what it is handed — that is what stops it showing activity the factory is
+    not doing.
+
+      idle      nothing assigned. Not "doing nothing": ready for work.
+      working   in hand, comfortably.
+      pressed   more queued than one desk should hold.
+      blocked   something here has stopped and needs a person.
+    """
+    if any(t.get("status") == "blocked" for t in assigned):
+        return "blocked", 1.0
+    if not assigned:
+        return "idle", 0.0
+    load = min(1.0, len(assigned) / (COMFORTABLE_LOAD * 2))
+    return ("pressed" if len(assigned) > COMFORTABLE_LOAD else "working"), load
+
+
+def crew(board_state: dict[str, Any]) -> list[dict[str, Any]]:
+    """Every desk, with what is on it."""
+    by_agent: dict[str, list[dict[str, Any]]] = {c["id"]: [] for c in CREW}
+    for story in board_state.get("stories", []):
+        for task in story.get("tasks", []):
+            if task.get("status") == "merged":
+                continue  # merged work is not on anyone's desk
+            by_agent.setdefault(str(task.get("assignee") or "delivery"), []).append(task)
+
+    out: list[dict[str, Any]] = []
+    for desk in CREW:
+        mine = by_agent.get(desk["id"], [])
+        state_, load = _crew_state(mine)
+        out.append({
+            **desk,
+            "state": state_,
+            "load": load,
+            "count": len(mine),
+            "blocked": sum(1 for t in mine if t.get("status") == "blocked"),
+            "tasks": [
+                {k: t.get(k) for k in ("id", "title", "status", "story", "andon", "review_cycles")}
+                for t in mine
+            ],
+        })
+    return out
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -112,8 +176,81 @@ class _Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _json(self, code: int, obj: dict[str, Any], extra: list[tuple[str, str]] | None = None) -> None:
+        body = json.dumps(obj).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        for k, v in extra or []:
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _body(self) -> dict[str, Any]:
+        length = int(self.headers.get("Content-Length") or 0)
+        if length > 64_000:  # a requirement is prose, not an upload
+            raise ValueError("body too large")
+        return json.loads(self.rfile.read(length) or b"{}")
+
+    def do_POST(self) -> None:
+        """Exactly three routes. There is no fourth, deliberately."""
+        path = self.path.split("?", 1)[0]
+        who = self.client_address[0]
+
+        if path == "/api/login":
+            try:
+                pw = str(self._body().get("password", ""))
+            except (ValueError, json.JSONDecodeError):
+                self._json(400, {"error": "bad request"})
+                return
+            sid = login(pw, who)
+            if sid is None:
+                # One message for wrong password, missing token file and rate
+                # limit alike. Distinguishing them tells an attacker which
+                # wall they are standing at.
+                self._json(401, {"error": "not authorised"})
+                return
+            self._json(
+                200,
+                {"ok": True},
+                [(
+                    "Set-Cookie",
+                    f"factory_session={sid}; HttpOnly; SameSite=Strict; Path=/; Max-Age={SESSION_TTL}",
+                )],
+            )
+            return
+
+        if not authed(self.headers.get("Cookie")):
+            self._json(401, {"error": "sign in first"})
+            return
+
+        try:
+            body = self._body()
+            if path == "/api/answer":
+                target = write_answer(self.repo, str(body.get("card", "")), str(body.get("text", "")))
+            elif path == "/api/requirement":
+                target = append_requirement(
+                    self.repo,
+                    str(body.get("story", "")),
+                    str(body.get("req_id", "")),
+                    str(body.get("text", "")),
+                )
+            else:
+                self._json(404, {"error": "no such endpoint"})
+                return
+        except (ValueError, OSError, json.JSONDecodeError) as exc:
+            self._json(400, {"error": str(exc)})
+            return
+
+        self._json(200, {"ok": True, "wrote": str(target.relative_to(self.repo))})
+
     def do_GET(self) -> None:
         path = self.path.split("?", 1)[0]
+        if path == "/api/session":
+            self._send(200, json.dumps({"authed": authed(self.headers.get("Cookie"))}).encode(),
+                       "application/json")
+            return
         if path == "/api/state":
             try:
                 body = json.dumps(state(self.repo), indent=2).encode()
@@ -158,3 +295,140 @@ def serve(repo: Path, ui_dir: Path, port: int = 8080) -> None:
     httpd = _Server(("127.0.0.1", port), handler)
     print(f"  board on http://127.0.0.1:{port}  (read-only, ctrl-c to stop)")
     httpd.serve_forever()
+
+
+# ---------------------------------------------------------------------------
+# UI phase 2 — the write surface
+#
+# Phase 1 has no write verb at all. This adds exactly two, and no more:
+#
+#   POST /api/answer       answer a [CLARIFY] on a card
+#   POST /api/requirement  add a requirement to a story
+#
+# Both are things only a human may do. Invariant 4 says a requirement question
+# is never answered by a model — so the UI is where the human answers it, and
+# the file it writes is the same one `ralph.sh --resume` already reads.
+#
+# What is deliberately ABSENT:
+#   - merge. Only the human merges, and that happens in git after reading a
+#     diff. A merge button turns the most consequential act in the system into
+#     the easiest one to click.
+#   - status or assignment changes. Those are the machine's to derive and the
+#     orchestrator's to decide. A UI that could set them would be a second
+#     opinion about what the factory is doing.
+#   - anything touching src/, tests/ or checks.sh.
+# ---------------------------------------------------------------------------
+
+import hmac
+import secrets
+import time
+from http.cookies import SimpleCookie
+
+TOKEN_PATH = Path.home() / ".config" / "factory" / "ui-token"
+
+#: session id -> expiry. In memory: a restart logs everyone out, which for a
+#: single-operator board is the right trade against persisting credentials.
+_SESSIONS: dict[str, float] = {}
+SESSION_TTL = 12 * 3600
+
+#: Failed logins per source, for rate limiting. A tunnel is a public URL, and
+#: an unthrottled password field on a public URL is a brute-force target.
+_FAILURES: dict[str, list[float]] = {}
+MAX_FAILURES = 5
+FAILURE_WINDOW = 300
+
+
+def _read_token() -> str | None:
+    """The shared secret. Absent file means writes are simply unavailable."""
+    try:
+        if TOKEN_PATH.stat().st_mode & 0o077:
+            return None  # group- or world-readable: refuse rather than warn
+        return TOKEN_PATH.read_text(encoding="utf-8").strip() or None
+    except OSError:
+        return None
+
+
+def _rate_limited(who: str) -> bool:
+    now = time.time()
+    hits = [t for t in _FAILURES.get(who, []) if now - t < FAILURE_WINDOW]
+    _FAILURES[who] = hits
+    return len(hits) >= MAX_FAILURES
+
+
+def _note_failure(who: str) -> None:
+    _FAILURES.setdefault(who, []).append(time.time())
+
+
+def login(password: str, who: str) -> str | None:
+    """Exchange the shared secret for a session id, or None."""
+    if _rate_limited(who):
+        return None
+    token = _read_token()
+    # compare_digest, not ==: a plain comparison leaks the secret's prefix
+    # through timing, and this endpoint is reachable from the internet.
+    if token is None or not hmac.compare_digest(password, token):
+        _note_failure(who)
+        return None
+    sid = secrets.token_urlsafe(32)
+    _SESSIONS[sid] = time.time() + SESSION_TTL
+    return sid
+
+
+def authed(cookie_header: str | None) -> bool:
+    if not cookie_header:
+        return False
+    jar = SimpleCookie()
+    jar.load(cookie_header)
+    morsel = jar.get("factory_session")
+    if morsel is None:
+        return False
+    expiry = _SESSIONS.get(morsel.value)
+    if expiry is None:
+        return False
+    if expiry < time.time():
+        _SESSIONS.pop(morsel.value, None)
+        return False
+    return True
+
+
+def write_answer(repo: Path, card: str, text: str) -> Path:
+    """Answer a [CLARIFY]. Writes the file ralph.sh --resume already reads."""
+    num = "".join(ch for ch in card if ch.isdigit())
+    if not num:
+        raise ValueError(f"not a card id: {card!r}")
+    if not text.strip():
+        raise ValueError("an empty answer is not an answer")
+    target = repo / "answers" / f"CARD-{num}.md"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    target.write_text(
+        f"# Answer — CARD-{num}\n\n_Answered via the board, {stamp}._\n\n{text.strip()}\n",
+        encoding="utf-8",
+    )
+    return target
+
+
+def append_requirement(repo: Path, story: str, req_id: str, text: str) -> Path:
+    """Append a requirement to a story. Never edits one that exists.
+
+    Amending a requirement after work has started renegotiates the target
+    mid-flight, which is the thing acceptance tests exist to prevent. Adding
+    is safe; editing is a conversation.
+    """
+    slug = "".join(c for c in story.lower().replace(" ", "-") if c.isalnum() or c == "-")
+    if not slug:
+        raise ValueError(f"not a story slug: {story!r}")
+    if not req_id.startswith("REQ-"):
+        raise ValueError("a requirement id looks like REQ-007")
+    target = repo / "requirements" / f"{slug}.md"
+    if target.is_file() and req_id in target.read_text(encoding="utf-8"):
+        raise ValueError(f"{req_id} already exists in {target.name} — editing is a conversation")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if not target.is_file():
+        target.write_text(
+            f"---\ntype: Story\ntitle: {story}\n---\n\n# Story: {story}\n\n## Requirements\n\n",
+            encoding="utf-8",
+        )
+    with target.open("a", encoding="utf-8") as fh:
+        fh.write(f"\n**{req_id}** — {text.strip()}\n")
+    return target

@@ -87,6 +87,24 @@ main{max-width:1180px;margin:0 auto;padding:22px}
 .empty{color:var(--muted);font-size:13px;padding:34px 0;text-align:center}
 .err{border:1px solid var(--red);color:var(--red);border-radius:var(--r-card);
   padding:13px 15px;font-size:13px;font-family:var(--font-mono)}
+.btn{font:inherit;font-size:12px;padding:5px 12px;border-radius:var(--r-control);
+  border:1px solid var(--separator);background:var(--fill);color:var(--ink);cursor:pointer}
+.btn:hover{background:var(--fill-strong)}
+.btn.primary{background:var(--accent);color:#fff;border-color:transparent}
+dialog{border:none;border-radius:var(--r-card);padding:0;background:var(--bg);color:var(--ink);
+  box-shadow:0 20px 60px rgba(0,0,0,.28);max-width:440px;width:92vw}
+dialog::backdrop{background:rgba(0,0,0,.4);backdrop-filter:blur(3px)}
+.dlg{padding:20px 22px;display:flex;flex-direction:column;gap:12px}
+.dlg h3{margin:0;font-size:15px;font-weight:600}
+.dlg p{margin:0;font-size:12.5px;color:var(--muted)}
+.dlg input,.dlg textarea,.dlg select{font:inherit;font-size:13px;padding:8px 10px;
+  border-radius:var(--r-control);border:1px solid var(--separator);background:var(--fill);
+  color:var(--ink);width:100%}
+.dlg textarea{min-height:110px;resize:vertical;font-family:var(--font-mono);font-size:12.5px}
+.dlg .row{display:flex;gap:9px;justify-content:flex-end}
+.dlg .bad{color:var(--red);font-size:12.5px;font-family:var(--font-mono)}
+.card .act{display:flex;gap:7px;margin-top:2px}
+.card .act .btn{font-size:11px;padding:3px 9px}
 footer{max-width:1180px;margin:0 auto;padding:0 22px 40px;font-size:11.5px;color:var(--muted)}
 </style>
 </head>
@@ -94,14 +112,62 @@ footer{max-width:1180px;margin:0 auto;padding:0 22px 40px;font-size:11.5px;color
 <header>
   <h1>Factory</h1>
   <span class="sub" id="stamp">…</span>
-  <span class="readonly">read-only</span>
+  <span class="readonly" id="mode">read-only</span>
+  <a class="btn" href="/office.html">Office →</a>
+  <button id="signin" class="btn">Sign in</button>
 </header>
 <main>
   <div class="tally" id="tally"></div>
   <div id="board"><p class="empty">Loading…</p></div>
 </main>
 <footer id="foot"></footer>
+<dialog id="dlg-login"><form class="dlg" method="dialog">
+  <h3>Sign in</h3>
+  <p>Signing in lets you answer a <code>[CLARIFY]</code> and add requirements. It does not let you
+     merge — only you do that, in git, after reading a diff.</p>
+  <input type="password" id="pw" placeholder="shared secret" autocomplete="current-password">
+  <p class="bad" id="login-err"></p>
+  <div class="row"><button class="btn" value="cancel">Cancel</button>
+    <button class="btn primary" id="do-login" value="ok">Sign in</button></div>
+</form></dialog>
+
+<dialog id="dlg-answer"><form class="dlg" method="dialog">
+  <h3>Answer <span id="ans-card"></span></h3>
+  <p>This writes <code>answers/CARD-NNNN.md</code> — the same file
+     <code>ralph.sh --resume</code> reads. A requirement question is never answered by a model.</p>
+  <textarea id="ans-text" placeholder="Answer the question directly. If the worker was right and
+you were wrong, say so — it will read this."></textarea>
+  <p class="bad" id="ans-err"></p>
+  <div class="row"><button class="btn" value="cancel">Cancel</button>
+    <button class="btn primary" id="do-answer" value="ok">Write answer</button></div>
+</form></dialog>
+
+<dialog id="dlg-req"><form class="dlg" method="dialog">
+  <h3>Add a requirement</h3>
+  <p>Appends to <code>requirements/&lt;story&gt;.md</code>. Adding is safe; <em>editing</em> one that
+     exists is refused — amending a requirement mid-flight renegotiates the target that acceptance
+     tests exist to hold.</p>
+  <input id="req-story" placeholder="story slug, e.g. password-reset">
+  <input id="req-id" placeholder="REQ-011">
+  <textarea id="req-text" placeholder="WHEN &lt;trigger&gt; THE SYSTEM SHALL &lt;observable behaviour&gt;"></textarea>
+  <p class="bad" id="req-err"></p>
+  <div class="row"><button class="btn" value="cancel">Cancel</button>
+    <button class="btn primary" id="do-req" value="ok">Append</button></div>
+</form></dialog>
+
 <script>
+let AUTHED = false;
+
+async function post(url, body) {
+  const r = await fetch(url, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const j = await r.json().catch(() => ({ error: "no response" }));
+  if (!r.ok) throw new Error(j.error || r.status);
+  return j;
+}
+
 const ORDER = ["blocked", "review", "defect", "working", "draft", "merged"];
 const LABEL = {
   blocked: "blocked — needs you", review: "with QA", defect: "defect, back to worker",
@@ -128,6 +194,9 @@ function card(t) {
     </div>
     ${(t.claims || []).length
       ? `<div class="reqs">${t.claims.map((r) => `<span class="req">${esc(r)}</span>`).join("")}</div>`
+      : ""}
+    ${AUTHED && (t.status === "blocked" || t.andon === "red")
+      ? `<div class="act"><button class="btn" data-answer="${esc(t.id)}">Answer [CLARIFY]</button></div>`
       : ""}
     ${pressure > 0
       ? `<div class="bar ${pressure >= 100 ? "full" : ""}" title="${pressure}% of the way to needing a human"><span style="width:${pressure}%"></span></div>`
@@ -173,6 +242,14 @@ function render(s) {
 
   document.getElementById("board").innerHTML =
     html + orphanHtml || `<p class="empty">Nothing on the board yet.</p>`;
+  document.querySelectorAll("[data-answer]").forEach((b) => {
+    b.onclick = () => {
+      document.getElementById("ans-card").textContent = "CARD-" + b.dataset.answer;
+      document.getElementById("dlg-answer").dataset.card = b.dataset.answer;
+      document.getElementById("ans-err").textContent = "";
+      document.getElementById("dlg-answer").showModal();
+    };
+  });
   document.getElementById("foot").textContent =
     `Derived from markdown in git. The board never changes factory state — ` +
     `escalation at ${s.max_review_cycles} review cycles.`;
@@ -191,6 +268,54 @@ async function tick() {
       `<div class="err">cannot read /api/state — ${esc(e.message)}</div>`;
   }
 }
+// --- session + write actions -------------------------------------------
+async function session() {
+  try {
+    const r = await fetch("/api/session", { cache: "no-store" });
+    AUTHED = (await r.json()).authed === true;
+  } catch { AUTHED = false; }
+  document.getElementById("mode").textContent = AUTHED ? "signed in" : "read-only";
+  document.getElementById("signin").style.display = AUTHED ? "none" : "";
+}
+
+document.getElementById("signin").onclick = () => {
+  document.getElementById("login-err").textContent = "";
+  document.getElementById("dlg-login").showModal();
+};
+document.getElementById("do-login").onclick = async (e) => {
+  e.preventDefault();
+  try {
+    await post("/api/login", { password: document.getElementById("pw").value });
+    document.getElementById("pw").value = "";
+    document.getElementById("dlg-login").close();
+    await session(); await tick();
+  } catch (err) {
+    document.getElementById("login-err").textContent = err.message;
+  }
+};
+document.getElementById("do-answer").onclick = async (e) => {
+  e.preventDefault();
+  const dlg = document.getElementById("dlg-answer");
+  try {
+    await post("/api/answer", { card: dlg.dataset.card,
+                                text: document.getElementById("ans-text").value });
+    document.getElementById("ans-text").value = "";
+    dlg.close(); await tick();
+  } catch (err) { document.getElementById("ans-err").textContent = err.message; }
+};
+document.getElementById("do-req").onclick = async (e) => {
+  e.preventDefault();
+  try {
+    await post("/api/requirement", {
+      story: document.getElementById("req-story").value,
+      req_id: document.getElementById("req-id").value,
+      text: document.getElementById("req-text").value,
+    });
+    document.getElementById("dlg-req").close(); await tick();
+  } catch (err) { document.getElementById("req-err").textContent = err.message; }
+};
+
+session();
 tick();
 setInterval(tick, 5000);
 </script>

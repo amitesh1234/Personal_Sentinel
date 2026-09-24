@@ -1,0 +1,239 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Factory — office</title>
+<style>
+:root{
+  --font:-apple-system,BlinkMacSystemFont,"SF Pro Text","Inter",system-ui,sans-serif;
+  --font-mono:ui-monospace,SFMono-Regular,"SF Mono",Menlo,monospace;
+  --r-card:12px;--r-control:8px;
+  --bg:#f5f5f7;--ink:#1d1d1f;--muted:#6b6f75;--chrome:rgba(250,250,252,.72);
+  --separator:rgba(0,0,0,.09);--fill:rgba(118,118,128,.12);--fill-strong:rgba(118,118,128,.2);
+  --accent:#0071e3;--green:#1d8b45;--amber:#b06f00;--red:#d70015;
+}
+@media (prefers-color-scheme:dark){:root{
+  --bg:#161618;--ink:#f5f5f7;--muted:#98989d;--chrome:rgba(28,28,30,.72);
+  --separator:rgba(255,255,255,.11);--fill:rgba(120,120,128,.2);--fill-strong:rgba(120,120,128,.32);
+  --accent:#0a84ff;--green:#30d158;--amber:#ffd60a;--red:#ff453a;
+}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--font);
+  -webkit-font-smoothing:antialiased}
+header{position:sticky;top:0;z-index:5;backdrop-filter:saturate(180%) blur(20px);
+  background:var(--chrome);border-bottom:1px solid var(--separator);padding:13px 22px;
+  display:flex;align-items:baseline;gap:16px}
+h1{font-size:17px;font-weight:600;margin:0;letter-spacing:-.01em}
+.sub{font-size:12px;color:var(--muted);font-family:var(--font-mono)}
+a.btn,button.btn{font:inherit;font-size:12px;padding:5px 12px;border-radius:var(--r-control);
+  border:1px solid var(--separator);background:var(--fill);color:var(--ink);cursor:pointer;
+  text-decoration:none}
+a.btn:hover,button.btn:hover{background:var(--fill-strong)}
+.right{margin-left:auto;display:flex;gap:8px;align-items:center}
+main{display:flex;gap:20px;padding:22px;max-width:1320px;margin:0 auto;align-items:flex-start;
+  flex-wrap:wrap}
+.stage{position:relative;flex:1 1 720px;min-width:360px}
+canvas{width:100%;height:auto;display:block;image-rendering:pixelated;
+  border-radius:var(--r-card);border:1px solid var(--separator)}
+.overlay{position:absolute;inset:0}
+.desk{position:absolute;transform:translate(-50%,-100%);text-align:center;cursor:pointer;
+  background:none;border:none;color:inherit;font:inherit;padding:0;line-height:1.3}
+.plate{font-size:11px;font-weight:600;letter-spacing:-.01em;white-space:nowrap;
+  background:var(--chrome);border:1px solid var(--separator);border-radius:6px;padding:1px 7px;
+  backdrop-filter:blur(8px)}
+.desk:hover .plate,.desk:focus-visible .plate{border-color:var(--accent)}
+.mood{font-size:10.5px;color:var(--muted);font-family:var(--font-mono);margin-top:2px;
+  white-space:nowrap}
+.mood.pressed{color:var(--amber)}
+.mood.blocked{color:var(--red)}
+.mood.idle{color:var(--green)}
+.panel{flex:0 0 320px;background:var(--fill);border:1px solid var(--separator);
+  border-radius:var(--r-card);padding:15px 16px}
+.panel h2{margin:0 0 3px;font-size:15px;font-weight:600}
+.panel .role{font-size:12px;color:var(--muted);margin-bottom:12px}
+.panel ul{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px}
+.panel li{border:1px solid var(--separator);border-radius:var(--r-control);padding:8px 10px;
+  font-size:12.5px;display:flex;gap:8px;align-items:baseline}
+.panel li .id{font-family:var(--font-mono);font-size:11.5px;color:var(--muted)}
+.panel li .st{margin-left:auto;font-family:var(--font-mono);font-size:10.5px;color:var(--muted)}
+.lamp{width:8px;height:8px;border-radius:50%;flex:none;display:inline-block;
+  background:var(--fill-strong)}
+.lamp.green{background:var(--green)}.lamp.amber{background:var(--amber)}
+.lamp.red{background:var(--red);animation:pulse 1.6s ease-in-out infinite}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.3}}
+.empty{color:var(--muted);font-size:12.5px;padding:10px 0}
+footer{max-width:1320px;margin:0 auto;padding:4px 22px 40px;font-size:11.5px;color:var(--muted)}
+</style>
+</head>
+<body>
+<header>
+  <h1>Factory</h1>
+  <span class="sub" id="stamp">…</span>
+  <span class="right"><a class="btn" href="/">Board →</a></span>
+</header>
+<main>
+  <div class="stage">
+    <canvas id="c" width="360" height="258"></canvas>
+    <div class="overlay" id="ov"></div>
+  </div>
+  <aside class="panel" id="panel">
+    <h2>The floor</h2>
+    <p class="role">Click a desk to see what is on it.</p>
+    <p class="empty">Nobody selected.</p>
+  </aside>
+</main>
+<footer id="foot"></footer>
+<script>
+// --- projection (SCENE.md) ------------------------------------------------
+// +gx moves down-right, +gy down-left. Back corner is top-centre.
+const P = (gx, gy, z = 0) => ({ x: 156 + (gx - gy) * 16, y: 78 + (gx + gy) * 8 - z });
+
+const c = document.getElementById("c");
+const ctx = c.getContext("2d");
+
+// Canvas path fills antialias their edges, which blurs pixel art. These walk
+// whole pixels only. Never replace with ctx.fill() on a path — the scene goes
+// soft and nothing catches it.
+function poly(pts, col) {
+  const ys = pts.map((p) => p.y);
+  const y0 = Math.floor(Math.min(...ys)), y1 = Math.ceil(Math.max(...ys));
+  ctx.fillStyle = col;
+  for (let y = y0; y <= y1; y++) {
+    const xs = [];
+    for (let i = 0; i < pts.length; i++) {
+      const a = pts[i], b = pts[(i + 1) % pts.length];
+      if ((a.y <= y && b.y > y) || (b.y <= y && a.y > y)) {
+        xs.push(a.x + ((y - a.y) / (b.y - a.y)) * (b.x - a.x));
+      }
+    }
+    xs.sort((m, n) => m - n);
+    for (let i = 0; i + 1 < xs.length; i += 2) {
+      const xa = Math.round(xs[i]), xb = Math.round(xs[i + 1]);
+      ctx.fillRect(xa, y, Math.max(1, xb - xa), 1);
+    }
+  }
+}
+const tile = (gx, gy, col) => poly(
+  [P(gx, gy), P(gx + 1, gy), P(gx + 1, gy + 1), P(gx, gy + 1)], col);
+const box = (gx, gy, w, d, h, top, left, right) => {
+  const t = [P(gx, gy, h), P(gx + w, gy, h), P(gx + w, gy + d, h), P(gx, gy + d, h)];
+  poly([t[0], t[3], P(gx, gy + d, 0), P(gx, gy, 0)], left);
+  poly([t[3], t[2], P(gx + w, gy + d, 0), P(gx, gy + d, 0)], right);
+  poly(t, top);
+};
+
+const SKIN = "#d9a066", HAIR = "#4a3728";
+const SHIRT = { product: "#8944d6", delivery: "#3b7dd8", qa: "#c8721d", human: "#4a4a52" };
+
+function person(gx, gy, who, state) {
+  const p = P(gx, gy);
+  const s = (dx, dy, w, h, col) => { ctx.fillStyle = col; ctx.fillRect(p.x + dx, p.y + dy, w, h); };
+  s(-3, -19, 6, 5, HAIR);              // hair
+  s(-3, -15, 6, 4, SKIN);              // face
+  s(-4, -11, 8, 8, SHIRT[who] || "#555"); // torso
+  s(-6, -10, 2, 6, SHIRT[who] || "#555"); // arms
+  s(4, -10, 2, 6, SHIRT[who] || "#555");
+  // The ONLY expression: a pressed desk hunches, a blocked one sits back.
+  // No walking, no fidgeting — motion the factory is not doing is a lie.
+  if (state === "pressed") s(-3, -16, 6, 1, "#00000022");
+  if (state === "blocked") s(-4, -3, 8, 2, "#00000033");
+}
+
+const LAMP = { idle: "#2f9e52", working: "#2f9e52", pressed: "#c99a12", blocked: "#c6382c" };
+
+function desk(d) {
+  const { gx, gy } = d;
+  box(gx - 0.45, gy - 0.1, 0.9, 0.55, 11, "#6b5136", "#4d3a27", "#3d2e1f"); // desk
+  person(gx - 0.12, gy - 0.4, d.id, d.state);
+  box(gx - 0.2, gy - 0.05, 0.4, 0.06, 20, "#1a1a1e", "#2a2a31", "#141418"); // monitor
+  poly([P(gx - 0.18, gy - 0.02, 19), P(gx + 0.18, gy - 0.02, 19),
+        P(gx + 0.18, gy - 0.02, 13), P(gx - 0.18, gy - 0.02, 13)],
+       d.state === "blocked" ? "#3a1f1f" : "#25384a");                       // screen
+  // Andon tower: on the floor, clear of the sitter.
+  box(gx + 0.5, gy + 0.1, 0.1, 0.1, 6, "#2b2b30", "#232327", "#1b1b1f");
+  box(gx + 0.5, gy + 0.1, 0.1, 0.1, 10, LAMP[d.state] || "#444",
+      LAMP[d.state] || "#444", LAMP[d.state] || "#333");
+}
+
+function paint(crew) {
+  ctx.clearRect(0, 0, 360, 258);
+  poly([P(0, 0), P(9, 0), P(9, 9), P(0, 9)], "#2a2a30");             // back shadow
+  for (let gx = 0; gx < 9; gx++)                                      // floor
+    for (let gy = 0; gy < 9; gy++)
+      tile(gx, gy, (gx + gy) % 2 ? "#3c3c44" : "#43434c");
+  poly([P(0, 0, 0), P(9, 0, 0), P(9, 0, 46), P(0, 0, 46)], "#4e4e59"); // walls
+  poly([P(0, 0, 0), P(0, 9, 0), P(0, 9, 46), P(0, 0, 46)], "#45454f");
+  // Painter's algorithm: far desks first.
+  [...crew].sort((a, b) => (a.gx + a.gy) - (b.gx + b.gy)).forEach(desk);
+}
+
+// --- DOM overlay: text stays real, selectable and keyboard-reachable ------
+const MOOD = {
+  idle:    (d) => "ready for work",
+  working: (d) => `${d.count} in hand`,
+  pressed: (d) => `${d.count} queued — backing up`,
+  blocked: (d) => `${d.blocked} blocked — needs you`,
+};
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g,
+  (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
+
+let SELECTED = null;
+
+function overlay(crew) {
+  const ov = document.getElementById("ov");
+  ov.innerHTML = crew.map((d) => {
+    const p = P(d.gx, d.gy, 30);
+    return `<button class="desk" data-id="${esc(d.id)}"
+        style="left:${(p.x / 360) * 100}%;top:${(p.y / 258) * 100}%"
+        aria-label="${esc(d.name)} — ${esc(MOOD[d.state](d))}">
+      <span class="plate">${esc(d.name)}</span>
+      <span class="mood ${esc(d.state)}">${esc(MOOD[d.state](d))}</span>
+    </button>`;
+  }).join("");
+  ov.querySelectorAll("[data-id]").forEach((b) => {
+    b.onclick = () => { SELECTED = b.dataset.id; showPanel(crew); };
+  });
+}
+
+function showPanel(crew) {
+  const d = crew.find((x) => x.id === SELECTED);
+  const panel = document.getElementById("panel");
+  if (!d) {
+    panel.innerHTML = `<h2>The floor</h2><p class="role">Click a desk to see what is on it.</p>
+      <p class="empty">Nobody selected.</p>`;
+    return;
+  }
+  panel.innerHTML = `<h2>${esc(d.name)}</h2>
+    <p class="role">${esc(d.role)} · ${esc(MOOD[d.state](d))}</p>
+    ${d.tasks.length
+      ? `<ul>${d.tasks.map((t) => `<li>
+            <span class="lamp ${esc(t.andon)}"></span>
+            <span class="id">${esc(t.id)}</span>
+            <span>${esc(t.title)}</span>
+            <span class="st">${esc(t.status)}</span>
+          </li>`).join("")}</ul>
+         <p style="margin:12px 0 0"><a class="btn" href="/">Expand to the board →</a></p>`
+      : `<p class="empty">Nothing on this desk. That is not idleness — it is capacity.</p>`}`;
+}
+
+async function tick() {
+  try {
+    const s = await (await fetch("/api/state", { cache: "no-store" })).json();
+    if (s.error) throw new Error(s.error);
+    document.getElementById("stamp").textContent = s.generated_at;
+    paint(s.crew);
+    overlay(s.crew);
+    showPanel(s.crew);
+    document.getElementById("foot").textContent =
+      "The office is a pure function of the board. It shows no activity the factory is not doing — " +
+      "no walking, no fidgeting. A blocked desk sits still and its lamp pulses.";
+  } catch (e) {
+    document.getElementById("foot").textContent = "cannot read /api/state — " + e.message;
+  }
+}
+tick();
+setInterval(tick, 5000);
+</script>
+</body>
+</html>
