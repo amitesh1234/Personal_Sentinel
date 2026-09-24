@@ -281,7 +281,7 @@ function render(s) {
 
 async function tick() {
   try {
-    const r = await fetch("/api/state", { cache: "no-store" });
+    const r = await fetch("/api/board", { cache: "no-store" });
     const s = await r.json();
     if (s.error) throw new Error(s.error);
     render(s);
@@ -289,7 +289,7 @@ async function tick() {
     // Say what broke. A board that renders empty on an error looks exactly
     // like a factory with nothing in it.
     document.getElementById("board").innerHTML =
-      `<div class="err">cannot read /api/state — ${esc(e.message)}</div>`;
+      `<div class="err">cannot read /api/board — ${esc(e.message)}</div>`;
   }
 }
 // --- session + write actions -------------------------------------------

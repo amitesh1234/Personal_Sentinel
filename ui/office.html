@@ -571,13 +571,13 @@ function apply(s) {
 // event-streams (Cloudflare quick tunnels do) makes "slow" mean "never".
 async function pull() {
   try {
-    const r = await fetch("/api/state", { cache: "no-store" });
+    const r = await fetch("/api/board", { cache: "no-store" });
     const s = await r.json();
     if (s.error) throw new Error(s.error);
     apply(s);
     return true;
   } catch (e) {
-    document.getElementById("foot").textContent = "cannot read /api/state — " + e.message;
+    document.getElementById("foot").textContent = "cannot read /api/board — " + e.message;
     setStale(true);
     return false;
   }

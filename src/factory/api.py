@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from factory.board import DEFAULT_DB_PATH, board
+from factory.floor import floor_state
 
 __all__ = ["ANDON", "serve", "state"]
 
@@ -429,6 +430,18 @@ class _Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/state":
             try:
+                body = json.dumps(floor_state(self.repo, state(self.repo)), indent=2).encode()
+            except Exception as exc:  # noqa: BLE001
+                self._send(500, json.dumps({"error": str(exc)}).encode(), "application/json")
+                return
+            self._send(200, body, "application/json")
+            return
+        if path in ("/api/board", "/api/floor"):
+            # The factory's own shape, for the canvas office and the board.
+            # Kept separate rather than merged: the app's vocabulary is richer
+            # in places and poorer in others, and one endpoint pretending to
+            # be both would end up lying to whichever view it fits worse.
+            try:
                 body = json.dumps(state(self.repo), indent=2).encode()
             except Exception as exc:  # noqa: BLE001
                 # Say what broke. A board that renders empty on an error looks
@@ -443,7 +456,11 @@ class _Handler(BaseHTTPRequestHandler):
         # The REAL office is home. The supplied app is a design reference
         # until its model is met — a board showing another factory's data is
         # worse than no board, because it looks fine.
+        # The app IS the office. It is built and passing; what it needed was
+        # /api/state in its own vocabulary, which /api/floor now serves.
         if path in ("/", ""):
+            rel = "office-app.html"
+        elif path in ("/canvas", "/canvas/"):
             rel = "office.html"
         elif path in ("/gaps", "/gaps/"):
             rel = "gaps.html"
