@@ -9,6 +9,11 @@
 #  Policy, in one sentence: a restricted user may only fast-write refs under
 #  refs/heads/feature/, and may delete nothing.
 #
+#  Three levels, three authorities:
+#    feature/CARD-NNNN  worker pushes
+#    story/<slug>       tech lead merges task branches up (human, for now)
+#    main               ONLY the human, after PR review
+#
 #  WHO IS PUSHING comes from `id -un` and nothing else. Over a local transport
 #  git runs receive-pack as the pushing user, so this is the kernel's opinion,
 #  not the pusher's. Anything the pusher could set — an environment variable,
@@ -58,6 +63,13 @@ while read -r _old new ref; do
   [ "$ADMIN" -eq 1 ] && continue
   case "$ref" in
     refs/heads/feature/*) ;;
+    # story/* is the TECH LEAD's level: task branches merge up into it. A
+    # worker pushing there would be merging its own work, which is the rule
+    # this whole system refuses. main is the human's alone.
+    refs/heads/story/*)
+      reject "$ref" "story/* is the tech lead's to merge into, not a worker's" ;;
+    refs/heads/main)
+      reject "$ref" "only the human merges to main, after PR review" ;;
     *) reject "$ref" "only refs/heads/feature/* is open to this account" ;;
   esac
   [ "$new" = "$ZERO" ] && reject "$ref" "deleting a ref destroys the audit trail"

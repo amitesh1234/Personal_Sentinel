@@ -18,7 +18,13 @@ set -euo pipefail
 
 ID="${1:?usage: stamp-worktree.sh <card-id> \"REQ-001 REQ-002\"}"
 REQS="${2:?needs the REQ-IDs this card claims}"
-REPO="$(cd "$(dirname "$0")/.." && pwd)"
+# The repo under management is the CURRENT directory, not wherever this
+# script happens to live. Deriving it from $0 means a copy of the factory
+# scaffolds branches in its OWN repo while you stand in another one — the
+# same mistake the gates made when they cd'd to their own root.
+REPO="${FACTORY_REPO:-$(pwd)}"
+git -C "$REPO" rev-parse --git-dir >/dev/null 2>&1 || {
+  echo "FAIL: $REPO is not a git repository" >&2; exit 1; }
 # Default to the INVOKING USER'S home. The repo's parent is the human's home
 # directory, which delivery can traverse but not write — the worker's
 # workspace belongs in the worker's own home.
@@ -27,11 +33,42 @@ WT="${WORKTREE_ROOT:-$HOME/worktrees}/$ID"
 [ "$(id -un)" = delivery ] || echo "  warn: not running as delivery — the worktree will be owned by $(id -un)" >&2
 
 mkdir -p "$(dirname "$WT")"
+# Three levels, and each merge upward is a different person's job:
+#
+#   main                    <- ONLY the human merges here, after PR review
+#    └── story/<slug>       <- tech lead merges task branches here
+#         └── feature/CARD-NNNN   <- the worker's branch
+#
+# A task is cut from its STORY branch, not from main, so sibling tasks in the
+# same story see each other's landed work and gate 8 measures each diff
+# against the right parent.
+# Resolve the brief FIRST and say so if it is missing. Folding the find into
+# the sed means an empty result hands sed an empty filename, and `set -e`
+# kills the script before it can tell you which of the two things went wrong.
+BRIEF="$(find "$REPO/tasks" -name "${ID#CARD-}-*.md" -print -quit 2>/dev/null || true)"
+if [ -z "$BRIEF" ]; then
+  echo "FAIL: no task brief for $ID under $REPO/tasks/ — expected ${ID#CARD-}-<slug>.md" >&2
+  exit 1
+fi
+STORY="$(sed -n 's/^story: *//p' "$BRIEF" | head -1)"
+if [ -z "$STORY" ]; then
+  echo "FAIL: cannot read 'story:' from $BRIEF — a task must name the story it belongs to" >&2
+  exit 1
+fi
+PARENT="story/$STORY"
+
+if ! git -C "$REPO" rev-parse --verify -q "$PARENT" >/dev/null 2>&1; then
+  git -C "$REPO" branch "$PARENT" main
+  echo "  new  story branch $PARENT (from main)"
+else
+  echo "  ok   story branch $PARENT exists"
+fi
+
 if [ -d "$WT" ]; then
   echo "  ok   worktree already at $WT"
 else
-  git -C "$REPO" worktree add -q -B "feature/$ID" "$WT" main
-  echo "  new  worktree $WT on feature/$ID (from main)"
+  git -C "$REPO" worktree add -q -B "feature/$ID" "$WT" "$PARENT"
+  echo "  new  worktree $WT on feature/$ID (from $PARENT)"
 fi
 
 # .card-reqs is the ONE per-card input. The worker cannot edit it: gate 8
