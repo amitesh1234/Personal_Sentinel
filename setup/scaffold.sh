@@ -96,6 +96,10 @@ ACCEPT_PATTERN="$APAT"
 MAX_ITER=5
 MAX_SECONDS=14400
 SOFT_TOKENS=350000
+
+# Work<->QA review cycles before the card escalates to a human. Counted from
+# [DEFECT] entries in review/<ID>.md — derived, never stored.
+MAX_REVIEW_CYCLES=3
 CONF
 
 # --- ownership source of truth ----------------------------------------

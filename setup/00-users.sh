@@ -21,6 +21,7 @@ set -euo pipefail
 
 PRODUCT=product
 DELIVERY=delivery
+QA=qa
 CREATED=0
 
 need_root() {
@@ -44,8 +45,19 @@ ensure_user() {          # ensure_user <name>
 
 ensure_user "$PRODUCT"
 ensure_user "$DELIVERY"
+ensure_user "$QA"
 
 # --- the membership that must not exist --------------------------------
+# qa must be in neither of the other groups: it reads everywhere and writes
+# only review/, and group membership would quietly widen that.
+for g in "$PRODUCT" "$DELIVERY"; do
+  if id -nG "$QA" | tr ' ' '\n' | grep -qx "$g"; then
+    need_root "$QA is in $g's group and must not be"
+    gpasswd -d "$QA" "$g"
+    echo "  fix  removed $QA from group $g"
+  fi
+done
+
 if id -nG "$DELIVERY" | tr ' ' '\n' | grep -qx "$PRODUCT"; then
   need_root "$DELIVERY is in $PRODUCT's group and must not be"
   gpasswd -d "$DELIVERY" "$PRODUCT"

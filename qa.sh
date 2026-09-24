@@ -1,0 +1,103 @@
+#!/usr/bin/env bash
+# ============================================================================
+#  qa.sh — independent verification of one card
+#
+#  The mirror of ralph.sh, with one asymmetry that is the entire point:
+#  QA WRITES NOTHING BUT ITS REVIEW. It cannot fix what it finds. An agent able
+#  to patch its own findings patches instead of reporting, and the human loses
+#  the signal that told them the spec was wrong.
+#
+#  Runs as the `qa` user: read-only everywhere except review/, which delivery
+#  cannot write. So a worker cannot forge its own review.
+#
+#  Review cycles are COUNTED from [DEFECT] entries in the review file —
+#  derived, never stored. Nothing to update, nothing that can drift from what
+#  actually happened.
+#
+#  Human-owned. Neither worker nor QA can edit this file.
+# ============================================================================
+set -uo pipefail
+
+ROOT="$(cd "$(dirname "$0")" && pwd)"
+cd "$ROOT" || exit 1
+# shellcheck source=scripts/lib.sh
+. "$ROOT/scripts/lib.sh"
+# shellcheck source=factory.conf
+. ./factory.conf
+
+ID="${1:?usage: qa.sh <card-id>}"
+NUM="${ID#CARD-}"
+REVIEW="review/$NUM.md"
+LOG=".ralph/qa-$NUM.log"
+mkdir -p review .ralph
+
+notify() { ./lib/notify.sh "$ID" "$1" "${2:-}" || echo "warn: notify failed ($1)" >&2; }
+
+BRIEF="$(find tasks -name "$NUM-*.md" -print -quit 2>/dev/null)"
+[ -n "$BRIEF" ] || fail "no task brief for $ID under tasks/"
+REQS="$(tr -d '\r' < .card-reqs | tr '\n' ' ')"
+
+# Cycle count is the number of defect rounds already recorded. Deriving it
+# means there is no counter to increment, no file to write, and no way for it
+# to disagree with the review thread a human can read.
+cycles=$(grep -c '^\[DEFECT' "$REVIEW" 2>/dev/null || true); cycles=${cycles:-0}
+
+if [ "$cycles" -ge "$MAX_REVIEW_CYCLES" ]; then
+  notify stalled "$ID has been through $cycles review cycles — assigning to you.
+$(grep '^\[DEFECT' "$REVIEW" | tail -3)"
+  echo "$ID: $cycles review cycles, escalating to the human" >&2
+  exit 1
+fi
+
+# The oracle first, as a baseline. If it is red there is nothing to verify —
+# the worker is not finished, and QA reviewing unfinished work wastes a round
+# and teaches the worker that review is a place to get free debugging.
+if ! ./checks.sh >>"$LOG" 2>&1; then
+  echo "$ID: checks.sh is red — not ready for review" >&2
+  exit 2
+fi
+
+echo "── review cycle $((cycles + 1))/$MAX_REVIEW_CYCLES for $ID ──"
+
+out=$(timeout "$MAX_SECONDS" claude -p "$(cat .agents/roles/qa.md)
+
+Card: $ID
+Requirements claimed: $REQS
+Brief: $BRIEF
+Diff to review: git diff main...HEAD
+
+Append your review to $REVIEW. End with exactly one [DEFECT:...], [SCOPE:...]
+or [READY] line. Do not read STATUS.md." \
+      --output-format json 2>>"$LOG")
+rc=$?
+
+[ "$rc" -eq 124 ] && { notify timeout "QA did not respond within ${MAX_SECONDS}s"; exit 1; }
+[ "$rc" -ne 0 ]   && { notify failed "QA run failed — see $LOG"; exit 1; }
+
+used=$(jq -e '[ (.usage.iterations // [ .usage ])[]
+                | (.input_tokens // 0) + (.cache_read_input_tokens // 0)
+                + (.cache_creation_input_tokens // 0) + (.output_tokens // 0) ]
+              | max' <<<"$out" 2>/dev/null) || used=0
+echo "  review $((cycles + 1)): peak context ${used} tokens"
+
+[ -s "$REVIEW" ] || { notify failed "QA produced no review for $ID"; exit 1; }
+verdict="$(grep -E '^\[(DEFECT|SCOPE|READY)' "$REVIEW" | tail -1)"
+
+case "$verdict" in
+  \[READY\]*)
+    notify pr "$ID verified by QA — assigned to you for review and merge.
+$verdict"
+    echo "$ID: [READY] — assigned to the human"; exit 0 ;;
+  \[SCOPE*)
+    # A requirement question. Terminates at the human, never at the worker.
+    notify clarify "$ID: QA found a requirement problem, not a code problem.
+$verdict"
+    echo "$ID: [SCOPE] — assigned to the human"; exit 1 ;;
+  \[DEFECT*)
+    echo "$ID: defect found, back to the worker"
+    echo "$verdict"
+    exit 3 ;;                       # 3 = the worker should run again
+  *)
+    notify failed "$ID: QA ended without a verdict line — see $REVIEW"
+    exit 1 ;;
+esac

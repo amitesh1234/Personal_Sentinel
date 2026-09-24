@@ -33,6 +33,7 @@ DELIVERY=delivery
 
 OWNED="$ROOT/scripts/product-owned.txt"
 DOWNED="$ROOT/scripts/delivery-owned.txt"
+QOWNED="$ROOT/scripts/qa-owned.txt"
 
 # Runtime artefacts delivery creates itself, chowned only if present — the
 # hook writes .hardcap mid-round, and a setup script must not care whether a
@@ -49,14 +50,14 @@ read_list() { grep -v '^[[:space:]]*#' "$1" | grep -v '^[[:space:]]*$' || true; 
 # --- 1. validate both lists BEFORE touching anything -------------------
 # Before the root check too, so `10-ownership.sh` names a broken list even
 # when it is run without sudo.
-for f in "$OWNED" "$DOWNED"; do
+for f in "$OWNED" "$DOWNED" "$QOWNED"; do
   [ -f "$f" ] || { echo "FAIL: $f is missing — it is the source of truth for ownership" >&2; exit 1; }
 done
 
 missing=""
 while IFS= read -r p; do
   [ -e "$ROOT/$p" ] || missing="$missing  $p"$'\n'
-done < <(read_list "$OWNED"; read_list "$DOWNED")
+done < <(read_list "$OWNED"; read_list "$DOWNED"; read_list "$QOWNED")
 if [ -n "$missing" ]; then
   echo "FAIL: paths listed for ownership do not exist in $ROOT:" >&2
   printf '%s' "$missing" >&2
@@ -105,6 +106,14 @@ done
 # go-w is the point: delivery is "other" here and must not have write on any
 # of it. go+rX keeps it readable and keeps the scripts runnable — delivery
 # executes checks.sh on every round.
+# review/ is qa's. delivery gets read only: a worker that could write its own
+# review could write its own [READY].
+while IFS= read -r p; do
+  chown -R "qa:qa" "$p"
+  chmod -R u+rwX,g+rX,o+rX,go-w "$p"
+  echo "  ok   $p → qa:qa (delivery read-only)"
+done < <(read_list "$QOWNED")
+
 while IFS= read -r p; do
   chown -R "$PRODUCT:$PRODUCT" "$p"
   chmod -R u+rwX,go+rX,go-w "$p"
