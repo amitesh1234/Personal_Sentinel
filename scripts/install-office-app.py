@@ -126,6 +126,204 @@ SEATING = [
 ]
 
 
+#: Roaming. This deliberately overrides SCENE.md rule 4 ("Never invent
+#: motion"), at the owner's explicit instruction after the rule was put to
+#: them. Worth recording what the rule was protecting so the cost is known:
+#: motion used to mean "work is happening", and it no longer does.
+#:
+#: What replaces it is the inverse reading, which is still unambiguous:
+#:
+#:     at the desk, screen lit, bobbing   -> working
+#:     walking the floor                  -> idle, nothing assigned
+#:
+#: So the floor still answers "is anything happening" at a glance; it is the
+#: still figures that now mean work, not the moving ones.
+#:
+#: Boundaries are not invented. Every waypoint below sits inside a room from
+#: the bundle's own floor plan, and every wall crossing passes through a real
+#: door from its partition table:
+#:
+#:     corridor      gy 4.6 .. 6.2, full width
+#:     doors gy=4.6  gx 3.6-4.8 (product), 10.2-11.4 (tech)
+#:     doors gy=6.2  gx 6-7.2 (qa), 8.8-10.2 (commons), 13.2-14.4 (exec)
+#:
+#: A walker therefore never crosses a wall, because the route never asks it
+#: to. There is no collision check and no pathfinder: the routes are fixed
+#: and can be verified by reading them against the plan, which is the same
+#: argument the app's own static movement paths make.
+ROAMING = [
+    # Expose the drawing helpers once, from inside paintOffice where they are
+    # all in scope. The walker is drawn with the app's own sprite functions,
+    # not a reimplementation — a second pixel person would drift from the
+    # first the moment either changed.
+    (
+        "expose sprite helpers",
+        "function Ka(e,t,n=0){e.imageSmoothingEnabled=!1",
+        "function Ka(e,t,n=0){window.__px||(window.__px={ve:ve,yd:yd,Te:Te,El:El,"
+        "Cl:Cl,mi:mi,N:N,M:M,look:mo}),e.imageSmoothingEnabled=!1",
+    ),
+    # A roaming worker is not at the desk, so the desk is drawn without them.
+    # The chair stays: it is furniture, not a person.
+    (
+        "empty the chair while roaming",
+        "if(ve(e,gi,d.x-5,d.y-14,p),t.occupied){",
+        "if(ve(e,gi,d.x-5,d.y-14,p),t.occupied&&!(window.__roam&&window.__roam.out(t))){",
+    ),
+    # Walkers are drawn in one final pass, after every room. Drawing them in
+    # their own room's pass would put the commons furniture on top of anyone
+    # who walked there, because rooms paint in a fixed order and depth sorting
+    # only applies within a room.
+    (
+        "draw walkers last",
+        "for(const i of fh.filter(o=>o.drawAfter===l.id))dm(e,i)}}",
+        "for(const i of fh.filter(o=>o.drawAfter===l.id))dm(e,i)}"
+        "window.__roam&&window.__roam.draw(e,t,n)}",
+    ),
+    # The repaint loop runs only when something is working. Without this a
+    # walker would take one step and freeze until the next poll.
+    (
+        "keep the loop running for walkers",
+        "if(i||!o){Ka(s,e,0);return}",
+        "if(i||!(o||window.__roam&&window.__roam.any(e))){Ka(s,e,0);return}",
+    ),
+]
+
+ROAM_JS = """<script>
+/* Injected by scripts/install-office-app.py — walking simulation.
+   Routes are fixed; only the waiting is random. */
+(function () {
+  var SPEED = 1.5;          /* tiles per second */
+  var DESK_WAIT = [7, 24];  /* seconds idling at the desk before setting off */
+  var STOP_WAIT = [5, 15];  /* seconds at the coffee counter or cooler */
+
+  /* desk -> own door -> corridor -> commons door -> a place to stand.
+     Read these against the floor plan: no segment crosses a partition
+     anywhere but at a door. */
+  var ROUTES = {
+    "work":    [[12.9,2.0],[12.9,3.6],[10.8,3.6],[10.8,5.4],[9.5,5.4],[9.5,6.9],[10.4,7.3]],
+    "qa-exec": [[5.6,8.0],[5.6,7.0],[6.6,7.0],[6.6,5.4],[9.5,5.4],[9.5,6.9],[8.3,7.3]],
+    "human":   [[13.9,8.6],[13.9,7.0],[13.8,5.4],[11.0,5.4],[9.5,5.4],[9.5,6.9],[10.9,7.6]]
+  };
+
+  var walkers = {}, last = 0;
+
+  function rnd(r) { return r[0] + Math.random() * (r[1] - r[0]); }
+
+  function lengths(route) {
+    var segs = [], total = 0;
+    for (var i = 1; i < route.length; i++) {
+      var d = Math.hypot(route[i][0] - route[i-1][0], route[i][1] - route[i-1][1]);
+      segs.push(d); total += d;
+    }
+    return { segs: segs, total: total };
+  }
+
+  function at(route, L, dist) {
+    if (dist <= 0) return route[0];
+    if (dist >= L.total) return route[route.length - 1];
+    for (var i = 0, run = 0; i < L.segs.length; i++) {
+      if (run + L.segs[i] >= dist) {
+        var k = (dist - run) / L.segs[i], a = route[i], b = route[i+1];
+        return [a[0] + (b[0]-a[0]) * k, a[1] + (b[1]-a[1]) * k];
+      }
+      run += L.segs[i];
+    }
+    return route[route.length - 1];
+  }
+
+  /* Who wanders: a staffed desk with nothing running. The human desk is
+     always drawn as working by the app, so it is judged by having no card. */
+  function idle(e) {
+    if (!ROUTES[e.role] || e.roleState !== "active") return false;
+    if (e.role === "human") return e.cardId == null;
+    return e.occupied && e.displayState === "idle";
+  }
+
+  function get(e) {
+    var w = walkers[e.role];
+    if (!w) {
+      var L = lengths(ROUTES[e.role]);
+      w = walkers[e.role] = {
+        L: L, dist: 0, dir: 0, until: performance.now() + rnd(DESK_WAIT) * 1000,
+      };
+    }
+    return w;
+  }
+
+  function step(now) {
+    var dt = last ? Math.min(0.5, (now - last) / 1000) : 0;
+    last = now;
+    for (var role in walkers) {
+      var w = walkers[role];
+      if (w.dir === 0) {                      /* waiting, at either end */
+        if (now >= w.until) w.dir = w.dist > 0 ? -1 : 1;
+        continue;
+      }
+      w.dist += w.dir * SPEED * dt;
+      if (w.dist >= w.L.total) {              /* arrived at the counter */
+        w.dist = w.L.total; w.dir = 0; w.until = now + rnd(STOP_WAIT) * 1000;
+      } else if (w.dist <= 0) {               /* home again */
+        w.dist = 0; w.dir = 0; w.until = now + rnd(DESK_WAIT) * 1000;
+      }
+    }
+  }
+
+  function pos(e) {
+    var w = walkers[e.role];
+    return w ? at(ROUTES[e.role], w.L, w.dist) : null;
+  }
+
+  /* Away from the desk — true only once actually moving, so a worker waiting
+     at their desk is still drawn sitting in the chair. */
+  function away(e) {
+    var w = idle(e) && walkers[e.role];
+    return !!w && w.dist > 0.02;
+  }
+
+  function plate(label, pt) {
+    var nodes = document.querySelectorAll(".px-plate");
+    for (var i = 0; i < nodes.length; i++) {
+      if ((nodes[i].firstChild && nodes[i].firstChild.textContent) === label) {
+        nodes[i].style.left = (pt.x / 486 * 100) + "%";
+        nodes[i].style.top = (pt.y / 336 * 100) + "%";
+        return;
+      }
+    }
+  }
+
+  window.__roam = {
+    any: function (props) { return props.entities.some(idle); },
+    out: away,
+    draw: function (ctx, props, frame) {
+      var px = window.__px;
+      if (!px) return;
+      var now = performance.now();
+      props.entities.forEach(function (e) { if (idle(e)) get(e); });
+      step(now);
+      props.entities.forEach(function (e) {
+        if (!idle(e)) return;
+        var g = pos(e); if (!g) return;
+        var w = walkers[e.role];
+        var moving = w.dir !== 0;
+        var pt = px.N(g[0], g[1]);
+        var L = px.look(e.role), h = px.Te(e.seed);
+        var skin = px.El[h % px.El.length];
+        /* One pixel of bob per frame while moving: the step. Standing still
+           at the counter does not bob, or it reads as jittering. */
+        var bob = moving && (frame + h % 3) % 2 === 1 ? 1 : 0;
+        px.ve(ctx, px.yd(L.outfit, "idle"), pt.x - 6, pt.y - 20 - px.mi + bob, {
+          h: px.Cl[(h >> 3) % px.Cl.length], s: skin, a: skin, e: "#2a1c14",
+          c: L.shirt, d: px.M(L.shirt, 0.72), w: "#efeeea", k: "#22252b",
+          g: "#1e1e1e", y: "#e8b923", t: "#2a78a8"
+        });
+        if (away(e)) plate(e.roleLabel, px.N(g[0], g[1] + 0.45));
+      });
+    }
+  };
+})();
+</script>
+"""
+
 def patch(html: str) -> str:
     found = SEAM.findall(html)
     if len(found) != 1:
@@ -143,10 +341,10 @@ def patch(html: str) -> str:
         html,
     )
 
-    for name, before, after in SEATING:
+    for name, before, after in SEATING + ROAMING:
         if html.count(before) != 1:
             raise SystemExit(
-                f"refusing to install: seating patch {name!r} matched "
+                f"refusing to install: scene patch {name!r} matched "
                 f"{html.count(before)} sites, expected 1.\n"
                 "The bundle's shape changed. Do NOT install unpatched — the "
                 "office would show empty chairs for desks that are staffed."
@@ -156,7 +354,7 @@ def patch(html: str) -> str:
     idx = html.find("<script")
     if idx == -1:
         raise SystemExit("refusing to install: no <script> tag to inject ahead of")
-    return html[:idx] + BOOTSTRAP + VIEWPORT + html[idx:]
+    return html[:idx] + BOOTSTRAP + VIEWPORT + ROAM_JS + html[idx:]
 
 
 def main(argv: list[str]) -> int:

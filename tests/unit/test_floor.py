@@ -172,7 +172,7 @@ def test_the_installer_refuses_an_ambiguous_bundle() -> None:
 
 def _minimal_bundle(mod: Any) -> str:
     """Every site the installer requires, and nothing else."""
-    sites = ";".join(before for _, before, _ in mod.SEATING)
+    sites = ";".join(before for _, before, _ in mod.SEATING + mod.ROAMING)
     return ("<html><head></head><body><script>"
             f"x=new Yp(e=>nh(e,ad()),2500,oh);{sites}"
             "</script></body></html>")
@@ -223,7 +223,7 @@ def test_the_installed_app_seats_a_staffed_but_idle_desk() -> None:
 def test_the_installer_refuses_when_a_seating_site_is_missing() -> None:
     mod = _install_module()
     seam = "new Yp(e=>nh(e,ad()),2500,oh)"
-    with pytest.raises(SystemExit, match="seating patch"):
+    with pytest.raises(SystemExit, match="scene patch"):
         mod.patch(f"<script>{seam}</script>")
 
 
@@ -231,16 +231,16 @@ def test_the_installer_refuses_an_ambiguous_seating_site() -> None:
     mod = _install_module()
     seam = "new Yp(e=>nh(e,ad()),2500,oh)"
     doubled = "".join(before + ";" for _, before, _ in mod.SEATING) * 2
-    with pytest.raises(SystemExit, match="seating patch"):
+    with pytest.raises(SystemExit, match="scene patch"):
         mod.patch(f"<script>{seam};{doubled}</script>")
     assert seam  # the data seam itself is single; only the seating sites doubled
 
 
 def test_no_seating_patch_introduces_motion() -> None:
-    """SCENE.md rule 4: motion in this office means work is happening.
+    """Seating itself animates nothing.
 
-    An idle sitter must be still. If a patch ever reaches for the frame
-    counter or the animating-states set, this is where it gets caught.
+    Walking is now deliberate and lives in ROAMING; this keeps the two
+    separate, so a sitter cannot start twitching by accident.
     """
     mod = _install_module()
     for name, _, after in mod.SEATING:
