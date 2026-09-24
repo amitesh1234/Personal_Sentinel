@@ -170,9 +170,17 @@ def test_the_installer_refuses_an_ambiguous_bundle() -> None:
         mod.patch(f"<script>{seam};{seam}</script>")
 
 
+def _minimal_bundle(mod: Any) -> str:
+    """Every site the installer requires, and nothing else."""
+    sites = ";".join(before for _, before, _ in mod.SEATING)
+    return ("<html><head></head><body><script>"
+            f"x=new Yp(e=>nh(e,ad()),2500,oh);{sites}"
+            "</script></body></html>")
+
+
 def test_the_installer_patches_the_seam_and_injects_ahead_of_the_bundle() -> None:
     mod = _install_module()
-    out = mod.patch("<html><head></head><body><script>x=new Yp(e=>nh(e,ad()),2500,oh)</script></body></html>")
+    out = mod.patch(_minimal_bundle(mod))
     assert "new Yp(e=>window.__factoryState||nh(e,ad()),2500,oh)" in out
     assert out.index("__factoryState =") < out.index("new Yp(")
     assert mod.PLACEHOLDER in out
@@ -197,3 +205,44 @@ def test_an_agent_assignee_resolves_to_a_desk(snapshot: dict[str, Any]) -> None:
     subtasks = [c for c in snapshot["cards"] if c["type"] != "story"]
     assert subtasks, "no subtasks to check"
     assert all(c["assignee"] is not None for c in subtasks)
+
+
+# --- seating ---------------------------------------------------------------
+def test_the_installed_app_seats_a_staffed_but_idle_desk() -> None:
+    """A live role with no session must read as "hired, nothing to do".
+
+    Unpatched the app draws a chair and no person, which is the same picture
+    it draws for a role that does not exist yet.
+    """
+    html = (REPO / "ui" / "office-app.html").read_text(encoding="utf-8")
+    assert 'g.state)==="active"' in html, "a live role is not counted as seated"
+    assert 'occupied&&t.displayState!=="idle"' not in html, "idle sitters are not drawn"
+    assert 's.displayState==="idle")&&' in html, "an idle desk loses its nameplate"
+
+
+def test_the_installer_refuses_when_a_seating_site_is_missing() -> None:
+    mod = _install_module()
+    seam = "new Yp(e=>nh(e,ad()),2500,oh)"
+    with pytest.raises(SystemExit, match="seating patch"):
+        mod.patch(f"<script>{seam}</script>")
+
+
+def test_the_installer_refuses_an_ambiguous_seating_site() -> None:
+    mod = _install_module()
+    seam = "new Yp(e=>nh(e,ad()),2500,oh)"
+    doubled = "".join(before + ";" for _, before, _ in mod.SEATING) * 2
+    with pytest.raises(SystemExit, match="seating patch"):
+        mod.patch(f"<script>{seam};{doubled}</script>")
+    assert seam  # the data seam itself is single; only the seating sites doubled
+
+
+def test_no_seating_patch_introduces_motion() -> None:
+    """SCENE.md rule 4: motion in this office means work is happening.
+
+    An idle sitter must be still. If a patch ever reaches for the frame
+    counter or the animating-states set, this is where it gets caught.
+    """
+    mod = _install_module()
+    for name, _, after in mod.SEATING:
+        assert "frame" not in after, name
+        assert "ANIMATES" not in after and "qa.has" not in after, name

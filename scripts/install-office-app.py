@@ -85,6 +85,47 @@ VIEWPORT = """<style>
 """
 
 
+#: Seating a staffed desk that has nothing running.
+#:
+#: The app seats a worker only when a session is in flight
+#: (`occupied: v || p.agent !== null`) and draws the sprite only when that
+#: worker is doing something (`occupied && displayState !== "idle"`). A live
+#: role between cards therefore renders as an empty chair, which reads as "not
+#: hired" rather than "hired, nothing to do".
+#:
+#: These three make a live role sit at its desk, idle: still, dim lamp, no
+#: andon, no speech bubble, nameplate kept. The distinction the app cares
+#: about survives — a person at rest looks nothing like a person working,
+#: because working bobs a pixel and lights the screen.
+#:
+#: No pacing, no coffee run, no idle fidget. SCENE.md rule 4 is "Never invent
+#: motion... A blocked worker sits still and its andon lamp pulses — that is
+#: the only animation in the view", and src/architecture.test.ts enforces it.
+#: Motion in this office is supposed to mean work is happening.
+SEATING = [
+    # An active role counts as at its desk, even with no session.
+    (
+        "seat a live role",
+        'occupied:v||p.agent!==null',
+        'occupied:v||p.agent!==null||(g==null?void 0:g.state)==="active"',
+    ),
+    # ...and is therefore drawn, rather than drawn only when busy.
+    (
+        "draw an idle sitter",
+        'occupied&&t.displayState!=="idle"',
+        'occupied',
+    ),
+    # The nameplate is hidden once a desk is occupied, on the assumption that
+    # a busy desk has a speech bubble instead. An idle desk has neither, so
+    # without this the seated worker would be a person with no name.
+    (
+        "keep the nameplate on an idle desk",
+        '!s.occupied&&',
+        '(!s.occupied||s.displayState==="idle")&&',
+    ),
+]
+
+
 def patch(html: str) -> str:
     found = SEAM.findall(html)
     if len(found) != 1:
@@ -101,6 +142,16 @@ def patch(html: str) -> str:
         ),
         html,
     )
+
+    for name, before, after in SEATING:
+        if html.count(before) != 1:
+            raise SystemExit(
+                f"refusing to install: seating patch {name!r} matched "
+                f"{html.count(before)} sites, expected 1.\n"
+                "The bundle's shape changed. Do NOT install unpatched — the "
+                "office would show empty chairs for desks that are staffed."
+            )
+        html = html.replace(before, after)
 
     idx = html.find("<script")
     if idx == -1:
