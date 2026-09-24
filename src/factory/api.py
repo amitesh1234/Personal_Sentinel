@@ -293,7 +293,7 @@ class _Handler(BaseHTTPRequestHandler):
         return json.loads(self.rfile.read(length) or b"{}")
 
     def do_POST(self) -> None:
-        """Exactly three routes. There is no fourth, deliberately."""
+        """Four routes. There is no fifth, deliberately — merge is not one."""
         path = self.path.split("?", 1)[0]
         who = self.client_address[0]
 
@@ -328,6 +328,13 @@ class _Handler(BaseHTTPRequestHandler):
             body = self._body()
             if path == "/api/answer":
                 target = write_answer(self.repo, str(body.get("card", "")), str(body.get("text", "")))
+            elif path == "/api/assign":
+                target = reassign(
+                    self.repo,
+                    self.repo / DEFAULT_DB_PATH,
+                    str(body.get("card", "")),
+                    str(body.get("agent", "")),
+                )
             elif path == "/api/requirement":
                 target = append_requirement(
                     self.repo,
@@ -526,6 +533,41 @@ def authed(cookie_header: str | None) -> bool:
         _SESSIONS.pop(morsel.value, None)
         return False
     return True
+
+
+#: Who a human may hand a card to. Not arbitrary: a card can only sit with a
+#: role that exists, and "human" is on the list because pulling a card to
+#: yourself is a real decision — the one this system reserves for you.
+ASSIGNABLE = ("human", "delivery", "qa", "product")
+
+
+def reassign(repo: Path, db_path: Path, card: str, agent: str) -> Path:
+    """Hand a card to someone, by hand.
+
+    This is the one place a person overrides the queue, and it is deliberately
+    narrow. The orchestrator decides who acts next WHILE a card is running; a
+    human pulling a card to themselves — or pushing it back — is a decision
+    with no observable source, which is exactly the kind of thing that has to
+    be recorded rather than derived.
+
+    It is journaled to review/<NNNN>.md like every other assignment, so the
+    thread still reads as one argument in order, and a rebuilt index replays
+    it rather than inventing it.
+
+    Honest limitation: if `run.sh` is mid-cycle on this card it will assign
+    again on its next pass. Manual assignment is authoritative when a card is
+    stopped and advisory when it is moving — and the journal shows both, so
+    you can see which happened.
+    """
+    from factory.board import assign as _assign
+
+    num = "".join(ch for ch in card if ch.isdigit())
+    if not num:
+        raise ValueError(f"not a card id: {card!r}")
+    if agent not in ASSIGNABLE:
+        raise ValueError(f"cannot assign to {agent!r} — no such desk")
+    _assign(repo, db_path, num, agent, "assigned by hand from the board")
+    return repo / "review" / f"{num}.md"
 
 
 def write_answer(repo: Path, card: str, text: str) -> Path:

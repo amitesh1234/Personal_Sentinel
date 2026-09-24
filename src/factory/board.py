@@ -33,13 +33,17 @@ than a loud failure.
 from __future__ import annotations
 
 import json
+import os
 import re
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+ASSIGN_PREFIX = "[ASSIGN]"
+
 __all__ = [
+    "ASSIGN_PREFIX",
     "DEFAULT_DB_PATH",
     "MalformedFrontmatter",
     "board",
@@ -155,6 +159,28 @@ class MalformedFrontmatter(Exception):
         super().__init__(f"{self.path}: {reason}")
 
 
+def _make_shared(db_path: Path) -> None:
+    """Ensure this process can write the index, whoever last built it.
+
+    The server runs as one user and the loop as another; an index only one of
+    them can refresh goes stale for the other. chmod is not enough because
+    only the OWNER may chmod — so if the file is there and unwritable, DELETE
+    it. That is always safe: the index is derived, and the next few lines
+    rebuild it from the files in full.
+    """
+    if db_path.exists() and not os.access(db_path, os.W_OK):
+        try:
+            db_path.unlink()
+        except OSError:
+            pass
+    if not db_path.exists():
+        try:
+            db_path.touch()
+            db_path.chmod(0o666)
+        except OSError:
+            pass
+
+
 def build_index(repo: Path, db_path: Path) -> None:
     """Rebuild the whole index from the markdown under ``repo``.
 
@@ -173,6 +199,8 @@ def build_index(repo: Path, db_path: Path) -> None:
             or is missing a key the board needs. The message names the file.
         OSError: If the repo or the database cannot be read or written.
     """
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    _make_shared(db_path)
     repo = Path(repo)
     story_rows = _scan_stories(repo)
     task_rows = _scan_tasks(repo)
@@ -388,7 +416,13 @@ def _scan_tasks(repo: Path) -> list[dict[str, Any]]:
                 "tier": _as_int(frontmatter.get("tier")),
                 "priority": _text(frontmatter.get("priority", "")) or None,
                 "status": status,
-                "assignee": _derive_assignee(
+                # The journal wins. Assignment is a DECISION with no
+                # observable source, so a rebuild must REPLAY it — deriving
+                # afresh would silently undo every hand-made assignment the
+                # moment anything rebuilt the index, which is the one way a
+                # derived store can lie about a stored fact.
+                "assignee": _journaled_assignee(repo, number)
+                or _derive_assignee(
                     status=status,
                     verdict=verdict,
                     on_a_branch=on_a_branch,
@@ -462,6 +496,29 @@ def _derive_status(
     if on_a_branch:
         return "working"
     return "draft"
+
+
+def _journaled_assignee(repo: Path, number: str) -> str | None:
+    """The last [ASSIGN] recorded for this task, or None.
+
+    Last one wins: the orchestrator and a person write to the same thread, so
+    whoever moved the card most recently is who it sits with. That is also
+    what the thread reads like to a human, which is the point of journaling
+    it rather than keeping a field somewhere.
+    """
+    review = repo / "review" / f"{number}.md"
+    if not review.is_file():
+        return None
+    try:
+        lines = review.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return None
+    for line in reversed(lines):
+        if line.startswith(ASSIGN_PREFIX):
+            parts = line[len(ASSIGN_PREFIX):].strip().split()
+            if parts:
+                return parts[0]
+    return None
 
 
 def _derive_assignee(
@@ -793,7 +850,6 @@ def _task_dict(row: sqlite3.Row) -> dict[str, Any]:
 # the journal is authoritative and the table is its index.
 # ---------------------------------------------------------------------------
 
-ASSIGN_PREFIX = "[ASSIGN]"
 
 
 def _assign_line(agent: str, cycle: int, reason: str) -> str:
