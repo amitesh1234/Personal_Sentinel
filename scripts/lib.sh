@@ -91,17 +91,10 @@ ratchet() {       # ratchet <label> <path> <cap> <base-ref>
 #
 # The only legitimate skip is a repo with no commits at all.
 base_ref() {
-  local base=main err
-  # FIRST establish that git works AT ALL. Without this, ANY git failure —
-  # dubious-ownership, a broken index, a missing binary — looks identical to
-  # "fresh repo, no commits yet", and the caller skips gate 8 and all three
-  # ratchets while printing a reassuring note. The oracle silently stops being
-  # an oracle. Found by the first real agent run, which hit dubious-ownership
-  # as `delivery` and noticed the gates passing vacuously.
+  local base err story brief branch num
   # NOTE the exit codes. `fail` cannot be used here: base_ref runs inside
   # $( ), so `exit 1` kills only the subshell and the caller's `|| BASE=""`
-  # swallows it — a guard that cannot reach the process it guards. The caller
-  # must distinguish the two failures itself.
+  # swallows it — a guard that cannot reach the process it guards.
   #   0 = usable base on stdout
   #   1 = repository has no commits yet  (legitimate skip)
   #   2 = git is broken                  (MUST abort)
@@ -109,6 +102,33 @@ base_ref() {
     echo "git is not usable here: ${err%%$'\n'*}" >&2
     return 2
   fi
+
+  # A task branch is cut from its STORY branch, so that is what its diff must
+  # be measured against — otherwise gate 8 reports every sibling task's work
+  # as "paths this card does not own".
+  #
+  # The story is read from the task brief's frontmatter, which is a
+  # product-owned FILE. Never from the environment: ralph.sh runs as delivery
+  # and spawns the oracle, so an env-var base would be an agent-controlled
+  # kill switch for gate 8 and both ratchets (finding B1).
+  base=main
+  # Which card is this? The branch says so: feature/CARD-0007 -> 0007. Its
+  # brief names the story. Reading ANY brief would pick an unrelated story and
+  # measure the diff against the wrong branch.
+  branch="$(git rev-parse --abbrev-ref HEAD 2>/dev/null)"
+  case "$branch" in
+    feature/CARD-*)
+      num="${branch#feature/CARD-}"
+      brief="$(find tasks -name "$num-*.md" -print -quit 2>/dev/null)"
+      if [ -n "$brief" ]; then
+        story="$(sed -n 's/^story: *//p' "$brief" | head -1)"
+        if [ -n "$story" ] && git rev-parse --verify -q "story/$story" >/dev/null 2>&1; then
+          base="story/$story"
+        fi
+      fi
+      ;;
+  esac
+
   if git rev-parse --verify -q "$base" >/dev/null 2>&1; then
     echo "$base"; return 0
   fi
