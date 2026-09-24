@@ -94,6 +94,7 @@ def state(repo: Path | None = None, db_path: Path | None = None) -> dict[str, An
         "stories": raw.get("stories", []),
         "orphan_tasks": raw.get("orphan_tasks", []),
         "rooms": ROOMS,
+        "corridor": CORRIDOR,
     }
     result["crew"] = crew(result, repo)
     return result
@@ -102,25 +103,60 @@ def state(repo: Path | None = None, db_path: Path | None = None) -> dict[str, An
 #: Who sits where, and what they are for. The office is a view of the factory,
 #: so a desk exists for a role whether or not anyone is at it today — an empty
 #: desk is information.
+#: The crew, in the supplied design's vocabulary — same ids, labels, models
+#: and phases. `live` is the honest part: a role that has not been built yet
+#: gets a desk and says when it arrives, rather than being hidden. A floor
+#: that only shows what exists cannot tell you what is missing.
 CREW: list[dict[str, Any]] = [
-    # gx/gy are floor coordinates; `room` groups desks into walled areas.
-    # A desk exists for a role whether or not anyone is at it today — an empty
-    # desk is information, and a floor that rearranges itself as people come
-    # and go is a floor you cannot learn.
-    {"id": "human",    "name": "You",     "role": "decides",      "room": "ceo",     "gx": 1.6, "gy": 1.6},
-    {"id": "product",  "name": "Product", "role": "requirements", "room": "product", "gx": 8.4, "gy": 1.7},
-    {"id": "delivery", "name": "Worker",  "role": "implements",   "room": "floor",   "gx": 8.6, "gy": 7.4},
-    {"id": "qa",       "name": "QA",      "role": "verifies",     "room": "qa",      "gx": 2.2, "gy": 8.6},
+    {"id": "human",     "label": "You",         "role": "decides",
+     "department": "exec",    "model": "Human",  "phase": 0, "live": True,
+     "room": "ceo",     "gx": 1.7, "gy": 1.7},
+    {"id": "spec",      "label": "Product",     "role": "writes requirements",
+     "department": "product", "model": "Opus",   "phase": 4, "live": False,
+     "room": "product", "gx": 9.0, "gy": 1.6},
+    {"id": "techlead",  "label": "Tech lead",   "role": "splits into tasks",
+     "department": "tech",    "model": "Opus",   "phase": 4, "live": False,
+     "room": "tech",    "gx": 8.0, "gy": 6.4},
+    {"id": "work",      "label": "Tech worker", "role": "implements",
+     "department": "tech",    "model": "Sonnet", "phase": 1, "live": True,
+     "room": "tech",    "gx": 10.2, "gy": 8.2},
+    {"id": "qa-design", "label": "QA lead",     "role": "writes the tests",
+     "department": "qa",      "model": "Codex",  "phase": 4, "live": False,
+     "room": "qa",      "gx": 1.4, "gy": 7.6},
+    {"id": "qa-exec",   "label": "QA worker",   "role": "verifies",
+     "department": "qa",      "model": "Codex",  "phase": 3, "live": True,
+     "room": "qa",      "gx": 3.2, "gy": 9.4},
 ]
 
-#: Rooms, drawn as floors with partitions. Purely presentational — the factory
-#: does not care where anyone sits, but you do.
+#: Old journal entries and existing scripts say delivery/qa/product. The
+#: design says work/qa-exec/spec. Mapping rather than rewriting history: an
+#: [ASSIGN] line written last week still has to resolve, or the rebuild that
+#: replays the journal would quietly drop every assignment made before today.
+ALIASES: dict[str, str] = {
+    "delivery": "work",
+    "qa": "qa-exec",
+    "product": "spec",
+}
+
+#: Rooms, each with a `door` — the tile a walker leaves and enters by.
+#: Movement paths are STATIC: desk -> own door -> corridor -> target door ->
+#: target desk. Precomputed rather than pathfound, because a route that can
+#: be read off the floor plan is a route you can check by eye, and nothing
+#: here moves often enough to justify a solver.
 ROOMS: list[dict[str, Any]] = [
-    {"id": "ceo",     "name": "CEO",       "x": 0, "y": 0, "w": 4, "h": 4, "floor": "#4a4038"},
-    {"id": "product", "name": "Product",   "x": 7, "y": 0, "w": 5, "h": 4, "floor": "#3e3a4a"},
-    {"id": "floor",   "name": "The floor", "x": 6, "y": 5, "w": 6, "h": 6, "floor": "#3a3f48"},
-    {"id": "qa",      "name": "QA",        "x": 0, "y": 6, "w": 5, "h": 5, "floor": "#4a4038"},
+    {"id": "ceo",     "name": "CEO",     "x": 0, "y": 0, "w": 4, "h": 4,
+     "floor": "#4a4038", "door": [3.5, 2.0]},
+    {"id": "product", "name": "Product", "x": 7, "y": 0, "w": 5, "h": 4,
+     "floor": "#3e3a4a", "door": [6.6, 2.0]},
+    {"id": "tech",    "name": "Tech",    "x": 6, "y": 5, "w": 6, "h": 6,
+     "floor": "#3a3f48", "door": [6.0, 5.6]},
+    {"id": "qa",      "name": "QA",      "x": 0, "y": 6, "w": 5, "h": 5,
+     "floor": "#42463a", "door": [4.6, 7.0]},
 ]
+
+#: Where the corridor runs. Every between-room walk passes through here, so
+#: a figure never cuts across a room it has no business in.
+CORRIDOR: list[float] = [5.4, 4.6]
 
 #: Thresholds. Read from factory.conf where it defines them, never hardcoded
 #: in the view — a threshold in the browser is a second opinion about what the
@@ -232,19 +268,26 @@ def _desk_state(repo: Path, assigned: list[dict[str, Any]]) -> tuple[str, float,
 
 def crew(board_state: dict[str, Any], repo: Path) -> list[dict[str, Any]]:
     """Every desk, with what is on it."""
-    by_agent: dict[str, list[dict[str, Any]]] = {c["id"]: [] for c in CREW}
+    by_agent: dict[str, list[dict[str, Any]]] = {str(c["id"]): [] for c in CREW}
     for story in board_state.get("stories", []):
         for task in story.get("tasks", []):
             if task.get("status") == "merged":
                 continue  # merged work is not on anyone's desk
-            by_agent.setdefault(str(task.get("assignee") or "delivery"), []).append(task)
+            who = str(task.get("assignee") or "work")
+            by_agent.setdefault(ALIASES.get(who, who), []).append(task)
 
     out: list[dict[str, Any]] = []
     for desk in CREW:
         mine = by_agent.get(desk["id"], [])
         state_, load, metrics = _desk_state(repo, mine)
+        # A role that is not built yet cannot be busy. Saying "ready" of a desk
+        # nobody sits at would be the board inventing capacity.
+        if not desk["live"]:
+            state_, load, metrics = "unstaffed", 0.0, dict.fromkeys(
+                ("queue", "cycles", "rounds", "questions", "errors"), 0)
         out.append({
             **desk,
+            "name": desk["label"],
             "state": state_,
             "load": load,
             "count": len(mine),
@@ -538,7 +581,7 @@ def authed(cookie_header: str | None) -> bool:
 #: Who a human may hand a card to. Not arbitrary: a card can only sit with a
 #: role that exists, and "human" is on the list because pulling a card to
 #: yourself is a real decision — the one this system reserves for you.
-ASSIGNABLE = ("human", "delivery", "qa", "product")
+ASSIGNABLE = ("human", "work", "qa-exec")  # only live desks can hold a card
 
 
 def reassign(repo: Path, db_path: Path, card: str, agent: str) -> Path:

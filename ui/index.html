@@ -200,9 +200,9 @@ function card(t) {
       ${t.status === "blocked" || t.andon === "red"
         ? `<button class="btn" data-answer="${esc(t.id)}">Answer [CLARIFY]</button>` : ""}
       <select class="btn" data-assign="${esc(t.id)}" aria-label="assign ${esc(t.id)}">
-        ${["delivery", "qa", "product", "human"].map((a) =>
+        ${["work", "qa-exec", "human"].map((a) =>
           `<option value="${a}"${t.assignee === a ? " selected" : ""}>${
-            a === "human" ? "→ me (CEO)" : "→ " + a}</option>`).join("")}
+            a === "human" ? "→ me (CEO)" : a === "work" ? "→ Tech worker" : "→ QA worker"}</option>`).join("")}
       </select></div>` : ""}
     ${pressure > 0
       ? `<div class="bar ${pressure >= 100 ? "full" : ""}" title="${pressure}% of the way to needing a human"><span style="width:${pressure}%"></span></div>`
