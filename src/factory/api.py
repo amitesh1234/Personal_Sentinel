@@ -13,6 +13,7 @@ between you and a board that is, underneath, some markdown in a git repo.
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime, timezone
 from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -93,7 +94,7 @@ def state(repo: Path | None = None, db_path: Path | None = None) -> dict[str, An
         "stories": raw.get("stories", []),
         "orphan_tasks": raw.get("orphan_tasks", []),
     }
-    result["crew"] = crew(result)
+    result["crew"] = crew(result, repo)
     return result
 
 
@@ -107,32 +108,115 @@ CREW: list[dict[str, Any]] = [
     {"id": "human",    "name": "You",       "role": "decides",      "gx": 2.0, "gy": 5.4},
 ]
 
-#: Tasks in hand before a desk reads as under pressure. Small on purpose: a
-#: queue of four on one desk is already a queue you should have noticed.
-COMFORTABLE_LOAD = 2
+#: Thresholds. Read from factory.conf where it defines them, never hardcoded
+#: in the view — a threshold in the browser is a second opinion about what the
+#: factory is doing.
+COMFORTABLE_QUEUE = 3   #: four on one desk is a queue you should have noticed
+ARGUING_CYCLES = 2      #: one defect round is normal; two is an argument
+STRUGGLING_ROUNDS = 3   #: over half of MAX_ITER with nothing merged
+
+#: A card's loop leaves its last word here. These are the terminal reasons
+#: ralph.sh and qa.sh notify with.
+_STOPPED = ("failed", "stalled", "too-big", "timeout")
 
 
-def _crew_state(assigned: list[dict[str, Any]]) -> tuple[str, float]:
-    """A desk's state and how hard it is being pushed, 0.0 to 1.0.
+def _last_notify(repo: Path, task_id: str) -> str | None:
+    """The loop's last word on this card, from its own console log.
 
-    Computed HERE, never in the office view. The scene is a pure function of
-    what it is handed — that is what stops it showing activity the factory is
-    not doing.
-
-      idle      nothing assigned. Not "doing nothing": ready for work.
-      working   in hand, comfortably.
-      pressed   more queued than one desk should hold.
-      blocked   something here has stopped and needs a person.
+    A proxy, and an honest one: the log is what the loop actually printed. The
+    alternative — reading the worktree's STATUS.md — cannot be done from here,
+    because worktrees live in the worker's home by design.
     """
-    if any(t.get("status") == "blocked" for t in assigned):
-        return "blocked", 1.0
-    if not assigned:
-        return "idle", 0.0
-    load = min(1.0, len(assigned) / (COMFORTABLE_LOAD * 2))
-    return ("pressed" if len(assigned) > COMFORTABLE_LOAD else "working"), load
+    log = repo / ".ralph" / f"CARD-{task_id}.console"
+    if not log.is_file():
+        return None
+    try:
+        text = log.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    hits = re.findall(r"notify failed \((\w[\w-]*)\)|→ (\w[\w-]*):", text)
+    reasons = [a or b for a, b in hits if (a or b)]
+    return reasons[-1] if reasons else None
 
 
-def crew(board_state: dict[str, Any]) -> list[dict[str, Any]]:
+def _rounds(repo: Path, task_id: str) -> int:
+    """How many rounds the worker has spent on this card."""
+    log = repo / ".ralph" / f"CARD-{task_id}.console"
+    if not log.is_file():
+        return 0
+    try:
+        nums = re.findall(r"round (\d+)/", log.read_text(encoding="utf-8", errors="replace"))
+    except OSError:
+        return 0
+    return max((int(n) for n in nums), default=0)
+
+
+def _has_open_question(repo: Path, task_id: str) -> bool:
+    """A [CLARIFY] was raised and no answer has been written for it yet.
+
+    Answering writes answers/CARD-NNNN.md — the same file ralph.sh --resume
+    reads — so its absence is exactly what 'still waiting on a person' means.
+    """
+    if (repo / "answers" / f"CARD-{task_id}.md").is_file():
+        return False
+    if _last_notify(repo, task_id) == "clarify":
+        return True
+    review = repo / "review" / f"{task_id}.md"
+    if review.is_file():
+        try:
+            verdicts = [
+                ln for ln in review.read_text(encoding="utf-8").splitlines()
+                if ln.startswith(("[DEFECT", "[READY", "[SCOPE"))
+            ]
+        except OSError:
+            return False
+        # [SCOPE] is QA saying the REQUIREMENT is wrong. That terminates at a
+        # human and at nobody else.
+        return bool(verdicts) and verdicts[-1].startswith("[SCOPE")
+    return False
+
+
+def _desk_state(repo: Path, assigned: list[dict[str, Any]]) -> tuple[str, float, dict[str, int]]:
+    """State, load, and the counted inputs behind them.
+
+    STRICT PRECEDENCE, not a score. A desk with one broken task and four
+    healthy ones is a desk with a broken task, and any average hides exactly
+    that.
+
+    The distinction that matters most is `waiting` vs `broken`. A worker that
+    stopped to ask a question is doing the one thing this system exists to
+    make it do. Rendering that as anger would teach you to dread the correct
+    behaviour — so `broken` demands you and `waiting` invites you.
+    """
+    ids = [str(t.get("id")) for t in assigned]
+    m = {
+        "queue": len(assigned),
+        "cycles": max((int(t.get("review_cycles") or 0) for t in assigned), default=0),
+        "rounds": max((_rounds(repo, i) for i in ids), default=0),
+        "questions": sum(1 for i in ids if _has_open_question(repo, i)),
+        "errors": sum(
+            1
+            for i, t in zip(ids, assigned, strict=True)
+            if t.get("status") == "blocked" or _last_notify(repo, i) in _STOPPED
+        ),
+    }
+
+    if m["errors"]:
+        return "broken", 1.0, m
+    if m["questions"]:
+        return "waiting", 0.75, m
+    if (
+        m["cycles"] >= ARGUING_CYCLES
+        or m["rounds"] >= STRUGGLING_ROUNDS
+        or m["queue"] > COMFORTABLE_QUEUE
+    ):
+        return "stressed", min(1.0, 0.5 + m["queue"] / 10), m
+    if m["queue"]:
+        return "working", min(0.5, m["queue"] / 10), m
+    return "ready", 0.0, m
+
+
+def crew(board_state: dict[str, Any], repo: Path) -> list[dict[str, Any]]:
     """Every desk, with what is on it."""
     by_agent: dict[str, list[dict[str, Any]]] = {c["id"]: [] for c in CREW}
     for story in board_state.get("stories", []):
@@ -144,13 +228,14 @@ def crew(board_state: dict[str, Any]) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     for desk in CREW:
         mine = by_agent.get(desk["id"], [])
-        state_, load = _crew_state(mine)
+        state_, load, metrics = _desk_state(repo, mine)
         out.append({
             **desk,
             "state": state_,
             "load": load,
             "count": len(mine),
-            "blocked": sum(1 for t in mine if t.get("status") == "blocked"),
+            "metrics": metrics,
+            "blocked": metrics["errors"],
             "tasks": [
                 {k: t.get(k) for k in ("id", "title", "status", "story", "andon", "review_cycles")}
                 for t in mine
@@ -247,6 +332,33 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         path = self.path.split("?", 1)[0]
+        if path == "/api/stream":
+            # Server-Sent Events, not a webhook: a browser cannot receive a
+            # webhook — that is a server calling a server. SSE is one-way
+            # push, which matches a read-only view exactly, reconnects on its
+            # own, and needs nothing that is not already here.
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Connection", "keep-alive")
+            self.end_headers()
+            last = ""
+            try:
+                while True:
+                    payload = json.dumps(state(self.repo))
+                    if payload != last:
+                        self.wfile.write(b"event: state\ndata: " + payload.encode() + b"\n\n")
+                        last = payload
+                    else:
+                        # A heartbeat, so the browser can tell "nothing has
+                        # changed" from "this connection is dead". Without it
+                        # a frozen office looks exactly like a quiet one.
+                        self.wfile.write(b": heartbeat\n\n")
+                    self.wfile.flush()
+                    time.sleep(2)
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                return
+
         if path == "/api/session":
             self._send(200, json.dumps({"authed": authed(self.headers.get("Cookie"))}).encode(),
                        "application/json")

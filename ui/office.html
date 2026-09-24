@@ -33,21 +33,33 @@ a.btn:hover,button.btn:hover{background:var(--fill-strong)}
 .right{margin-left:auto;display:flex;gap:8px;align-items:center}
 main{display:flex;gap:20px;padding:22px;max-width:1320px;margin:0 auto;align-items:flex-start;
   flex-wrap:wrap}
+.stage.stale canvas,.stage.stale .overlay{filter:grayscale(1);opacity:.62;
+  transition:filter .3s,opacity .3s}
+.stage.stale .lamp,.stage.stale .mood{animation:none!important}
+.stale-note{position:absolute;inset:0;display:none;align-items:center;justify-content:center;
+  flex-direction:column;gap:10px;z-index:3}
+.stage.stale .stale-note{display:flex}
+.stale-note .box{background:var(--chrome);border:1px solid var(--separator);
+  border-radius:var(--r-card);padding:14px 18px;text-align:center;backdrop-filter:blur(10px)}
+.stale-note .box p{margin:0 0 9px;font-size:12.5px;color:var(--muted)}
 .stage{position:relative;flex:1 1 720px;min-width:360px}
 canvas{width:100%;height:auto;display:block;image-rendering:pixelated;
   border-radius:var(--r-card);border:1px solid var(--separator)}
 .overlay{position:absolute;inset:0}
 .desk{position:absolute;transform:translate(-50%,-100%);text-align:center;cursor:pointer;
   background:none;border:none;color:inherit;font:inherit;padding:0;line-height:1.3}
+.face{margin-right:4px;font-size:12px;line-height:1}
 .plate{font-size:11px;font-weight:600;letter-spacing:-.01em;white-space:nowrap;
   background:var(--chrome);border:1px solid var(--separator);border-radius:6px;padding:1px 7px;
   backdrop-filter:blur(8px)}
 .desk:hover .plate,.desk:focus-visible .plate{border-color:var(--accent)}
 .mood{font-size:10.5px;color:var(--muted);font-family:var(--font-mono);margin-top:2px;
   white-space:nowrap}
-.mood.pressed{color:var(--amber)}
-.mood.blocked{color:var(--red)}
-.mood.idle{color:var(--green)}
+.face{margin-right:4px;font-size:12px;line-height:1}
+.mood.stressed{color:var(--amber)}
+.mood.broken{color:var(--red)}
+.mood.ready{color:var(--green)}
+.mood.waiting{color:var(--accent)}
 .panel{flex:0 0 320px;background:var(--fill);border:1px solid var(--separator);
   border-radius:var(--r-card);padding:15px 16px}
 .panel h2{margin:0 0 3px;font-size:15px;font-weight:600}
@@ -73,9 +85,13 @@ footer{max-width:1320px;margin:0 auto;padding:4px 22px 40px;font-size:11.5px;col
   <span class="right"><a class="btn" href="/">Board →</a></span>
 </header>
 <main>
-  <div class="stage">
+  <div class="stage" id="stage">
     <canvas id="c" width="360" height="258"></canvas>
     <div class="overlay" id="ov"></div>
+    <div class="stale-note"><div class="box">
+      <p id="stale-since">not connected</p>
+      <button class="btn" id="reconnect">Reconnect</button>
+    </div></div>
   </div>
   <aside class="panel" id="panel">
     <h2>The floor</h2>
@@ -128,19 +144,51 @@ const SHIRT = { product: "#8944d6", delivery: "#3b7dd8", qa: "#c8721d", human: "
 
 function person(gx, gy, who, state) {
   const p = P(gx, gy);
+  const shirt = SHIRT[who] || "#555";
   const s = (dx, dy, w, h, col) => { ctx.fillStyle = col; ctx.fillRect(p.x + dx, p.y + dy, w, h); };
-  s(-3, -19, 6, 5, HAIR);              // hair
-  s(-3, -15, 6, 4, SKIN);              // face
-  s(-4, -11, 8, 8, SHIRT[who] || "#555"); // torso
-  s(-6, -10, 2, 6, SHIRT[who] || "#555"); // arms
-  s(4, -10, 2, 6, SHIRT[who] || "#555");
-  // The ONLY expression: a pressed desk hunches, a blocked one sits back.
-  // No walking, no fidgeting — motion the factory is not doing is a lie.
-  if (state === "pressed") s(-3, -16, 6, 1, "#00000022");
-  if (state === "blocked") s(-4, -3, 8, 2, "#00000033");
+  const head = (top, mouth) => {
+    s(-3, top, 6, 5, HAIR);
+    s(-3, top + 4, 6, 4, SKIN);
+    s(-2, top + 6, 1, 1, "#000"); s(1, top + 6, 1, 1, "#000");
+    if (mouth) s(mouth[0], top + 8, mouth[1], 1, mouth[2]);
+  };
+  // FIVE POSES. A state you can only read from the caption is a state nobody
+  // reads — the silhouette has to differ from across the room, because that
+  // is the distance you will actually look from.
+  if (state === "broken") {
+    head(-20, [-2, 4, "#8a3030"]);                        // flat, unhappy
+    s(-4, -11, 8, 8, shirt);
+    s(-7, -12, 3, 3, shirt); s(4, -12, 3, 3, shirt);      // hands off, up and out
+    s(-7, -9, 2, 2, SKIN);   s(5, -9, 2, 2, SKIN);
+  } else if (state === "waiting") {
+    head(-20, [-1, 2, "#31567f"]);                        // small, patient
+    s(-4, -11, 8, 8, shirt);
+    s(-6, -10, 2, 4, shirt); s(4, -10, 2, 4, shirt);
+    s(-6, -7, 2, 2, SKIN);   s(4, -7, 2, 2, SKIN);
+    s(4, -24, 1, 4, "#5b8ac9"); s(4, -19, 1, 1, "#5b8ac9"); // a question mark
+  } else if (state === "stressed") {
+    head(-17, [-1, 3, "#8a5a30"]);                        // hunched: head lower
+    s(-4, -9, 8, 7, shirt);
+    s(-6, -8, 2, 5, shirt); s(4, -8, 2, 5, shirt);
+    s(-6, -4, 2, 2, SKIN);  s(4, -4, 2, 2, SKIN);
+    s(-9, -3, 3, 3, "#c9b28a"); s(-9, -5, 3, 2, "#d8c6a4");
+    s(-9, -7, 3, 2, "#c9b28a");                            // paper piling up
+  } else if (state === "ready") {
+    head(-20, [-2, 4, "#3f7a4a"]);                        // level
+    s(-4, -11, 8, 8, shirt);
+    s(-6, -10, 2, 4, shirt); s(4, -10, 2, 4, shirt);
+    s(-6, -7, 2, 2, SKIN);   s(4, -7, 2, 2, SKIN);
+    s(7, -8, 3, 4, "#8a6a4a"); s(7, -9, 3, 1, "#c9b28a");  // mug
+  } else {
+    head(-19, null);                                       // working: neutral
+    s(-4, -11, 8, 8, shirt);
+    s(-6, -9, 2, 5, shirt); s(4, -9, 2, 5, shirt);
+    s(-6, -5, 2, 2, SKIN);  s(4, -5, 2, 2, SKIN);
+  }
 }
 
-const LAMP = { idle: "#2f9e52", working: "#2f9e52", pressed: "#c99a12", blocked: "#c6382c" };
+const LAMP = { ready: "#2f9e52", working: "#2f9e52", stressed: "#c07d12",
+               waiting: "#3a6ea8", broken: "#c6382c" };
 
 function desk(d) {
   const { gx, gy } = d;
@@ -149,7 +197,7 @@ function desk(d) {
   box(gx - 0.2, gy - 0.05, 0.4, 0.06, 20, "#1a1a1e", "#2a2a31", "#141418"); // monitor
   poly([P(gx - 0.18, gy - 0.02, 19), P(gx + 0.18, gy - 0.02, 19),
         P(gx + 0.18, gy - 0.02, 13), P(gx - 0.18, gy - 0.02, 13)],
-       d.state === "blocked" ? "#3a1f1f" : "#25384a");                       // screen
+       { broken: "#3a1f1f", stressed: "#3a3020", waiting: "#1f2b3a" }[d.state] || "#25384a");                       // screen
   // Andon tower: on the floor, clear of the sitter.
   box(gx + 0.5, gy + 0.1, 0.1, 0.1, 6, "#2b2b30", "#232327", "#1b1b1f");
   box(gx + 0.5, gy + 0.1, 0.1, 0.1, 10, LAMP[d.state] || "#444",
@@ -170,11 +218,18 @@ function paint(crew) {
 
 // --- DOM overlay: text stays real, selectable and keyboard-reachable ------
 const MOOD = {
-  idle:    (d) => "ready for work",
-  working: (d) => `${d.count} in hand`,
-  pressed: (d) => `${d.count} queued — backing up`,
-  blocked: (d) => `${d.blocked} blocked — needs you`,
+  ready:    (d) => "ready for work",
+  working:  (d) => `${d.count} in hand`,
+  stressed: (d) => d.metrics.cycles >= 2 ? `going in circles — ${d.metrics.cycles} review cycles`
+            : d.metrics.rounds >= 3 ? `${d.metrics.rounds} rounds on one task`
+            : `${d.count} queued — backing up`,
+  waiting:  (d) => `asked a question — waiting on you`,
+  broken:   (d) => `${d.metrics.errors} stopped — needs you`,
 };
+// Faces are DOM, never painted: a glyph drawn into the canvas blurs under
+// image-rendering:pixelated and no screen reader can reach it.
+const FACE = { ready: "🙂", working: "😐", stressed: "😣", waiting: "🤔", broken: "😠" };
+
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g,
   (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
 
@@ -187,7 +242,7 @@ function overlay(crew) {
     return `<button class="desk" data-id="${esc(d.id)}"
         style="left:${(p.x / 360) * 100}%;top:${(p.y / 258) * 100}%"
         aria-label="${esc(d.name)} — ${esc(MOOD[d.state](d))}">
-      <span class="plate">${esc(d.name)}</span>
+      <span class="plate"><span class="face" aria-hidden="true">${FACE[d.state]}</span>${esc(d.name)}</span>
       <span class="mood ${esc(d.state)}">${esc(MOOD[d.state](d))}</span>
     </button>`;
   }).join("");
@@ -217,23 +272,83 @@ function showPanel(crew) {
       : `<p class="empty">Nothing on this desk. That is not idleness — it is capacity.</p>`}`;
 }
 
-async function tick() {
-  try {
-    const s = await (await fetch("/api/state", { cache: "no-store" })).json();
-    if (s.error) throw new Error(s.error);
-    document.getElementById("stamp").textContent = s.generated_at;
-    paint(s.crew);
-    overlay(s.crew);
-    showPanel(s.crew);
-    document.getElementById("foot").textContent =
-      "The office is a pure function of the board. It shows no activity the factory is not doing — " +
-      "no walking, no fidgeting. A blocked desk sits still and its lamp pulses.";
-  } catch (e) {
-    document.getElementById("foot").textContent = "cannot read /api/state — " + e.message;
+let LAST_SEEN = 0, ES = null, PREV_DESK = {};
+
+function ago(ms) {
+  const sec = Math.round((Date.now() - ms) / 1000);
+  if (sec < 60) return `${sec} second${sec === 1 ? "" : "s"} ago`;
+  const min = Math.round(sec / 60);
+  return `${min} minute${min === 1 ? "" : "s"} ago`;
+}
+
+function setStale(on) {
+  const stage = document.getElementById("stage");
+  stage.classList.toggle("stale", on);
+  if (on) {
+    // Greyscale, not a toast. A toast is a thing you dismiss, and a dismissed
+    // warning on a stale board is how you end up acting on yesterday.
+    document.getElementById("stale-since").textContent =
+      LAST_SEEN ? `Not live. Last updated ${ago(LAST_SEEN)}.` : "Not connected.";
   }
 }
-tick();
-setInterval(tick, 5000);
+
+// PHASE 3 — the only movement besides the andon pulse. It fires on a real
+// reassignment, never as ambience: a floor where people wander looks busy
+// whether or not anything moved.
+function walk(crew) {
+  crew.forEach((d) => {
+    (d.tasks || []).forEach((t) => {
+      const was = PREV_DESK[t.id];
+      if (was && was !== d.id) {
+        const from = document.querySelector(`[data-id="${was}"]`);
+        const to = document.querySelector(`[data-id="${d.id}"]`);
+        if (from && to) {
+          const a = from.getBoundingClientRect(), b = to.getBoundingClientRect();
+          const ghost = document.createElement("div");
+          ghost.className = "walker";
+          ghost.textContent = "•";
+          ghost.style.cssText =
+            `position:fixed;left:${a.left}px;top:${a.top}px;z-index:9;pointer-events:none;` +
+            `transition:left .9s ease-in-out,top .9s ease-in-out;font-size:18px;color:var(--accent)`;
+          document.body.appendChild(ghost);
+          requestAnimationFrame(() => { ghost.style.left = b.left + "px"; ghost.style.top = b.top + "px"; });
+          setTimeout(() => ghost.remove(), 1100);
+        }
+      }
+      PREV_DESK[t.id] = d.id;
+    });
+  });
+}
+
+function apply(s) {
+  LAST_SEEN = Date.now();
+  setStale(false);
+  document.getElementById("stamp").textContent = s.generated_at;
+  paint(s.crew);
+  overlay(s.crew);
+  walk(s.crew);
+  showPanel(s.crew);
+  document.getElementById("foot").textContent =
+    "The office is a pure function of the board. It shows no activity the factory is not doing — " +
+    "the only movement is a real reassignment.";
+}
+
+function connect() {
+  if (ES) ES.close();
+  ES = new EventSource("/api/stream");
+  ES.addEventListener("state", (e) => { try { apply(JSON.parse(e.data)); } catch {} });
+  // A heartbeat arrives even when nothing changes, so the browser can tell
+  // "quiet" from "dead". Without it a frozen office looks like a calm one.
+  ES.onmessage = () => { LAST_SEEN = Date.now(); setStale(false); };
+  ES.onerror = () => setStale(true);
+}
+
+document.getElementById("reconnect").onclick = connect;
+// Belt and braces: if no byte has arrived in 15s the stream is dead whatever
+// readyState claims.
+setInterval(() => { if (LAST_SEEN && Date.now() - LAST_SEEN > 15000) setStale(true); }, 3000);
+
+connect();
 </script>
 </body>
 </html>
