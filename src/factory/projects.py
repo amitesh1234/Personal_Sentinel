@@ -1,0 +1,231 @@
+"""The project layer.
+
+A project **is a directory containing a ``factory.conf``**. Registration is the
+directory's existence — there is no registry file listing which projects are
+real, because a registry is a second source of truth and the only thing it can
+add is a disagreement with the disk. Delete the directory and the project is
+gone; that is the whole deregistration procedure.
+
+Two consequences worth stating plainly:
+
+* A project scaffolded by hand with ``setup/scaffold.sh`` appears on the board
+  without anyone telling the board about it.
+* The board cannot show a project that is not there. Nothing to reconcile.
+
+``PROJECT_KEY`` and ``PROJECT_NAME`` live in ``factory.conf`` beside the gate
+commands, because that file is already the one per-project file and already
+product-owned. Where they are absent — every repo scaffolded before this
+module existed — both are derived from the directory name, so an old project
+is not invisible, merely unnamed by its author.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import subprocess
+from pathlib import Path
+from typing import Any
+
+#: Where projects live. One directory per project, each its own git repo.
+#: Overridable so that a test never has to touch a real home directory.
+ENV_ROOT = "FACTORY_PROJECTS"
+DEFAULT_ROOT = Path.home() / ".factory" / "projects"
+
+#: What a person may type. Deliberately narrower than what a filesystem
+#: accepts: this string becomes a directory name and an argument to a shell
+#: script, and the set of characters safe in both is small.
+NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._-]{0,59}$")
+SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,59}$")
+
+TYPES = ("python", "node")
+
+
+def projects_root() -> Path:
+    """The directory that holds every project except the factory itself."""
+    raw = os.environ.get(ENV_ROOT)
+    return Path(raw).expanduser() if raw else DEFAULT_ROOT
+
+
+def slugify(name: str) -> str:
+    """``"Acme Web 2"`` -> ``"acme-web-2"``."""
+    slug = re.sub(r"[^a-z0-9]+", "-", name.strip().lower()).strip("-")
+    if not SLUG_RE.match(slug):
+        raise ValueError(f"cannot make a directory name from {name!r}")
+    return slug
+
+
+def derive_key(name: str, taken: set[str]) -> str:
+    """A short uppercase key, unique among ``taken``.
+
+    Issue keys are what a person types and says out loud, so they are short and
+    stable. Uniqueness is resolved by counting up rather than by lengthening the
+    key, because ``ACM2`` is still sayable and ``ACMEWEB`` is not.
+    """
+    letters = re.sub(r"[^A-Za-z0-9]", "", name).upper()
+    stem = (letters[:3] or "PRJ").ljust(3, "X")
+    if stem not in taken:
+        return stem
+    for n in range(2, 100):
+        candidate = f"{stem}{n}"
+        if candidate not in taken:
+            return candidate
+    raise ValueError("cannot find a free project key")
+
+
+def read_conf(path: Path) -> dict[str, str]:
+    """Parse ``factory.conf``'s ``KEY="value"`` lines. Not a shell."""
+    out: dict[str, str] = {}
+    conf = path / "factory.conf"
+    if not conf.is_file():
+        return out
+    for line in conf.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        out[key.strip()] = value.strip().strip('"').strip("'")
+    return out
+
+
+def _counts(path: Path) -> dict[str, int]:
+    """Cheap per-project totals, counted from disk rather than from an index.
+
+    A project's own SQLite index is built lazily when someone opens that
+    project. These numbers are wanted for every project at once on every load
+    of the switcher, so they are counted by glob rather than by opening ten
+    databases.
+    """
+    tasks_dir = path / "tasks"
+    tasks = len(list(tasks_dir.glob("*/[0-9]*.md"))) if tasks_dir.is_dir() else 0
+    stories = len([p for p in tasks_dir.iterdir() if p.is_dir()]) if tasks_dir.is_dir() else 0
+    reqs_dir = path / "requirements"
+    reqs = len(list(reqs_dir.glob("*.md"))) if reqs_dir.is_dir() else 0
+    return {"tasks": tasks, "stories": stories, "requirements": reqs}
+
+
+def describe(path: Path, *, is_self: bool = False) -> dict[str, Any]:
+    """One project, as the board wants it."""
+    conf = read_conf(path)
+    slug = path.name
+    fallback = re.sub(r"[^A-Za-z0-9]", "", slug).upper()[:3].ljust(3, "X")
+    return {
+        "id": slug,
+        "key": conf.get("PROJECT_KEY") or fallback,
+        "name": conf.get("PROJECT_NAME") or slug.replace("-", " ").title(),
+        "path": str(path),
+        "self": is_self,
+        "git": (path / ".git").exists(),
+        **_counts(path),
+    }
+
+
+def discover(self_repo: Path | None = None, root: Path | None = None) -> list[dict[str, Any]]:
+    """Every project: the factory itself first, then the projects root.
+
+    The factory repo is listed explicitly rather than found by scanning,
+    because it is not under the projects root — it is the thing doing the
+    scanning. Listing it is the honest way to say so; symlinking it into its
+    own projects directory would be a cleverness with a loop in it.
+    """
+    out: list[dict[str, Any]] = []
+    seen: set[Path] = set()
+    if self_repo is not None:
+        resolved = Path(self_repo).resolve()
+        if (resolved / "factory.conf").is_file():
+            out.append(describe(resolved, is_self=True))
+            seen.add(resolved)
+
+    base = Path(root) if root is not None else projects_root()
+    if base.is_dir():
+        for child in sorted(base.iterdir()):
+            if not child.is_dir():
+                continue
+            resolved = child.resolve()
+            if resolved in seen or not (child / "factory.conf").is_file():
+                continue
+            out.append(describe(child))
+            seen.add(resolved)
+    return out
+
+
+def resolve(project_id: str, self_repo: Path, root: Path | None = None) -> Path:
+    """Map a project id from a URL onto a directory on disk.
+
+    Looked up in the discovered list rather than joined onto the root, so a
+    ``project`` query parameter can only ever name a project that exists. No
+    amount of ``../`` reaches anything, because the string is never used to
+    build a path.
+    """
+    if not project_id:
+        return Path(self_repo)
+    for proj in discover(self_repo, root):
+        if proj["id"] == project_id:
+            return Path(proj["path"])
+    raise ValueError(f"no such project: {project_id}")
+
+
+def create(
+    name: str,
+    *,
+    self_repo: Path,
+    root: Path | None = None,
+    kind: str = "python",
+    scaffold: Path | None = None,
+) -> dict[str, Any]:
+    """Scaffold a new project and return it.
+
+    The directory tree comes from ``setup/scaffold.sh`` — the same script a
+    human runs by hand — rather than from a Python copy of it. Two
+    implementations of one structure drift, and the one that drifts is always
+    the one with no test watching it.
+    """
+    if not NAME_RE.match(name or ""):
+        raise ValueError(
+            "a project name is 1-60 characters of letters, digits, space, dot, dash or underscore"
+        )
+    if kind not in TYPES:
+        raise ValueError(f"project type must be one of: {', '.join(TYPES)}")
+
+    slug = slugify(name)
+    base = Path(root) if root is not None else projects_root()
+    base.mkdir(parents=True, exist_ok=True)
+
+    target = (base / slug).resolve()
+    # The slug is already known to be [a-z0-9-], so this cannot fail — which is
+    # exactly why it is worth asserting. A future edit to SLUG_RE that let a
+    # dot through would otherwise turn this into a path-traversal bug in silence.
+    if base.resolve() not in target.parents:
+        raise ValueError("refusing to create a project outside the projects root")
+    if target.exists():
+        raise ValueError(f"a project directory already exists: {slug}")
+
+    existing = {p["key"] for p in discover(self_repo, base)}
+    key = derive_key(name, existing)
+
+    script = Path(scaffold) if scaffold else Path(self_repo) / "setup" / "scaffold.sh"
+    if not script.is_file():
+        raise ValueError(f"scaffold script not found: {script}")
+
+    proc = subprocess.run(
+        ["bash", str(script), str(target), "--type", kind],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise ValueError(f"scaffold failed: {(proc.stderr or proc.stdout).strip()[:400]}")
+
+    # Identity is appended after the fact rather than passed into the script.
+    # scaffold.sh is product-owned and byte-identical in every repo by design;
+    # teaching it a --name flag to serve one caller is a worse trade than two
+    # lines of append here.
+    with (target / "factory.conf").open("a", encoding="utf-8") as fh:
+        fh.write(
+            "\n# Identity. Shown on the board; the key prefixes every issue.\n"
+            f'PROJECT_KEY="{key}"\n'
+            f'PROJECT_NAME="{name}"\n'
+        )
+
+    return describe(target)

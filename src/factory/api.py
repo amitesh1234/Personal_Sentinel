@@ -19,9 +19,14 @@ from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs, urlparse
 
 from factory.board import DEFAULT_DB_PATH, board
 from factory.floor import floor_state
+from factory.projects import TYPES, projects_root
+from factory.projects import create as create_project
+from factory.projects import describe as describe_project
+from factory.projects import discover as discover_projects
 
 __all__ = ["ANDON", "serve", "state"]
 
@@ -330,6 +335,23 @@ class _Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _project(self) -> tuple[Path, dict[str, Any], list[dict[str, Any]]]:
+        """Which project this request is about.
+
+        Read from ``?project=<id>`` and looked up in the discovered list, so an
+        id that names nothing falls back to the factory rather than reaching
+        for a path. Returns the repo, that project, and the full list — the
+        list is wanted by the switcher on almost every call anyway.
+        """
+        qs = parse_qs(urlparse(self.path).query)
+        wanted = (qs.get("project") or [""])[0]
+        found = discover_projects(self.repo)
+        for proj in found:
+            if proj["id"] == wanted:
+                return Path(proj["path"]), proj, found
+        me = next((p for p in found if p["self"]), None) or describe_project(self.repo, is_self=True)
+        return self.repo, me, found
+
     def _body(self) -> dict[str, Any]:
         length = int(self.headers.get("Content-Length") or 0)
         if length > 64_000:  # a requirement is prose, not an upload
@@ -337,7 +359,7 @@ class _Handler(BaseHTTPRequestHandler):
         return json.loads(self.rfile.read(length) or b"{}")
 
     def do_POST(self) -> None:
-        """Four routes. There is no fifth, deliberately — merge is not one."""
+        """Five routes. There is no sixth, deliberately — merge is not one."""
         path = self.path.split("?", 1)[0]
         who = self.client_address[0]
 
@@ -379,6 +401,14 @@ class _Handler(BaseHTTPRequestHandler):
                     str(body.get("card", "")),
                     str(body.get("agent", "")),
                 )
+            elif path == "/api/projects":
+                proj = create_project(
+                    str(body.get("name", "")),
+                    self_repo=self.repo,
+                    kind=str(body.get("type", "python") or "python"),
+                )
+                self._json(200, {"ok": True, "project": proj})
+                return
             elif path == "/api/requirement":
                 target = append_requirement(
                     self.repo,
@@ -408,9 +438,10 @@ class _Handler(BaseHTTPRequestHandler):
             self.send_header("Connection", "keep-alive")
             self.end_headers()
             last = ""
+            stream_repo, _, _ = self._project()
             try:
                 while True:
-                    payload = json.dumps(state(self.repo))
+                    payload = json.dumps(state(stream_repo))
                     if payload != last:
                         self.wfile.write(b"event: state\ndata: " + payload.encode() + b"\n\n")
                         last = payload
@@ -424,13 +455,26 @@ class _Handler(BaseHTTPRequestHandler):
             except (BrokenPipeError, ConnectionResetError, OSError):
                 return
 
+        if path == "/api/projects":
+            # Listing is open, because UI phase 1 is "everyone can see
+            # everything". Creating one is not — that is a POST, and every
+            # POST is behind the session cookie.
+            found = discover_projects(self.repo)
+            self._send(200, json.dumps({
+                "projects": found,
+                "root": str(projects_root()),
+                "types": list(TYPES),
+            }).encode(), "application/json")
+            return
         if path == "/api/session":
             self._send(200, json.dumps({"authed": authed(self.headers.get("Cookie"))}).encode(),
                        "application/json")
             return
         if path == "/api/state":
             try:
-                body = json.dumps(floor_state(self.repo, state(self.repo)), indent=2).encode()
+                repo, proj, found = self._project()
+                body = json.dumps(
+                    floor_state(repo, state(repo), proj, found), indent=2).encode()
             except Exception as exc:  # noqa: BLE001
                 self._send(500, json.dumps({"error": str(exc)}).encode(), "application/json")
                 return
@@ -442,7 +486,11 @@ class _Handler(BaseHTTPRequestHandler):
             # in places and poorer in others, and one endpoint pretending to
             # be both would end up lying to whichever view it fits worse.
             try:
-                body = json.dumps(state(self.repo), indent=2).encode()
+                repo, proj, found = self._project()
+                board_state = state(repo)
+                board_state["project"] = proj
+                board_state["projects"] = found
+                body = json.dumps(board_state, indent=2).encode()
             except Exception as exc:  # noqa: BLE001
                 # Say what broke. A board that renders empty on an error looks
                 # exactly like a factory with nothing in it.

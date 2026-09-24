@@ -19,9 +19,10 @@ from typing import Any
 
 __all__ = ["floor_state"]
 
-#: One project until the factory grows a project layer. The app groups issues
-#: under a project key; inventing several would be inventing structure.
-PROJECT = {"id": "fac", "key": "FAC", "name": "Factory"}
+#: The factory viewing itself. Any other project overrides this from its own
+#: factory.conf; see factory.projects, where a project is a directory rather
+#: than a row someone has to remember to write.
+PROJECT = {"id": "factory", "key": "FAC", "name": "Factory"}
 
 #: The factory's status vocabulary -> the app's displayState.
 DISPLAY = {
@@ -79,13 +80,13 @@ def _requirements(repo: Path, cards: list[dict[str, Any]]) -> list[dict[str, Any
     return out
 
 
-def _cards(state: dict[str, Any]) -> list[dict[str, Any]]:
+def _cards(state: dict[str, Any], project: dict[str, Any]) -> list[dict[str, Any]]:
     """Stories and tasks as the app's flat issue list."""
     out: list[dict[str, Any]] = []
     for story in state.get("stories", []):
         sid = abs(hash(story["slug"])) % 900 + 100
         out.append({
-            "id": sid, "key": f"{PROJECT['key']}-{sid}", "project": PROJECT["id"],
+            "id": sid, "key": f"{project['key']}-{sid}", "project": project["id"],
             "type": "story", "parent": None, "title": story.get("title") or story["slug"],
             "description": story.get("description", ""), "status": "working",
             "department": "product", "tier": 0,
@@ -95,7 +96,7 @@ def _cards(state: dict[str, Any]) -> list[dict[str, Any]]:
         for t in story.get("tasks", []):
             n = _num(t.get("id"))
             out.append({
-                "id": n, "key": f"{PROJECT['key']}-{n}", "project": PROJECT["id"],
+                "id": n, "key": f"{project['key']}-{n}", "project": project["id"],
                 "type": "subtask", "parent": sid, "title": t.get("title", ""),
                 "description": "", "status": ISSUE_STATUS.get(str(t.get("status")), "draft"),
                 "department": {"work": "tech", "qa-exec": "qa"}.get(
@@ -110,7 +111,8 @@ def _cards(state: dict[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
-def _attention(state: dict[str, Any], cards: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _attention(state: dict[str, Any], cards: list[dict[str, Any]],
+               project: dict[str, Any]) -> list[dict[str, Any]]:
     """What is actually waiting on a person. Nothing else belongs here.
 
     An attention list that includes anything less than "a human must act"
@@ -123,13 +125,13 @@ def _attention(state: dict[str, Any], cards: list[dict[str, Any]]) -> list[dict[
         for t in c.get("tasks", []):
             n = _num(t.get("id"))
             out.append({
-                "card": n, "key": f"{PROJECT['key']}-{n}",
+                "card": n, "key": f"{project['key']}-{n}",
                 "reason": "input-required" if c["state"] == "waiting" else "failed",
                 "severity": "P1",
                 "tag": "CLARIFY" if c["state"] == "waiting" else None,
                 "excerpt": t.get("title", ""),
                 "waitingMinutes": 0,     # the factory does not clock this yet
-                "url": f"#{PROJECT['key']}-{n}",
+                "url": f"#{project['key']}-{n}",
             })
     return out
 
@@ -167,9 +169,17 @@ def _agents(repo: Path, state: dict[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
-def floor_state(repo: Path, state: dict[str, Any]) -> dict[str, Any]:
-    """The whole envelope, in the app's shape."""
-    cards = _cards(state)
+def floor_state(repo: Path, state: dict[str, Any],
+                project: dict[str, Any] | None = None,
+                projects: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    """The whole envelope, in the app's shape.
+
+    ``project`` is the one being viewed and supplies every issue key;
+    ``projects`` is the full list, so the switcher can offer the others
+    without a second request.
+    """
+    project = project or PROJECT
+    cards = _cards(state, project)
     crew = state.get("crew", [])
     by_dept: dict[str, float] = {}
     for c in crew:
@@ -178,7 +188,7 @@ def floor_state(repo: Path, state: dict[str, Any]) -> dict[str, Any]:
 
     return {
         "generatedAt": state.get("generated_at"),
-        "projects": [PROJECT],
+        "projects": projects or [project],
         "hosts": [{"id": "local", "slots": 3,
                    "slotsUsed": sum(1 for c in crew if c.get("count")),
                    "authOk": True}],
@@ -198,8 +208,9 @@ def floor_state(repo: Path, state: dict[str, Any]) -> dict[str, Any]:
             }
             for c in crew
         ],
+        "project": project["id"],
         "requirements": _requirements(repo, cards),
         "agents": _agents(repo, state),
         "cards": cards,
-        "attention": _attention(state, cards),
+        "attention": _attention(state, cards, project),
     }

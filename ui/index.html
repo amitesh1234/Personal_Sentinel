@@ -106,15 +106,25 @@ dialog::backdrop{background:rgba(0,0,0,.4);backdrop-filter:blur(3px)}
 .card .act{display:flex;gap:7px;margin-top:2px}
 .card .act .btn{font-size:11px;padding:3px 9px}
 .card .act select.btn{font-size:11px;padding:3px 7px;cursor:pointer}
+select#proj{font:inherit;font-size:12px;padding:5px 10px;border-radius:var(--r-control);
+  border:1px solid var(--separator);background:var(--fill);color:var(--ink);cursor:pointer;
+  max-width:230px}
+#newproj[disabled]{opacity:.4;cursor:not-allowed}
+.projmeta{font-size:11.5px;color:var(--muted);font-family:var(--font-mono)}
+.dlg .row{display:flex;gap:8px}
+.dlg .row > *{flex:1}
+.hint{font-size:11.5px;color:var(--muted);margin:2px 0 0}
 footer{max-width:1180px;margin:0 auto;padding:0 22px 40px;font-size:11.5px;color:var(--muted)}
 </style>
 </head>
 <body>
 <header>
-  <h1>Agentic Office — board</h1>
+  <h1>Agentic Office</h1>
+  <select id="proj" title="Project"></select>
   <span class="sub" id="stamp">…</span>
   <span class="readonly" id="mode">read-only</span>
   <a class="btn" href="/">← Office</a>
+  <button id="newproj" class="btn" disabled title="Sign in to create a project">+ Project</button>
   <button id="signin" class="btn">Sign in</button>
 </header>
 <main>
@@ -141,6 +151,23 @@ you were wrong, say so — it will read this."></textarea>
   <p class="bad" id="ans-err"></p>
   <div class="row"><button class="btn" value="cancel">Cancel</button>
     <button class="btn primary" id="do-answer" value="ok">Write answer</button></div>
+</form></dialog>
+
+<dialog id="dlg-proj"><form class="dlg" method="dialog">
+  <h3>New project</h3>
+  <p class="hint">Creates a directory with the full factory structure —
+    requirements, tasks, logs, docs, knowledge, src and both test trees — by
+    running <code>setup/scaffold.sh</code>, the same script you would run by
+    hand. Nothing is registered anywhere; the directory <em>is</em> the
+    registration.</p>
+  <input id="proj-name" placeholder="project name, e.g. Acme Web" autocomplete="off">
+  <div class="row">
+    <select id="proj-type"><option value="python">python</option><option value="node">node</option></select>
+  </div>
+  <p class="hint" id="proj-where"></p>
+  <p class="bad" id="proj-err"></p>
+  <div class="acts"><button class="btn" value="cancel">Cancel</button>
+    <button class="btn primary" id="do-proj" value="ok">Create</button></div>
 </form></dialog>
 
 <dialog id="dlg-req"><form class="dlg" method="dialog">
@@ -279,11 +306,38 @@ function render(s) {
     `escalation at ${s.max_review_cycles} review cycles.`;
 }
 
+// Which project the board is looking at. Kept in the URL so that a link to
+// a project is a link, not a thing you have to re-select on arrival.
+let PROJECT = new URLSearchParams(location.search).get("project") || "";
+let PROJECTS = [];
+
+function renderProjects(list, current) {
+  PROJECTS = list || [];
+  const sel = document.getElementById("proj");
+  if (!PROJECTS.length) { sel.style.display = "none"; return; }
+  sel.style.display = "";
+  const want = (current && current.id) || PROJECT;
+  sel.innerHTML = PROJECTS.map(p =>
+    `<option value="${esc(p.id)}"${p.id === want ? " selected" : ""}>` +
+    `${esc(p.key)} · ${esc(p.name)}${p.self ? " (this factory)" : ""}</option>`).join("");
+}
+
+document.getElementById("proj").onchange = (e) => {
+  PROJECT = e.target.value;
+  const u = new URL(location.href);
+  if (PROJECT) u.searchParams.set("project", PROJECT); else u.searchParams.delete("project");
+  history.replaceState(null, "", u);
+  document.getElementById("board").innerHTML = '<p class="empty">Loading…</p>';
+  tick();
+};
+
 async function tick() {
   try {
-    const r = await fetch("/api/board", { cache: "no-store" });
+    const q = PROJECT ? `?project=${encodeURIComponent(PROJECT)}` : "";
+    const r = await fetch(`/api/board${q}`, { cache: "no-store" });
     const s = await r.json();
     if (s.error) throw new Error(s.error);
+    renderProjects(s.projects, s.project);
     render(s);
   } catch (e) {
     // Say what broke. A board that renders empty on an error looks exactly
@@ -300,7 +354,43 @@ async function session() {
   } catch { AUTHED = false; }
   document.getElementById("mode").textContent = AUTHED ? "signed in" : "read-only";
   document.getElementById("signin").style.display = AUTHED ? "none" : "";
+  const np = document.getElementById("newproj");
+  np.disabled = !AUTHED;
+  np.title = AUTHED ? "Scaffold a new project" : "Sign in to create a project";
 }
+
+document.getElementById("newproj").onclick = async () => {
+  document.getElementById("proj-err").textContent = "";
+  try {
+    const r = await fetch("/api/projects", { cache: "no-store" });
+    const j = await r.json();
+    document.getElementById("proj-where").textContent = `Created under ${j.root}`;
+  } catch { document.getElementById("proj-where").textContent = ""; }
+  document.getElementById("dlg-proj").showModal();
+};
+
+document.getElementById("do-proj").onclick = async (e) => {
+  e.preventDefault();
+  const btn = e.target;
+  btn.disabled = true; btn.textContent = "Creating…";
+  try {
+    const out = await post("/api/projects", {
+      name: document.getElementById("proj-name").value,
+      type: document.getElementById("proj-type").value,
+    });
+    document.getElementById("proj-name").value = "";
+    document.getElementById("dlg-proj").close();
+    // Land on the new project rather than leaving you where you were: you
+    // asked for it, so it is what you want to look at.
+    PROJECT = out.project.id;
+    const u = new URL(location.href);
+    u.searchParams.set("project", PROJECT);
+    history.replaceState(null, "", u);
+    await tick();
+  } catch (err) {
+    document.getElementById("proj-err").textContent = err.message;
+  } finally { btn.disabled = false; btn.textContent = "Create"; }
+};
 
 document.getElementById("signin").onclick = () => {
   document.getElementById("login-err").textContent = "";
