@@ -32,7 +32,11 @@ SH
   chmod +x "$P/lib/notify.sh"
   ( cd "$P" || exit 1
     git config user.email f@t; git config user.name f
-    git add -A; git commit -q -m main ) >/dev/null 2>&1
+    git add -A; git commit -q -m main
+    # A real card has somewhere to push. Without a remote the loop now fails
+    # loudly rather than reporting a green card it never delivered — so the
+    # fixture needs one or it tests the wrong thing.
+    git init -q --bare "$P.git"; git remote add origin "$P.git" ) >/dev/null 2>&1
   echo "$P"
 }
 
