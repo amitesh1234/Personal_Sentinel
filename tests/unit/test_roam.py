@@ -120,6 +120,54 @@ def test_no_route_walks_through_a_wall(routes: dict[str, Any]) -> None:
     assert not bad, "\n".join(bad)
 
 
+#: Which room each walker belongs to. Nobody leaves it.
+HOME = {"work": "tech", "qa-exec": "qa", "human": "exec"}
+
+#: Clearance from a wall, so the 12px-wide sprite does not overlap a partition.
+MARGIN = 0.35
+
+
+def test_nobody_leaves_their_own_room(routes: dict[str, Any]) -> None:
+    """The stronger rule, and the reason no route needs a door."""
+    for role, route in routes.items():
+        x0, y0, x1, y1 = ROOMS[HOME[role]]
+        for x, y in route:
+            assert x0 + MARGIN <= x <= x1 - MARGIN, f"{role} at gx {x} leaves {HOME[role]}"
+            assert y0 + MARGIN <= y <= y1 - MARGIN, f"{role} at gy {y} leaves {HOME[role]}"
+
+
+def test_no_route_goes_near_another_room_desk(routes: dict[str, Any]) -> None:
+    """Walking through the furniture reads as a bug even when it is legal."""
+    desks = {"spec": (2.7, 2.3), "techlead": (8.2, 2.2), "work": (12.9, 2.0),
+             "qa-design": (2.2, 8.0), "qa-exec": (5.6, 8.0), "human": (13.9, 8.6)}
+    for role, route in routes.items():
+        for other, (dx, dy) in desks.items():
+            if other == role:
+                continue
+            for x, y in route[1:]:
+                assert abs(x - dx) + abs(y - dy) > 1.2, f"{role} walks into {other}'s desk"
+
+
+def test_the_walker_has_legs() -> None:
+    """The app's sprite stops at the waist; it is drawn to be cut off by a desk.
+
+    Standing it up without these four rows is a torso hovering over the floor.
+    """
+    src = (REPO / "scripts" / "install-office-app.py").read_text(encoding="utf-8")
+    legs = re.search(r"var LEGS = \[(.*?)\];", src, re.DOTALL)
+    assert legs, "no legs defined"
+    rows = re.findall(r'"([.kg]+)"', legs.group(1))
+    assert len(rows) == 8, "two four-row poses, for a stride"
+    for row in rows:
+        assert len(row) == 12, f"{row!r} is {len(row)} wide; the sprite grid is 12"
+
+
+def test_the_walker_is_drawn_only_once() -> None:
+    """At the chair the seated sprite already draws. Both is two people."""
+    src = (REPO / "scripts" / "install-office-app.py").read_text(encoding="utf-8")
+    assert "if (!away(e)) return;" in src, "the walker draws even while seated"
+
+
 def test_a_route_starts_at_its_own_desk(routes: dict[str, Any]) -> None:
     """Transcribed from the bundle's floor plan, so a moved desk fails here."""
     desks = {"work": [12.9, 2.0], "qa-exec": [5.6, 8.0], "human": [13.9, 8.6]}

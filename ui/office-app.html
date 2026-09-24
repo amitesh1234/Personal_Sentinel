@@ -42,14 +42,25 @@ window.__factoryState = /*__FACTORY_STATE__*/null;
   var DESK_WAIT = [7, 24];  /* seconds idling at the desk before setting off */
   var STOP_WAIT = [5, 15];  /* seconds at the coffee counter or cooler */
 
-  /* desk -> own door -> corridor -> commons door -> a place to stand.
-     Read these against the floor plan: no segment crosses a partition
-     anywhere but at a door. */
+  /* A circuit inside the worker's own room, starting at their chair.
+     Nobody leaves their office: no route touches a partition, so the doors
+     and the corridor do not come into it. Each is also clear of that room's
+     furniture — the tech lead's desk, the meeting table, the credenza. */
   var ROUTES = {
-    "work":    [[12.9,2.0],[12.9,3.6],[10.8,3.6],[10.8,5.4],[9.5,5.4],[9.5,6.9],[10.4,7.3]],
-    "qa-exec": [[5.6,8.0],[5.6,7.0],[6.6,7.0],[6.6,5.4],[9.5,5.4],[9.5,6.9],[8.3,7.3]],
-    "human":   [[13.9,8.6],[13.9,7.0],[13.8,5.4],[11.0,5.4],[9.5,5.4],[9.5,6.9],[10.9,7.6]]
+    "work":    [[12.9,2.0],[12.9,3.5],[11.2,3.9],[10.4,3.2]],
+    "qa-exec": [[5.6,8.0],[6.4,9.0],[6.4,10.6],[5.4,11.3]],
+    "human":   [[13.9,8.6],[12.9,9.4],[12.4,10.6],[13.2,11.2]]
   };
+
+  /* The app's worker sprite is 19 rows that stop at the waist: it is drawn to
+     be cut off by a desk, so it has no legs. Standing up needs some. These
+     four rows continue the same 12-wide grid, in the palette the sprite is
+     already given — "k" is the dark it uses for trousers, "g" for shoes.
+     Two poses alternate to make a stride; the second doubles as standing. */
+  var LEGS = [
+    ["...kkkkkk...", "..kk....kk..", "..kk....kk..", ".gg......gg."],
+    ["...kkkkkk...", "...kkkkkk...", "...kk..kk...", "...gg..gg..."]
+  ];
 
   var walkers = {}, last = 0;
 
@@ -147,7 +158,9 @@ window.__factoryState = /*__FACTORY_STATE__*/null;
       props.entities.forEach(function (e) { if (idle(e)) get(e); });
       step(now);
       props.entities.forEach(function (e) {
-        if (!idle(e)) return;
+        /* Only once off the chair. Drawing at dist 0 as well puts a standing
+           figure on top of the seated one and the desk has two people at it. */
+        if (!away(e)) return;
         var g = pos(e); if (!g) return;
         var w = walkers[e.role];
         var moving = w.dir !== 0;
@@ -157,7 +170,12 @@ window.__factoryState = /*__FACTORY_STATE__*/null;
         /* One pixel of bob per frame while moving: the step. Standing still
            at the counter does not bob, or it reads as jittering. */
         var bob = moving && (frame + h % 3) % 2 === 1 ? 1 : 0;
-        px.ve(ctx, px.yd(L.outfit, "idle"), pt.x - 6, pt.y - 20 - px.mi + bob, {
+        /* Legs together when standing; alternating while walking. The sprite
+           grows downward from the same origin, so the extra four rows land
+           the feet on the floor point rather than floating above it. */
+        var stride = moving ? (frame + h % 3) % 2 : 1;
+        var body = px.yd(L.outfit, "idle").concat(LEGS[stride]);
+        px.ve(ctx, body, pt.x - 6, pt.y - 20 - px.mi + bob, {
           h: px.Cl[(h >> 3) % px.Cl.length], s: skin, a: skin, e: "#2a1c14",
           c: L.shirt, d: px.M(L.shirt, 0.72), w: "#efeeea", k: "#22252b",
           g: "#1e1e1e", y: "#e8b923", t: "#2a78a8"
