@@ -23,6 +23,13 @@ from urllib.parse import parse_qs, urlparse
 
 from factory.board import DEFAULT_DB_PATH, board
 from factory.floor import floor_state
+
+#: scripts/install-office-app.py leaves this in the bundle for us to fill. The
+#: app is a preview build with its own mock snapshot and no network call at
+#: all; the installer patches in a seam, and this is the server half of it.
+#: Without the substitution the first paint is mock data — plausible, wrong,
+#: and indistinguishable from the real thing at a glance.
+STATE_PLACEHOLDER = b"/*__FACTORY_STATE__*/null"
 from factory.projects import TYPES, projects_root
 from factory.projects import create as create_project
 from factory.projects import describe as describe_project
@@ -525,7 +532,18 @@ class _Handler(BaseHTTPRequestHandler):
             ".js": "text/javascript",
             ".css": "text/css",
         }.get(target.suffix, "application/octet-stream")
-        self._send(200, target.read_bytes(), ctype)
+        body = target.read_bytes()
+        if STATE_PLACEHOLDER in body:
+            try:
+                repo, proj, found = self._project()
+                snapshot = json.dumps(floor_state(repo, state(repo), proj, found))
+            except Exception as exc:  # noqa: BLE001
+                # Hand the page an explicit error rather than the placeholder.
+                # `null` would make the app fall back to its own mock, which is
+                # the one outcome worse than a visible failure.
+                snapshot = json.dumps({"error": str(exc)})
+            body = body.replace(STATE_PLACEHOLDER, snapshot.encode())
+        self._send(200, body, ctype)
 
 
 class _Server(ThreadingHTTPServer):

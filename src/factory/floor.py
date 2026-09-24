@@ -2,17 +2,20 @@
 
 The app is built and passing; its scene is not something to reproduce from a
 spec. What it needs is `/api/state` in its own vocabulary — which is richer
-than the factory's in three places, and this module is where that gap is made
+than the factory's in several places, and this module is where that gap is made
 explicit rather than papered over.
 
 Everything here is a mapping. Nothing is invented: where the factory does not
-know something the field is absent or plainly empty, because a UI filling in
-a plausible value is exactly how a board starts lying.
+know something the field is null or plainly empty, because a UI filling in a
+plausible value is exactly how a board starts lying. Two numbers the app shows
+prominently — `pr` and `waitingMinutes` — are null and 0 for that reason, and
+will stay so until something in the factory actually records them.
 """
 
 from __future__ import annotations
 
 import re
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -25,11 +28,16 @@ __all__ = ["floor_state"]
 PROJECT = {"id": "factory", "key": "FAC", "name": "Factory"}
 
 #: The factory's status vocabulary -> the app's displayState.
+#:
+#: Every value here must be a key of the app's sprite table
+#: (idle / working / verifying / blocked / stopping / failed). It indexes that
+#: table directly, so a value outside the set is not a cosmetic mismatch — it
+#: is `undefined.lamp` and a blank office.
 DISPLAY = {
     "draft": "idle",
     "working": "working",
     "defect": "working",
-    "review": "review",
+    "review": "verifying",
     "blocked": "blocked",
     "merged": "idle",
 }
@@ -44,7 +52,57 @@ ISSUE_STATUS = {
     "merged": "completed",
 }
 
+#: assignee id -> how the app names the desk.
+ASSIGNEE = {
+    "work": {"kind": "agent", "label": "Tech worker", "role": "work"},
+    "qa-exec": {"kind": "agent", "label": "QA worker", "role": "qa-exec"},
+    "human": {"kind": "human", "label": "You", "role": None},
+}
+
+#: What each desk may and may not do.
+#:
+#: A transcription of `.agents/roles/*.md` and `scripts/product-owned.txt`,
+#: which are the enforcement. Nothing here grants or denies anything — the
+#: Unix permissions and gate 8 do that, and chmod does not negotiate. This is
+#: the caption under the picture. **If a role's powers change, both move
+#: together**; the same duplication `factory.status` carries for
+#: REQUIRED_SECTIONS, and for the same reason: the authority is not importable
+#: from Python.
+CAPABILITIES: dict[str, dict[str, list[str]]] = {
+    "human": {
+        "can": ["Approves task lists", "Answers blocked cards", "Owns checks.sh",
+                "Merges to main"],
+        "cannot": [],
+    },
+    "work": {
+        "can": ["Writes src/ and tests/unit", "Runs checks.sh until it exits 0",
+                "Opens a pull request", "Posts [CLARIFY] and stops"],
+        "cannot": ["Edit specs, acceptance tests or checks.sh", "Mark a card done",
+                   "Merge"],
+    },
+    "qa-exec": {
+        "can": ["Runs the branch and tries to break it", "Comments [DEFECT] or [READY]",
+                "Closes a card"],
+        "cannot": ["Write anything on disk", "Fix what it finds", "Merge"],
+    },
+    "spec": {
+        "can": ["Writes requirements/ and tasks/", "Writes acceptance tests",
+                "Answers [CLARIFY]"],
+        "cannot": ["Write src/", "Run the loop", "Merge"],
+    },
+    "techlead": {
+        "can": ["Splits a story into cards", "Reviews a pull request",
+                "Merges a card into its story branch"],
+        "cannot": ["Write src/", "Merge to main"],
+    },
+    "qa-design": {
+        "can": ["Writes the acceptance tests", "Sets the review bar"],
+        "cannot": ["Read src/ before writing tests", "Advance any card"],
+    },
+}
+
 _REQ = re.compile(r"\*\*(REQ-[\w.-]+)\*\*\s*[—-]\s*(.+?)(?=\n\*\*REQ-|\Z)", re.DOTALL)
+_TEST_FN = re.compile(r"^def (test_\w+)", re.MULTILINE)
 
 
 def _num(task_id: str) -> int:
@@ -52,31 +110,109 @@ def _num(task_id: str) -> int:
     return int(digits) if digits else 0
 
 
-def _requirements(repo: Path, cards: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Every REQ-ID, with the issues that claim it.
+def _age_minutes(path: str | None) -> int:
+    """Minutes since this card's file last changed.
 
-    `status` is deliberately coarse: the factory knows whether a requirement's
-    acceptance test exists and whether the last oracle run passed, not whether
-    each individual criterion held. Reporting per-criterion detail we do not
-    have would be the most convincing kind of wrong.
+    Not "age of the card" — the factory does not stamp a card when it opens.
+    This is the mtime of the markdown, which is a real number with a narrower
+    meaning than the app's label implies. Better a true small number than an
+    invented plausible one.
     """
+    if not path:
+        return 0
+    try:
+        return max(0, int((time.time() - Path(path).stat().st_mtime) / 60))
+    except OSError:
+        return 0
+
+
+def _acceptance_file(repo: Path, rid: str) -> Path | None:
+    """`tests/acceptance/<story>/test_req_<nnn>.py` — one file per REQ-ID."""
+    tail = rid.split("-")[-1].lower()
+    for cand in sorted((repo / "tests" / "acceptance").rglob(f"test_req_{tail}.py")):
+        return cand
+    return None
+
+
+def _criteria(test: Path | None) -> list[str]:
+    """One test function per acceptance criterion — so the functions are the list.
+
+    Read from the acceptance test rather than from prose in the task file.
+    The handbook requires exactly this correspondence, which makes the test
+    file the only place the criteria are enumerated rather than described.
+    """
+    if test is None or not test.is_file():
+        return []
+    body = test.read_text(encoding="utf-8", errors="replace")
+    out = []
+    for fn in _TEST_FN.findall(body):
+        name = re.sub(r"^test_req_\d+_", "", fn).replace("_", " ").strip()
+        if name:
+            out.append(name[0].upper() + name[1:])
+    return out
+
+
+def _requirements(repo: Path, cards: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Every REQ-ID, with the cards that claim it and the test that covers it.
+
+    `testStatus` is coarse on purpose. The factory knows whether an acceptance
+    test file exists for a REQ-ID and whether the cards claiming it have
+    merged. It does not record a per-run result per requirement, so:
+
+      missing  no `test_req_<nnn>.py` exists
+      passing  the test exists and every claiming card has merged
+      failing  the test exists and something is still open against it
+
+    Reporting a per-criterion pass/fail the factory never measured would be
+    the most convincing kind of wrong.
+    """
+    stories = {c["title"]: c for c in cards if c["type"] == "story"}
     out: list[dict[str, Any]] = []
     for md in sorted((repo / "requirements").glob("*.md")):
+        story_card = next(
+            (c for c in stories.values() if c.get("slug") == md.stem), None)
         body = md.read_text(encoding="utf-8", errors="replace")
         for rid, text in _REQ.findall(body):
-            claimed = [c["id"] for c in cards if rid in (c.get("reqIds") or [])]
-            tested = any((repo / "tests" / "acceptance").rglob(f"*{rid.split('-')[-1]}*"))
+            claimed = [c for c in cards if rid in (c.get("reqIds") or [])]
+            test = _acceptance_file(repo, rid)
+            # Only the subtasks decide. A story card lists its children's
+            # REQ-IDs and carries no status of its own, so counting it would
+            # hold every requirement at `failing` for as long as the story is
+            # open — which is to say, always.
+            doing = [c for c in claimed if c["type"] != "story"]
+            done = bool(doing) and all(c["status"] == "completed" for c in doing)
+            trigger, _, response = text.strip().partition("THE SYSTEM SHALL")
             out.append({
                 "id": rid,
-                "trigger": text.strip().split("THE SYSTEM SHALL")[0].strip(),
-                "behaviour": (text.split("THE SYSTEM SHALL")[-1].strip()
-                              if "THE SYSTEM SHALL" in text else text.strip()),
-                "criteria": [],          # the factory holds prose, not a list
-                "status": "passing" if tested and claimed else
-                          "failing" if claimed else "missing",
-                "issueIds": claimed,
+                "story": ({"id": story_card["id"], "title": story_card["title"]}
+                          if story_card else None),
+                "trigger": trigger.replace("WHEN", "", 1).strip(" \n*—-"),
+                "response": (response or text).strip(" \n*—-"),
+                "criteria": _criteria(test),
+                "test": str(test.relative_to(repo)) if test else None,
+                "testStatus": "missing" if test is None else "passing" if done else "failing",
                 "source": md.name,
+                "cards": [c["id"] for c in claimed],
             })
+    return out
+
+
+def _card_acceptance(card: dict[str, Any], reqs_tested: dict[str, bool]) -> list[dict[str, Any]]:
+    """One line per claimed REQ-ID: does its acceptance test pass?
+
+    `pending` rather than `failing` while a card is still draft or submitted —
+    a test that has not been run yet has not failed.
+    """
+    started = card["status"] not in ("draft", "submitted")
+    out = []
+    for rid in card.get("reqIds") or []:
+        if not reqs_tested.get(rid):
+            status = "missing"
+        elif not started:
+            status = "pending"
+        else:
+            status = "passing" if card["status"] == "completed" else "failing"
+        out.append({"text": f"{rid} acceptance test passes", "req": rid, "status": status})
     return out
 
 
@@ -86,27 +222,45 @@ def _cards(state: dict[str, Any], project: dict[str, Any]) -> list[dict[str, Any
     for story in state.get("stories", []):
         sid = abs(hash(story["slug"])) % 900 + 100
         out.append({
-            "id": sid, "key": f"{project['key']}-{sid}", "project": project["id"],
+            "id": sid, "key": f"{project['key']}-{sid}", "projectId": project["id"],
             "type": "story", "parent": None, "title": story.get("title") or story["slug"],
+            "slug": story["slug"],
             "description": story.get("description", ""), "status": "working",
             "department": "product", "tier": 0,
             "reqIds": [r["id"] for r in story.get("requirements", [])],
-            "dependsOn": [], "assignee": None, "lastSignal": None,
+            "dependsOn": [],
+            "assignee": ASSIGNEE["human"],
+            "acceptance": [], "claimedBy": None, "branch": None, "pr": None,
+            "lastSignal": None, "ageMinutes": 0, "iterations": 0,
+            "url": f"#{project['key']}-{sid}",
         })
         for t in story.get("tasks", []):
             n = _num(t.get("id"))
+            status = ISSUE_STATUS.get(str(t.get("status")), "draft")
             out.append({
-                "id": n, "key": f"{project['key']}-{n}", "project": project["id"],
+                "id": n, "key": f"{project['key']}-{n}", "projectId": project["id"],
                 "type": "subtask", "parent": sid, "title": t.get("title", ""),
-                "description": "", "status": ISSUE_STATUS.get(str(t.get("status")), "draft"),
-                "department": {"work": "tech", "qa-exec": "qa"}.get(
-                    str(t.get("assignee")), "tech"),
+                "slug": t.get("slug", ""),
+                "description": "", "status": status,
+                "department": t.get("department")
+                or {"work": "tech", "qa-exec": "qa"}.get(str(t.get("assignee")), "tech"),
                 "tier": t.get("tier") or 1, "reqIds": t.get("claims") or [],
                 "dependsOn": t.get("depends_on") or [],
-                "assignee": t.get("assignee"),
+                "assignee": ASSIGNEE.get(str(t.get("assignee"))),
                 "displayState": DISPLAY.get(str(t.get("status")), "idle"),
                 "reviewCycles": t.get("review_cycles") or 0,
+                "iterations": t.get("review_cycles") or 0,
+                "acceptance": [],
+                # A host claims a card only while a session is on it. Assigned
+                # is not claimed; the agents list is what proves a session.
+                "claimedBy": None,
+                "branch": t.get("branch") or (None if status == "draft" else f"feature/CARD-{t.get('id')}"),
+                # No pull request exists until something opens one, and nothing
+                # has. A number here would be a link to nowhere.
+                "pr": None,
                 "lastSignal": None,
+                "ageMinutes": _age_minutes(t.get("path")),
+                "url": f"#{project['key']}-{n}",
             })
     return out
 
@@ -155,6 +309,7 @@ def _agents(repo: Path, state: dict[str, Any]) -> list[dict[str, Any]]:
             text = log.read_text(encoding="utf-8", errors="replace")
             rounds = re.findall(r"round (\d+)/", text)
             peaks = re.findall(r"peak context (\d+)", text)
+            started = datetime.fromtimestamp(log.stat().st_mtime, tz=timezone.utc)
             out.append({
                 "window": f"card-{n}", "role": c["id"], "model": c.get("model", ""),
                 "department": c.get("department", "tech"), "host": "local",
@@ -162,7 +317,7 @@ def _agents(repo: Path, state: dict[str, Any]) -> list[dict[str, Any]]:
                 "iteration": int(rounds[-1]) if rounds else 0,
                 "tokens": int(peaks[-1]) if peaks else 0,
                 "tokenCap": 400000,
-                "startedAt": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                "startedAt": started.isoformat(timespec="seconds"),
                 "activity": t.get("title", ""),
                 "lastLine": (text.strip().splitlines() or [""])[-1][:200],
             })
@@ -180,18 +335,33 @@ def floor_state(repo: Path, state: dict[str, Any],
     """
     project = project or PROJECT
     cards = _cards(state, project)
+    requirements = _requirements(repo, cards)
+
+    tested = {r["id"]: r["testStatus"] != "missing" for r in requirements}
+    for card in cards:
+        card["acceptance"] = _card_acceptance(card, tested)
+
+    agents = _agents(repo, state)
+    claimed = {a["card"]: a["host"] for a in agents}
+    for card in cards:
+        card["claimedBy"] = claimed.get(card["id"])
+
     crew = state.get("crew", [])
     by_dept: dict[str, float] = {}
     for c in crew:
-        by_dept[c.get("department", "tech")] = max(
-            by_dept.get(c.get("department", "tech"), 0.0), float(c.get("load") or 0))
+        dept = c.get("department", "tech")
+        by_dept[dept] = max(by_dept.get(dept, 0.0), float(c.get("load") or 0))
 
     return {
         "generatedAt": state.get("generated_at"),
         "projects": projects or [project],
-        "hosts": [{"id": "local", "slots": 3,
-                   "slotsUsed": sum(1 for c in crew if c.get("count")),
-                   "authOk": True}],
+        "project": project["id"],
+        "hosts": [{
+            "id": "local",
+            "slots": sum(1 for c in crew if c.get("live")),
+            "slotsUsed": len(agents),
+            "authOk": True,
+        }],
         "departments": [
             {"id": d, "label": d.title(), "pressure": by_dept.get(d, 0.0)}
             for d in ("product", "tech", "qa")
@@ -202,15 +372,15 @@ def floor_state(repo: Path, state: dict[str, Any],
                 "department": c.get("department", "tech"),
                 "model": c.get("model", ""), "phase": c.get("phase", 4),
                 "state": "active" if c.get("live") else "planned",
-                "running": len(c.get("tasks", [])),
+                "running": sum(1 for a in agents if a["role"] == c["id"]),
+                **CAPABILITIES.get(c["id"], {"can": [], "cannot": []}),
                 **({"note": f"{c['count']} waiting on you"}
                    if c["id"] == "human" and c.get("count") else {}),
             }
             for c in crew
         ],
-        "project": project["id"],
-        "requirements": _requirements(repo, cards),
-        "agents": _agents(repo, state),
+        "requirements": requirements,
+        "agents": agents,
         "cards": cards,
         "attention": _attention(state, cards, project),
     }
