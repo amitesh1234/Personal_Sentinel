@@ -775,3 +775,66 @@ def _task_dict(row: sqlite3.Row) -> dict[str, Any]:
         if column in task:
             task[column] = json.loads(task[column])
     return task
+
+
+# ---------------------------------------------------------------------------
+# Assignment — the work queue
+#
+# review_cycles and status are OBSERVATIONS: count the [DEFECT] lines, look for
+# a branch. They stay derived because they cannot then drift.
+#
+# Assignment is a DECISION. It has no observable source, and deriving it only
+# works while there is exactly one worker and one QA — the moment there are
+# two workers, "who acts next" is genuinely state. So it is stored.
+#
+# But it is ALSO journaled into review/<NNNN>.md, so a rebuild replays it and
+# the database stays reconstructable from the files. The queue is fast; the
+# files remain the record. Neither is a second source of truth for the other:
+# the journal is authoritative and the table is its index.
+# ---------------------------------------------------------------------------
+
+ASSIGN_PREFIX = "[ASSIGN]"
+
+
+def _assign_line(agent: str, cycle: int, reason: str) -> str:
+    """One journal line. Parsed back on rebuild, so the format is a contract."""
+    return f"{ASSIGN_PREFIX} {agent} cycle={cycle} :: {reason}\n"
+
+
+def assign(
+    repo: Path, db_path: Path, task_id: str, agent: str, reason: str, *, cycle: int = 0
+) -> None:
+    """Hand a task to an agent: journal it, then index it.
+
+    Journal FIRST. If the write to markdown fails there must be no row saying
+    the task moved — a queue entry with no record behind it is exactly the
+    drift this design refuses.
+    """
+    task_id = task_id.removeprefix("CARD-")
+    review = repo / "review" / f"{task_id}.md"
+    review.parent.mkdir(parents=True, exist_ok=True)
+    with review.open("a", encoding="utf-8") as fh:
+        fh.write(_assign_line(agent, cycle, reason))
+
+    con = sqlite3.connect(db_path)
+    try:
+        con.execute(
+            "UPDATE tasks SET assignee = ? WHERE id = ?", (agent, task_id)
+        )
+        con.commit()
+    finally:
+        con.close()
+
+
+def claim(db_path: Path, agent: str) -> list[dict]:
+    """Every task currently assigned to this agent, highest priority first.
+
+    This is the whole interface an agent needs. A new role added later asks
+    the same question and needs no change anywhere else — which is the reason
+    assignment is a queue rather than a branch of if-statements in a loop.
+    """
+    return [
+        t
+        for t in tasks(db_path)
+        if t.get("assignee") == agent and t.get("status") != "merged"
+    ]

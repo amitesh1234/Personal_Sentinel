@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+# ============================================================================
+#  run.sh — the work <-> QA cycle for one card
+#
+#  The ONLY place that decides who acts next. Neither agent can read this file
+#  into a decision and neither can edit it: if the worker could choose when QA
+#  runs, or QA could choose when it is finished, the hand-off would be theirs
+#  to skip.
+#
+#      ralph.sh  -> green? -> qa.sh -> [DEFECT] -> ralph.sh -> ...
+#                                   -> [READY]  -> the human
+#                   3 cycles        -> the human
+#
+#  Assignment is written to the queue AND journaled into review/<NNNN>.md, so
+#  the thread a human reads at escalation is the whole argument in order, and
+#  a rebuilt database replays it rather than inventing it.
+#
+#  Human-owned. Product-owned on disk, guarded by gate 8.
+# ============================================================================
+set -uo pipefail
+
+ROOT="$(cd "$(dirname "$0")" && pwd)"
+cd "$ROOT" || exit 1
+# shellcheck source=scripts/lib.sh
+. "$ROOT/scripts/lib.sh"
+# shellcheck source=factory.conf
+. ./factory.conf
+
+ID="${1:?usage: run.sh <card-id>}"
+NUM="${ID#CARD-}"
+REVIEW="review/$NUM.md"
+DB="${FACTORY_DB:-.board/board.db}"
+
+py() { PYTHONPATH=src python3 -c "$@"; }
+
+hand_to() {       # hand_to <agent> <cycle> <reason>
+  py "
+from pathlib import Path
+from factory.board import assign
+assign(Path('.'), Path('$DB'), '$NUM', '$1', '''$3''', cycle=$2)
+" 2>/dev/null || echo "warn: could not record assignment to $1" >&2
+  echo "  → $1: $3"
+}
+
+notify() { ./lib/notify.sh "$ID" "$1" "${2:-}" || echo "warn: notify failed ($1)" >&2; }
+
+cycle=0
+while :; do
+  # Cycles are COUNTED from the thread, not tracked in a variable this loop
+  # could get wrong after a crash and a restart.
+  cycle=$(grep -c '^\[DEFECT' "$REVIEW" 2>/dev/null || true); cycle=${cycle:-0}
+
+  if [ "$cycle" -ge "$MAX_REVIEW_CYCLES" ]; then
+    hand_to human "$cycle" "escalated after $cycle review cycles"
+    notify stalled "$ID: $cycle review cycles without agreement. The whole thread is in $REVIEW.
+$(grep -E '^\[(DEFECT|READY|SCOPE)' "$REVIEW" | tail -4)"
+    echo "$ID: escalated to you after $cycle cycles"; exit 1
+  fi
+
+  hand_to delivery "$cycle" "implementing (cycle $((cycle + 1)))"
+  if ! ./ralph.sh "$ID"; then
+    # ralph.sh has already notified on whichever path it took, and every one
+    # of them is a stop. Re-notifying here would double every alert.
+    echo "$ID: the worker stopped — see its output above"; exit 1
+  fi
+
+  hand_to qa "$cycle" "verifying (cycle $((cycle + 1)))"
+  ./qa.sh "$ID"; rc=$?
+  case "$rc" in
+    0) hand_to human "$cycle" "verified by QA, ready for your review and merge"
+       echo "$ID: [READY] — yours"; exit 0 ;;
+    3) echo "$ID: defect found, returning to the worker"; continue ;;
+    2) echo "$ID: QA found the oracle red — the worker is not finished"; exit 1 ;;
+    *) echo "$ID: QA stopped without a verdict"; exit 1 ;;
+  esac
+done

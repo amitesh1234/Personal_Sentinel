@@ -15,3 +15,4 @@ constitution.md
 .card-reqs
 demo/
 answers/
+run.sh
