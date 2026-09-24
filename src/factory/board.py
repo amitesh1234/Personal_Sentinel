@@ -40,6 +40,22 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+#: Old journal entries and existing scripts say delivery/qa/product. The
+#: design says work/qa-exec/spec. Mapping rather than rewriting history: an
+#: [ASSIGN] line written last week still has to resolve, or the rebuild that
+#: replays the journal would quietly drop every assignment made before today.
+#:
+#: It lives here rather than in api.py because two readers need it — the crew
+#: builder and the office adapter — and when only one of them had it, every
+#: card on the office view reported an assignee of null while the board beside
+#: it showed four tasks on that same desk.
+ALIASES: dict[str, str] = {
+    "delivery": "work",
+    "qa": "qa-exec",
+    "product": "spec",
+}
+
+
 ASSIGN_PREFIX = "[ASSIGN]"
 
 __all__ = [

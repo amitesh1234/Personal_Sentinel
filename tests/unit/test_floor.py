@@ -28,6 +28,8 @@ ISSUE_STATES = {"draft", "submitted", "working", "review", "completed", "stopped
 TEST_STATES = {"passing", "failing", "missing"}
 ACCEPTANCE_STATES = {"passing", "failing", "missing", "pending"}
 ROLE_STATES = {"active", "planned", "provisioning"}
+#: The app groups by exactly these three. Anything else matches no filter.
+DEPARTMENTS = {"product", "tech", "qa"}
 
 
 def _install_module() -> Any:
@@ -174,3 +176,24 @@ def test_the_installer_patches_the_seam_and_injects_ahead_of_the_bundle() -> Non
     assert "new Yp(e=>window.__factoryState||nh(e,ad()),2500,oh)" in out
     assert out.index("__factoryState =") < out.index("new Yp(")
     assert mod.PLACEHOLDER in out
+
+
+def test_every_card_department_is_one_the_app_groups_by(snapshot: dict[str, Any]) -> None:
+    for card in snapshot["cards"]:
+        assert card["department"] in DEPARTMENTS, card["key"]
+
+
+def test_the_department_map_cannot_grow_a_name_the_app_lacks() -> None:
+    from factory.floor import DEPARTMENTS as MAP
+    assert set(MAP.values()) <= DEPARTMENTS
+
+
+def test_an_agent_assignee_resolves_to_a_desk(snapshot: dict[str, Any]) -> None:
+    """A task stores a Unix user; every desk is keyed by role id.
+
+    Without the alias every card reported `assignee: null` while the board
+    beside it showed four tasks at that same desk.
+    """
+    subtasks = [c for c in snapshot["cards"] if c["type"] != "story"]
+    assert subtasks, "no subtasks to check"
+    assert all(c["assignee"] is not None for c in subtasks)

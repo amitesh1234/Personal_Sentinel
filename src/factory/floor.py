@@ -20,6 +20,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from factory.board import ALIASES
+
 __all__ = ["floor_state"]
 
 #: The factory viewing itself. Any other project overrides this from its own
@@ -51,6 +53,14 @@ ISSUE_STATUS = {
     "blocked": "stopped",
     "merged": "completed",
 }
+
+#: The factory's department names -> the app's three.
+#:
+#: The app groups by product/tech/qa and nothing else, so `delivery` — which
+#: the status map produces for a card in flight — matches no department, no
+#: filter and no pressure bar. Same class of bug as a displayState outside the
+#: sprite table: not a wrong label, a value nothing can look up.
+DEPARTMENTS = {"product": "product", "delivery": "tech", "tech": "tech", "qa": "qa"}
 
 #: assignee id -> how the app names the desk.
 ASSIGNEE = {
@@ -103,6 +113,17 @@ CAPABILITIES: dict[str, dict[str, list[str]]] = {
 
 _REQ = re.compile(r"\*\*(REQ-[\w.-]+)\*\*\s*[—-]\s*(.+?)(?=\n\*\*REQ-|\Z)", re.DOTALL)
 _TEST_FN = re.compile(r"^def (test_\w+)", re.MULTILINE)
+
+
+def _desk(task: dict[str, Any]) -> str:
+    """The task's assignee as a desk id.
+
+    A task stores the Unix user that owns it — `delivery`, `qa` — while every
+    desk is keyed by role id. Without this the office reported `assignee: null`
+    on every card while the board beside it showed four tasks at that desk.
+    """
+    who = str(task.get("assignee") or "")
+    return ALIASES.get(who, who)
 
 
 def _num(task_id: str) -> int:
@@ -242,11 +263,12 @@ def _cards(state: dict[str, Any], project: dict[str, Any]) -> list[dict[str, Any
                 "type": "subtask", "parent": sid, "title": t.get("title", ""),
                 "slug": t.get("slug", ""),
                 "description": "", "status": status,
-                "department": t.get("department")
-                or {"work": "tech", "qa-exec": "qa"}.get(str(t.get("assignee")), "tech"),
+                "department": DEPARTMENTS.get(
+                    str(t.get("department")),
+                    {"work": "tech", "qa-exec": "qa"}.get(_desk(t), "tech")),
                 "tier": t.get("tier") or 1, "reqIds": t.get("claims") or [],
                 "dependsOn": t.get("depends_on") or [],
-                "assignee": ASSIGNEE.get(str(t.get("assignee"))),
+                "assignee": ASSIGNEE.get(_desk(t)),
                 "displayState": DISPLAY.get(str(t.get("status")), "idle"),
                 "reviewCycles": t.get("review_cycles") or 0,
                 "iterations": t.get("review_cycles") or 0,

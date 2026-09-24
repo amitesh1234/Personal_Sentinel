@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
-from factory.board import DEFAULT_DB_PATH, board
+from factory.board import ALIASES, DEFAULT_DB_PATH, board
 from factory.floor import floor_state
 
 #: scripts/install-office-app.py leaves this in the bundle for us to fill. The
@@ -140,16 +140,6 @@ CREW: list[dict[str, Any]] = [
      "department": "qa",      "model": "Codex",  "phase": 3, "live": True,
      "room": "qa",      "gx": 3.2, "gy": 9.4},
 ]
-
-#: Old journal entries and existing scripts say delivery/qa/product. The
-#: design says work/qa-exec/spec. Mapping rather than rewriting history: an
-#: [ASSIGN] line written last week still has to resolve, or the rebuild that
-#: replays the journal would quietly drop every assignment made before today.
-ALIASES: dict[str, str] = {
-    "delivery": "work",
-    "qa": "qa-exec",
-    "product": "spec",
-}
 
 #: Rooms, each with a `door` — the tile a walker leaves and enters by.
 #: Movement paths are STATIC: desk -> own door -> corridor -> target door ->
