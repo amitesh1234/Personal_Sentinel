@@ -24,9 +24,13 @@ PRODUCT=product
 DELIVERY=delivery
 
 P=0; F=0
-row() {           # row <PASS|FAIL> <what> <detail>
+row() {           # row <PASS|FAIL|SKIP> <what> <detail>
   case "$1" in
     PASS) P=$((P + 1)); printf '  \033[32mPASS\033[0m  %-44s %s\n' "$2" "$3" ;;
+    # SKIP counts as neither. A check this account cannot perform is not a
+    # failure of the thing being checked, and scoring it as one sends you to
+    # re-run setup steps that already succeeded.
+    SKIP) printf '  \033[33mSKIP\033[0m  %-44s %s\n' "$2" "$3" ;;
     *)    F=$((F + 1)); printf '  \033[31mFAIL\033[0m  %-44s %s\n' "$2" "$3" ;;
   esac
 }
@@ -135,7 +139,20 @@ fi
 # --- Claude config ------------------------------------------------------
 DHOME="$(getent passwd "$DELIVERY" | cut -d: -f6)"
 SET="$DHOME/.claude/settings.json"
+# $DHOME is mode 750, so an account that is neither root nor delivery cannot
+# stat this file and [ -f ] returns false for a file that plainly exists.
+# Reporting that as "missing" is a FALSE NEGATIVE, which is worse than no
+# check at all — it sends you to re-run a setup step that already ran.
 if [ -f "$SET" ]; then
+  SET_READABLE=1
+elif [ "$(id -u)" -ne 0 ] && [ "$(id -un)" != "$DELIVERY" ] \
+     && sudo -n -u "$DELIVERY" test -f "$SET" 2>/dev/null; then
+  row SKIP "settings.json" "exists, but $(id -un) cannot read $DHOME (mode 750) — re-run as root or $DELIVERY to verify its contents"
+  SET_READABLE=0
+else
+  SET_READABLE=0
+fi
+if [ "$SET_READABLE" = 1 ]; then
   check "settings.json is valid JSON" "$SET" jq -e . "$SET"
   m="$(jq -r '.permissions.defaultMode // .permissionMode // ""' "$SET" 2>/dev/null)"
   check "permission mode is dontAsk" "got '$m'" [ "$m" = dontAsk ]
@@ -156,12 +173,21 @@ if [ -f "$SET" ]; then
     row FAIL "~$DELIVERY/.claude sticky" "mode $(mode_of "$DHOME/.claude") — settings.json can be renamed away"
   fi
 else
-  row FAIL "settings.json present" "$SET is missing — run sudo setup/20-claude-config.sh"
+  if [ "$(id -u)" -ne 0 ] && [ "$(id -un)" != "$DELIVERY" ] && [ ! -r "$DHOME" ]; then
+    row SKIP "settings.json present" "cannot read $DHOME from $(id -un) — verify as root or $DELIVERY"
+  else
+    row FAIL "settings.json present" "$SET is missing — run sudo setup/20-claude-config.sh"
+  fi
 fi
 if grep -qs 'CLAUDE_CODE_AUTO_COMPACT_WINDOW=400000' "$DHOME/.factory-env"; then
   row PASS "CLAUDE_CODE_AUTO_COMPACT_WINDOW" "400000 in $DHOME/.factory-env"
 else
-  row FAIL "CLAUDE_CODE_AUTO_COMPACT_WINDOW" "not set in $DHOME/.factory-env"
+  # Same unreadable-home problem as settings.json — see above.
+  if [ "$(id -u)" -ne 0 ] && [ "$(id -un)" != "$DELIVERY" ] && [ ! -r "$DHOME/.factory-env" ]; then
+    row SKIP "CLAUDE_CODE_AUTO_COMPACT_WINDOW" "cannot read $DHOME from $(id -un)"
+  else
+    row FAIL "CLAUDE_CODE_AUTO_COMPACT_WINDOW" "not set in $DHOME/.factory-env"
+  fi
 fi
 
 # --- the remote ---------------------------------------------------------

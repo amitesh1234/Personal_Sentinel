@@ -27,6 +27,7 @@ SETUP="$ROOT/setup"
 HOOKS="$ROOT/hooks"
 OWNED="$ROOT/scripts/product-owned.txt"
 DOWNED="$ROOT/scripts/delivery-owned.txt"
+QOWNED="$ROOT/scripts/qa-owned.txt"
 FILES=(
   "$SETUP/00-users.sh" "$SETUP/10-ownership.sh" "$SETUP/20-claude-config.sh"
   "$SETUP/30-remote.sh" "$SETUP/verify-ownership.sh"
@@ -91,13 +92,13 @@ echo "S7 · 10-ownership.sh — validation and idempotence"
 
 FAKE="$TMP/fake"
 mkdir -p "$FAKE/scripts"
-cp "$OWNED" "$DOWNED" "$FAKE/scripts/"
+cp "$OWNED" "$DOWNED" "$QOWNED" "$FAKE/scripts/"
 while IFS= read -r p; do
   case "$p" in
     */) mkdir -p "$FAKE/$p" ;;
     *)  mkdir -p "$FAKE/$(dirname "$p")"; : > "$FAKE/$p" ;;
   esac
-done < <(list "$OWNED"; list "$DOWNED")
+done < <(list "$OWNED"; list "$DOWNED"; list "$QOWNED")
 
 out=$("$SETUP/10-ownership.sh" "$FAKE" 2>&1); rc=$?
 eq       "S7.12a complete list + no root → refuses, does not half-apply" 1 "$rc"
