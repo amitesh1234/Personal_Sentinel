@@ -4,7 +4,7 @@ title: Telegram bot
 description: Two-way chat over the board; one forum topic per project, id stored in factory.conf.
 tags: [telegram, bot, projects, phase-2]
 resource: src/factory/telegram.py
-timestamp: 2026-09-25T04:15:00+00:00
+timestamp: 2026-09-25T04:15:19+00:00
 ---
 
 # Telegram bot
@@ -26,21 +26,6 @@ Both failures are reported by name. "Could not create topic" would send you to t
 The topic id is **stored** in that project's `factory.conf`, not derived: Telegram assigns the
 number, so nothing can recompute it, and losing it means a second topic and a split history. This
 is the same rule the board follows — observations derived, decisions stored.
-
-## One vocabulary
-
-A **story** holds **tasks**. A task claims **requirements**. A requirement is proved by its
-**acceptance criteria**. Those four words are the only ones used for work anywhere a person reads —
-no cards, issues or tickets. A test walks the module's string constants (docstrings excluded, so a
-comment may name a banned word in order to ban it) and fails on a synonym.
-
-Criteria are read from the acceptance test, **one criterion per test function**, because the
-handbook requires exactly that correspondence: prose in the task file describes them, the test file
-enumerates them, and only one of the two can be counted. They are listed with bullets, never ticks
-— the factory records that a test exists and that a task merged, not a per-criterion result.
-
-A task whose `story:` names no `requirements/<slug>.md` is an **orphan**: the board drops it from
-every story, so the listing shows it under "No story" rather than not at all.
 
 ## General is the control channel
 
@@ -78,4 +63,4 @@ be lost on restart.
 Writes go through `write_answer`, `reassign` and `append_requirement` — the same functions the
 HTTP API calls. One path in, one set of rules.
 
-Related: [[modules/projects.md]], [[modules/status.md]]
+Related: [[terms/work-vocabulary.md]], [[modules/projects.md]]
