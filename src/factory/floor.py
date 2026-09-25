@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from factory.board import ALIASES
+from factory.intake import parse_requirements
 
 __all__ = ["acceptance_file", "criteria", "floor_state"]
 
@@ -228,8 +229,8 @@ def _requirements(repo: Path, cards: list[dict[str, Any]]) -> list[dict[str, Any
     for md in sorted((repo / "requirements").glob("*.md")):
         story_card = next(
             (c for c in stories.values() if c.get("slug") == md.stem), None)
-        body = md.read_text(encoding="utf-8", errors="replace")
-        for rid, text in _REQ.findall(body):
+        for req in parse_requirements(md):
+            rid, text = req["id"], req["text"]
             claimed = [c for c in cards if rid in (c.get("reqIds") or [])]
             test = acceptance_file(repo, rid)
             # Only the subtasks decide. A story card lists its children's
@@ -245,7 +246,13 @@ def _requirements(repo: Path, cards: list[dict[str, Any]]) -> list[dict[str, Any
                           if story_card else None),
                 "trigger": trigger.replace("WHEN", "", 1).strip(" \n*—-"),
                 "response": (response or text).strip(" \n*—-"),
-                "criteria": criteria(test),
+                # What you SAID correct means, from the story file. The test
+                # function names are evidence of what is actually checked —
+                # reported beside it, never instead of it, so a spec with four
+                # criteria and a test with two is visible rather than averaged.
+                "criteria": req["criteria"] or criteria(test),
+                "criteriaSpecified": req["criteria"],
+                "criteriaTested": criteria(test),
                 "test": str(test.relative_to(repo)) if test else None,
                 "testStatus": "missing" if test is None else "passing" if done else "failing",
                 "source": md.name,

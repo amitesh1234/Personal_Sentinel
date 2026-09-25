@@ -25,6 +25,7 @@ the first time anyone tidies up.
 from __future__ import annotations
 
 import re
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -94,7 +95,38 @@ def next_task_id(repo: Path) -> str:
             m = _TASK_FILE.match(md.name)
             if m:
                 highest = max(highest, int(m.group(1)))
-    return f"{highest + 1:04d}"
+    return f"{max(highest, _highest_in_history(repo)) + 1:04d}"
+
+
+def _highest_in_history(repo: Path) -> int:
+    """The highest task number git has ever seen under ``tasks/``.
+
+    Ids are global and never reused, and the working tree cannot promise that:
+    delete every task and its log, and the counter restarts at 0001. The new
+    0001 then inherits the old one's `.ralph/` console log, and a desk with two
+    fresh draft tasks reports itself broken because a task that no longer
+    exists once stopped. That is not hypothetical — it is how this function
+    came to exist.
+
+    git is the one record a clear-out does not erase. Additions only, so a
+    rename costs nothing, and the answer is bounded by how many tasks have ever
+    been written.
+    """
+    try:
+        out = subprocess.run(
+            ["git", "-C", str(repo), "log", "--all", "--diff-filter=A",
+             "--name-only", "--pretty=format:", "--", "tasks/"],
+            capture_output=True, text=True, timeout=20, check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return 0
+    highest = 0
+    for line in out.stdout.splitlines():
+        name = line.strip().rsplit("/", 1)[-1]
+        m = _TASK_FILE.match(name)
+        if m:
+            highest = max(highest, int(m.group(1)))
+    return highest
 
 
 def create_story(repo: Path, title: str, description: str = "") -> Path:
@@ -132,29 +164,81 @@ def set_description(repo: Path, slug: str, description: str) -> Path:
     return path
 
 
-def add_requirements(repo: Path, slug: str, lines: list[str]) -> list[str]:
-    """Append one `**REQ-###** — …` per line. Returns the ids allocated."""
+#: A requirement's criteria live under it, behind this heading. The parser
+#: splits on it, so the EARS sentence stays one line and the criteria stay a
+#: list — rather than the whole block becoming one long "behaviour".
+CRITERIA_HEADING = "Acceptance criteria:"
+
+
+def add_requirements(
+    repo: Path, slug: str, lines: list[str] | list[dict[str, Any]]
+) -> list[str]:
+    """Append one `**REQ-###** — …` per item, with its criteria beneath it.
+
+    Accepts a plain string per requirement, or ``{"text": ..., "criteria":
+    [...]}``. Returns the ids allocated, in order.
+    """
     path = Path(repo) / "requirements" / f"{slug}.md"
     if not path.is_file():
         raise ValueError(f"no story called {slug}")
-    wanted = [" ".join(ln.split()) for ln in lines if ln.strip()]
-    if not wanted:
+
+    items: list[dict[str, Any]] = []
+    for line in lines:
+        if isinstance(line, dict):
+            text = " ".join(str(line.get("text", "")).split())
+            crits = [" ".join(str(c).split()) for c in (line.get("criteria") or []) if str(c).strip()]
+        else:
+            text, crits = " ".join(str(line).split()), []
+        if text:
+            items.append({"text": text, "criteria": crits})
+    if not items:
         raise ValueError("no requirements given")
 
     body = path.read_text(encoding="utf-8")
     allocated: list[str] = []
-    for raw in wanted:
+    for item in items:
         rid = next_req_id(repo)
-        text = raw
+        text = item["text"]
         if "THE SYSTEM SHALL" not in text.upper():
             # Phrase it rather than refuse it: a requirement typed as a wish is
             # still the thing the person meant, and an unphrased one in the file
             # is a gap the worker will fill silently.
             text = EARS.format(trigger="<trigger>", behaviour=text)
-        body = body.rstrip() + f"\n\n**{rid}** — {text}\n"
+        block = f"\n\n**{rid}** — {text}\n"
+        if item["criteria"]:
+            block += f"\n{CRITERIA_HEADING}\n"
+            block += "".join(f"- {c}\n" for c in item["criteria"])
+        body = body.rstrip() + block
         path.write_text(body, encoding="utf-8")
         allocated.append(rid)
     return allocated
+
+
+def parse_requirements(path: Path) -> list[dict[str, Any]]:
+    """Every requirement in a story file, with its text and its criteria.
+
+    One reader for the file, used by the board and the office alike. Two
+    parsers for the same bytes is two answers waiting to disagree.
+    """
+    if not Path(path).is_file():
+        return []
+    body = Path(path).read_text(encoding="utf-8", errors="replace")
+    out: list[dict[str, Any]] = []
+    for rid, chunk in re.findall(
+        r"\*\*(REQ-[\w.-]+)\*\*\s*[—-]\s*(.+?)(?=\n\*\*REQ-|\Z)", body, re.DOTALL
+    ):
+        head, _, tail = chunk.partition(CRITERIA_HEADING)
+        crits = [
+            ln.strip().lstrip("-").strip()
+            for ln in tail.splitlines()
+            if ln.strip().startswith("-")
+        ]
+        out.append({
+            "id": rid,
+            "text": " ".join(head.split()),
+            "criteria": [c for c in crits if c],
+        })
+    return out
 
 
 def create_task(

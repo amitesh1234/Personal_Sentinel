@@ -1,0 +1,251 @@
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Write a story — Agentic Office</title>
+<style>
+:root{
+  --bg:#0f0f11; --fill:#17171a; --fill-2:#1d1d21; --ink:#f5f5f7; --muted:#9a9aa2;
+  --line:#ffffff1c; --accent:#2f6fd0; --amber:#ffce80; --red:#ff8f7a; --green:#8fe0a4;
+  --mono:ui-monospace,SFMono-Regular,Menlo,monospace;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);
+  font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+header{position:sticky;top:0;z-index:5;display:flex;gap:12px;align-items:center;
+  padding:13px 22px;background:#0f0f11ee;backdrop-filter:blur(18px);border-bottom:1px solid var(--line)}
+h1{font-size:15px;margin:0;font-weight:600}
+.sub{color:var(--muted);font-size:12px}
+main{max-width:920px;margin:0 auto;padding:22px}
+section{background:var(--fill);border:1px solid var(--line);border-radius:13px;
+  padding:17px 19px;margin-bottom:16px}
+h2{font-size:13px;margin:0 0 3px;letter-spacing:.04em;text-transform:uppercase;color:var(--muted)}
+.hint{color:var(--muted);font-size:12.5px;margin:0 0 13px}
+label{display:block;font-size:12px;color:var(--muted);margin:10px 0 4px}
+input,textarea,select{width:100%;padding:9px 11px;border-radius:9px;border:1px solid var(--line);
+  background:#0c0c0e;color:var(--ink);font:inherit}
+textarea{min-height:70px;resize:vertical;font-family:var(--mono);font-size:12.5px}
+button{font:inherit;padding:8px 14px;border-radius:9px;border:1px solid var(--line);
+  background:var(--fill-2);color:var(--ink);cursor:pointer}
+button:hover{background:#26262b}
+button.primary{background:var(--accent);border-color:transparent}
+button.ghost{background:none;color:var(--muted);border-style:dashed;width:100%;margin-top:11px}
+button.x{border:0;background:none;color:var(--muted);padding:2px 6px;font-size:17px;line-height:1}
+.block{border:1px solid var(--line);border-radius:11px;padding:13px 15px;margin-top:12px;background:#0c0c0e}
+.block-top{display:flex;align-items:center;gap:9px}
+.block-top .n{font:12px var(--mono);color:var(--amber);min-width:56px}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:11px}
+.chips{display:flex;flex-wrap:wrap;gap:7px;margin-top:5px}
+.chip{display:inline-flex;align-items:center;gap:6px;padding:5px 9px;border-radius:8px;
+  border:1px solid var(--line);font:12px var(--mono);cursor:pointer;user-select:none}
+.chip input{width:auto;margin:0}
+.chip.on{border-color:var(--amber);color:var(--amber)}
+footer{position:sticky;bottom:0;display:flex;gap:10px;align-items:center;padding:14px 22px;
+  background:#0f0f11ee;backdrop-filter:blur(18px);border-top:1px solid var(--line)}
+.msg{font-size:12.5px;color:var(--muted)}
+.msg.bad{color:var(--red)} .msg.good{color:var(--green)}
+.ears{display:grid;grid-template-columns:auto 1fr;gap:8px;align-items:center;margin-top:8px}
+.ears .kw{font:11.5px var(--mono);color:var(--muted);white-space:nowrap}
+code{font:12px var(--mono);color:var(--amber)}
+.done{background:#0c0c0e;border:1px solid var(--line);border-radius:11px;padding:13px 15px;
+  font:12.5px var(--mono);white-space:pre-wrap;color:var(--muted);margin-top:12px}
+</style>
+
+<header>
+  <h1>Write a story</h1>
+  <span class="sub" id="where">…</span>
+  <span style="margin-left:auto"></span>
+  <a href="/" style="color:var(--muted);text-decoration:none;font-size:12.5px">← Office</a>
+</header>
+
+<main>
+  <section>
+    <h2>Story</h2>
+    <p class="hint">The container. Its file <em>is</em> the story —
+      <code>requirements/&lt;slug&gt;.md</code>.</p>
+    <label for="title">Title</label>
+    <input id="title" placeholder="Password reset" autocomplete="off">
+    <label for="desc">What is it for? What breaks without it?</label>
+    <textarea id="desc" style="min-height:56px"
+      placeholder="A user who has forgotten their password can set a new one from an emailed link."></textarea>
+  </section>
+
+  <section>
+    <h2>Requirements</h2>
+    <p class="hint">One observable behaviour each, EARS-phrased. The criteria under a
+      requirement are what you mean by correct — an acceptance test is written
+      from them later, one test function per line.</p>
+    <div id="reqs"></div>
+    <button class="ghost" id="add-req">+ requirement</button>
+  </section>
+
+  <section>
+    <h2>Tasks</h2>
+    <p class="hint">A unit of work a single agent takes end to end. Its criteria are
+      what the worker reads; the files are what it may touch.</p>
+    <div id="tasks"></div>
+    <button class="ghost" id="add-task">+ task</button>
+  </section>
+
+  <div id="result"></div>
+</main>
+
+<footer>
+  <button class="primary" id="save">Write the files</button>
+  <span class="msg" id="msg"></span>
+</footer>
+
+<script>
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) =>
+  ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const PROJECT = new URLSearchParams(location.search).get("project") || "";
+const lines = (s) => String(s || "").split("\n").map((x) => x.trim()).filter(Boolean);
+
+let reqN = 0, taskN = 0;
+
+function reqBlock() {
+  reqN += 1;
+  const n = reqN;
+  const el = document.createElement("div");
+  el.className = "block req";
+  el.dataset.n = n;
+  el.innerHTML = `
+    <div class="block-top"><span class="n">REQ-${String(n).padStart(3, "0")}</span>
+      <strong style="font-size:12.5px;color:var(--muted)">requirement ${n}</strong>
+      <span style="margin-left:auto"></span><button class="x" title="Remove">&times;</button></div>
+    <div class="ears">
+      <span class="kw">WHEN</span><input class="trigger" placeholder="a reset link is requested">
+      <span class="kw">THE SYSTEM SHALL</span><input class="behaviour" placeholder="email a single-use token">
+    </div>
+    <label>Acceptance criteria — one per line</label>
+    <textarea class="crit" placeholder="A requested reset stores exactly one token
+The token is 32 bytes of urandom"></textarea>`;
+  el.querySelector(".x").onclick = () => { el.remove(); renumber(); };
+  $("#reqs").appendChild(el);
+  renumber();
+}
+
+function taskBlock() {
+  taskN += 1;
+  const el = document.createElement("div");
+  el.className = "block task";
+  el.innerHTML = `
+    <div class="block-top"><span class="n">task</span>
+      <input class="title" placeholder="Token issuer" style="flex:1">
+      <button class="x" title="Remove">&times;</button></div>
+    <div class="grid2">
+      <div><label>Files it may touch — comma separated</label>
+        <input class="files" placeholder="src/auth/token.py, tests/unit/test_token.py"></div>
+      <div><label>Requirements it satisfies</label><div class="chips claims"></div></div>
+    </div>
+    <label>Acceptance criteria — one per line</label>
+    <textarea class="crit" placeholder="One token per request
+A second request invalidates the first"></textarea>`;
+  el.querySelector(".x").onclick = () => { el.remove(); };
+  $("#tasks").appendChild(el);
+  renumber();
+}
+
+/* Requirement numbers are positional until the files are written — the repo
+   allocates the real ids, continuing from whatever already exists. The server
+   maps position to id, so these labels are a preview, not a promise. */
+function renumber() {
+  const reqs = [...document.querySelectorAll(".req")];
+  reqs.forEach((el, i) => {
+    el.dataset.n = i + 1;
+    el.querySelector(".n").textContent = "REQ-" + String(i + 1).padStart(3, "0");
+    el.querySelector("strong").textContent = "requirement " + (i + 1);
+  });
+  document.querySelectorAll(".task .claims").forEach((box) => {
+    const chosen = new Set([...box.querySelectorAll("input:checked")].map((c) => c.value));
+    box.innerHTML = reqs.length
+      ? reqs.map((_, i) => {
+          const id = "REQ-" + String(i + 1).padStart(3, "0");
+          return `<label class="chip${chosen.has(id) ? " on" : ""}">
+            <input type="checkbox" value="${id}"${chosen.has(id) ? " checked" : ""}>${id}</label>`;
+        }).join("")
+      : `<span class="msg">add a requirement first</span>`;
+    box.querySelectorAll("input").forEach((c) => {
+      c.onchange = () => c.closest(".chip").classList.toggle("on", c.checked);
+    });
+  });
+}
+
+function collect() {
+  const requirements = [...document.querySelectorAll(".req")].map((el) => {
+    const trigger = el.querySelector(".trigger").value.trim();
+    const behaviour = el.querySelector(".behaviour").value.trim();
+    return {
+      text: trigger || behaviour
+        ? `WHEN ${trigger || "<trigger>"} THE SYSTEM SHALL ${behaviour}` : "",
+      criteria: lines(el.querySelector(".crit").value),
+    };
+  }).filter((r) => r.text);
+
+  const tasks = [...document.querySelectorAll(".task")].map((el) => ({
+    title: el.querySelector(".title").value.trim(),
+    files: el.querySelector(".files").value.split(",").map((s) => s.trim()).filter(Boolean),
+    claims: [...el.querySelectorAll(".claims input:checked")].map((c) => c.value),
+    criteria: lines(el.querySelector(".crit").value),
+  })).filter((t) => t.title);
+
+  return {
+    title: $("#title").value.trim(),
+    description: $("#desc").value.trim(),
+    requirements, tasks,
+  };
+}
+
+function say(text, kind) {
+  const m = $("#msg");
+  m.textContent = text;
+  m.className = "msg" + (kind ? " " + kind : "");
+}
+
+$("#add-req").onclick = reqBlock;
+$("#add-task").onclick = taskBlock;
+
+$("#save").onclick = async () => {
+  const spec = collect();
+  if (!spec.title) return say("the story needs a title", "bad");
+  if (!spec.requirements.length) return say("a story with no requirement is a wish", "bad");
+
+  const btn = $("#save");
+  btn.disabled = true; say("writing…");
+  try {
+    const q = PROJECT ? `?project=${encodeURIComponent(PROJECT)}` : "";
+    const r = await fetch("/api/intake" + q, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(spec),
+    });
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error || r.status);
+    say("written", "good");
+    $("#result").innerHTML = `<div class="done">${esc(j.story)}
+  ${esc(j.requirements.join(", ")) || "no requirements"}
+${j.tasks.map((t) => "  " + esc(t)).join("\n") || "  no tasks"}
+
+Nothing under tests/acceptance/ yet — that is deliberate.
+An acceptance test that exists and passes trivially is worse than a missing
+one: gate 6 counts the file as coverage and the oracle goes quiet about a
+requirement nobody checked.</div>`;
+    window.scrollTo({ top: document.body.scrollHeight, behavior: "smooth" });
+  } catch (e) {
+    say(String(e.message), "bad");
+  } finally { btn.disabled = false; }
+};
+
+(async () => {
+  try {
+    const s = await (await fetch("/api/session", { cache: "no-store" })).json();
+    if (!s.authed) say("not signed in — writing will be refused", "bad");
+  } catch { /* the save will say so */ }
+  try {
+    const p = await (await fetch("/api/projects", { cache: "no-store" })).json();
+    const here = (p.projects || []).find((x) => x.id === PROJECT)
+      || (p.projects || []).find((x) => x.self);
+    if (here) $("#where").textContent = `${here.key} · ${here.name}`;
+  } catch { $("#where").textContent = ""; }
+  reqBlock();
+  taskBlock();
+})();
+</script>

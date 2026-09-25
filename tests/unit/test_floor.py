@@ -148,13 +148,38 @@ def test_a_story_does_not_hold_its_requirements_at_failing(snapshot: dict[str, A
             assert req["testStatus"] == "passing", f"{req['id']} is merged and tested"
 
 
-def test_criteria_come_from_the_acceptance_test(snapshot: dict[str, Any]) -> None:
-    """One test function per criterion, so the functions are the list."""
+def test_criteria_are_what_you_specified(snapshot: dict[str, Any]) -> None:
+    """Intent first, evidence beside it.
+
+    The criteria a person reads are the ones written in the story file. The
+    acceptance test's function names are reported separately — a spec with
+    four criteria and a test asserting two is a fact worth seeing, and
+    collapsing them into one list hides exactly that.
+    """
     for req in snapshot["requirements"]:
+        assert req["criteria"] == (req["criteriaSpecified"] or req["criteriaTested"])
         if req["test"] is None:
-            assert req["criteria"] == []
-        else:
-            assert req["criteria"], f"{req['id']} has a test but no criteria"
+            assert req["criteriaTested"] == []
+
+
+def test_a_requirement_with_no_test_still_shows_its_criteria(tmp_path: Path) -> None:
+    """The old rule returned [] until someone wrote a test.
+
+    That reads as "nothing was asked for" when it means "nothing is checked
+    yet" — the more dangerous of the two by a distance.
+    """
+    from factory import intake, projects
+
+    home = Path(projects.create("CritFixture", self_repo=REPO, root=tmp_path)["path"])
+    intake.create_story(home, "Login")
+    intake.add_requirements(home, "login", [
+        {"text": "WHEN a THE SYSTEM SHALL b", "criteria": ["First thing", "Second thing"]},
+    ])
+    snap = floor_state(home, state(home))
+    req = next(r for r in snap["requirements"] if r["id"] == "REQ-001")
+    assert req["test"] is None
+    assert req["criteria"] == ["First thing", "Second thing"]
+    assert req["criteriaTested"] == []
 
 
 # --- the installed bundle --------------------------------------------------

@@ -402,8 +402,11 @@ AUTH_JS = """<style>
   if (document.readyState !== "loading") document.body.appendChild(bar);
 
   function paint(authed) {
+    // Writing a spec is a different act from watching the floor, so it gets
+    // its own page rather than a dialog over the office.
     bar.innerHTML = authed
-      ? '<span class="on" style="padding:7px 11px;border:1px solid #3a7d4a;border-radius:8px">signed in</span>'
+      ? '<a href="/new">+ New story</a>'
+        + '<span class="on" style="padding:7px 11px;border:1px solid #3a7d4a;border-radius:8px">signed in</span>'
       : '<button id="fx-in">Sign in to act</button>';
     var b = document.getElementById("fx-in");
     if (b) b.onclick = ask;

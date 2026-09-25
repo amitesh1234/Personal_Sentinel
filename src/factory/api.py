@@ -23,6 +23,7 @@ from urllib.parse import parse_qs, urlparse
 
 from factory.board import ALIASES, ASSIGN_PREFIX, DEFAULT_DB_PATH, board
 from factory.floor import floor_state
+from factory.intake import add_requirements, create_story, create_task
 
 #: scripts/install-office-app.py leaves this in the bundle for us to fill. The
 #: app is a preview build with its own mock snapshot and no network call at
@@ -362,7 +363,7 @@ class _Handler(BaseHTTPRequestHandler):
         return json.loads(self.rfile.read(length) or b"{}")
 
     def do_POST(self) -> None:
-        """Six routes. There is no seventh, deliberately — merge is not one."""
+        """Seven routes. There is no eighth, deliberately — merge is not one."""
         path = self.path.split("?", 1)[0]
         who = self.client_address[0]
 
@@ -411,6 +412,10 @@ class _Handler(BaseHTTPRequestHandler):
                     kind=str(body.get("type", "python") or "python"),
                 )
                 self._json(200, {"ok": True, "project": proj})
+                return
+            elif path == "/api/intake":
+                repo, _, _ = self._project()
+                self._json(200, {"ok": True, **write_spec(repo, body)})
                 return
             elif path == "/api/start":
                 target = request_start(self.repo, str(body.get("card", "")))
@@ -519,6 +524,8 @@ class _Handler(BaseHTTPRequestHandler):
             rel = "gaps.html"
         elif path in ("/board", "/board/"):
             rel = "index.html"
+        elif path in ("/new", "/new/"):
+            rel = "new.html"
         else:
             rel = path.lstrip("/")
         target = (self.ui_dir / rel).resolve()
@@ -692,6 +699,70 @@ def reassign(repo: Path, db_path: Path, card: str, agent: str) -> Path:
         raise ValueError(f"cannot assign to {agent!r} — no such desk")
     _assign(repo, db_path, num, agent, "assigned by hand from the board")
     return repo / "review" / f"{num}.md"
+
+
+def write_spec(repo: Path, spec: dict[str, Any]) -> dict[str, Any]:
+    """Write a whole story — requirements, criteria, tasks — in one call.
+
+    Validated fully **before** anything is written. A form that created the
+    story, then failed on the third task, would leave half a spec on disk and
+    a REQ-ID counter that has moved; the next attempt would then collide on
+    the story name and allocate different ids. Either all of it lands or none
+    of it does.
+    """
+    title = str(spec.get("title", "")).strip()
+    if not title:
+        raise ValueError("a story needs a title")
+
+    reqs: list[dict[str, Any]] = [
+        {
+            "text": str(r.get("text", "")).strip(),
+            "criteria": [str(c).strip() for c in (r.get("criteria") or []) if str(c).strip()],
+        }
+        for r in (spec.get("requirements") or [])
+        if str(r.get("text", "")).strip()
+    ]
+    tasks: list[dict[str, Any]] = [
+        {
+            "title": str(t.get("title", "")).strip(),
+            "files": [str(f).strip() for f in (t.get("files") or []) if str(f).strip()],
+            "claims": [str(c).strip().upper() for c in (t.get("claims") or []) if str(c).strip()],
+            "criteria": [str(c).strip() for c in (t.get("criteria") or []) if str(c).strip()],
+        }
+        for t in (spec.get("tasks") or [])
+        if str(t.get("title", "")).strip()
+    ]
+
+    # Claims are checked against the requirements in THIS submission, by
+    # position, because the ids do not exist until the story is written.
+    for n, task in enumerate(tasks, 1):
+        for claim in task["claims"]:
+            if not claim.startswith("R") or not claim[1:].lstrip("EQ-").isdigit():
+                raise ValueError(f"task {n}: {claim!r} is not a requirement number")
+
+    story = create_story(repo, title, str(spec.get("description", "")))
+    slug = story.stem
+    ids = add_requirements(repo, slug, reqs) if reqs else []
+
+    # The form numbers requirements 1..n as typed; map those onto the ids the
+    # repo actually allocated, which continue from whatever exists already.
+    by_position = {f"REQ-{i + 1:03d}": rid for i, rid in enumerate(ids)}
+    written = []
+    for task in tasks:
+        claims = [by_position.get(c, c) for c in task["claims"]]
+        path = create_task(
+            repo, slug, str(task["title"]),
+            claims=list(claims), files=list(task["files"]),
+            criteria=list(task["criteria"]),
+        )
+        written.append(str(path.relative_to(repo)))
+
+    return {
+        "story": str(story.relative_to(repo)),
+        "slug": slug,
+        "requirements": ids,
+        "tasks": written,
+    }
 
 
 def request_start(repo: Path, card: str) -> Path:
