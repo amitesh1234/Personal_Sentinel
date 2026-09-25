@@ -662,11 +662,17 @@ def test_the_module_reaches_no_further_than_the_filesystem() -> None:
 
 
 def test_the_real_repo_indexes(tmp_path: Path) -> None:
-    """The repo itself is the one input this scanner must never choke on."""
+    """The repo itself is the one input this scanner must never choke on.
+
+    It asserts nothing about WHAT is in the board: an empty factory is a
+    legitimate state, and a test that needed work in flight would fail the
+    moment the board was cleared — which is exactly what happened to the
+    version of this test that asserted `stories` was non-empty.
+    """
     got = board(REPO, tmp_path / "board.db")
 
-    assert got["stories"], "requirements/ holds stories"
     assert got["orphan_tasks"] == [], "every task under tasks/ names a story that exists"
+    assert got["generated_at"]
     for story in got["stories"]:
         assert story["title"]
     assert all(task["status"] for story in got["stories"] for task in story["tasks"])

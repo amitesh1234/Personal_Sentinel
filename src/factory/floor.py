@@ -70,9 +70,14 @@ DEPARTMENTS = {"product": "product", "delivery": "tech", "tech": "tech", "qa": "
 #: a worker that stopped to ask a question is doing the one thing this system
 #: was built to make it do. Rendering that as anger teaches you to dread the
 #: correct behaviour.
+#: Five faces were five yellow circles at 15px on a laptop — the shapes only
+#: differ in the eyebrows, which is the first detail lost when a glyph is
+#: small. These differ in SILHOUETTE and in hue, so the state survives being
+#: tiny and survives a greyscale screenshot, which is what
+#: OFFICE-STATES.md's "colour is never the only channel" is protecting.
 FACE = {
-    "ready": "🙂", "working": "😐", "stressed": "😣",
-    "waiting": "🤔", "broken": "😠",
+    "ready": "☕", "working": "⚙️", "stressed": "🔥",
+    "waiting": "❓", "broken": "⛔",
 }
 MOOD_COLOUR = {
     "ready": "green", "working": "neutral", "stressed": "orange",

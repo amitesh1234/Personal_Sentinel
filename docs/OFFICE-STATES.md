@@ -57,13 +57,19 @@ All read from `factory.conf`, never hardcoded in the view.
 
 Computed on the server with the state. The view renders; it never decides.
 
-| State | Face | Colour | Lamp | Pose |
+| State | Badge | Colour | Lamp | Pose |
 |---|---|---|---|---|
-| `ready` | 🙂 | green | steady green | upright, hands away, mug |
-| `working` | 😐 | neutral | steady green | upright, hands at keyboard |
-| `stressed` | 😣 | **orange** | steady amber | hunched, head down, paper stacked |
-| `waiting` | 🤔 | **blue** | slow blue pulse | turned out, looking at you |
-| `broken` | 😠 | **red** | fast red pulse | leaning back, hands off |
+| `ready` | ☕ | green | steady green | upright, hands away, mug |
+| `working` | ⚙️ | neutral | steady green | upright, hands at keyboard |
+| `stressed` | 🔥 | **orange** | steady amber | hunched, head down, paper stacked |
+| `waiting` | ❓ | **blue** | slow blue pulse | turned out, looking at you |
+| `broken` | ⛔ | **red** | fast red pulse | leaning back, hands off |
+
+**Not faces.** The first version used 🙂 😐 😣 🤔 😠, which at the size the office
+actually renders on a laptop are five yellow circles differing only in the
+eyebrows — the first detail a small glyph loses. These differ in silhouette
+first and hue second, so the state reads at a glance and still reads in a
+greyscale screenshot.
 
 Three rules:
 

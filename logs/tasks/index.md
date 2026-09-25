@@ -1,2 +1,1 @@
 - 0000 · Baseline scaffold · REQ-000 · scaffolded
-- 0001 · STATUS.md parser · REQ-001 REQ-002 · merged 2026-09-23

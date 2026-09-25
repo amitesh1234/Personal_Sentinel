@@ -204,15 +204,30 @@ def test_the_department_map_cannot_grow_a_name_the_app_lacks() -> None:
     assert set(MAP.values()) <= DEPARTMENTS
 
 
-def test_an_agent_assignee_resolves_to_a_desk(snapshot: dict[str, Any]) -> None:
+def test_an_agent_assignee_resolves_to_a_desk(tmp_path: Path) -> None:
     """A task stores a Unix user; every desk is keyed by role id.
 
     Without the alias every card reported `assignee: null` while the board
     beside it showed four tasks at that same desk.
+
+    Built on its own fixture rather than read from the live repo: the first
+    version asserted the repo had tasks, and died the day the board was
+    cleared. A test that needs the factory to be busy is a test that fails
+    for the wrong reason.
     """
-    subtasks = [c for c in snapshot["cards"] if c["type"] != "story"]
-    assert subtasks, "no subtasks to check"
+    from factory import intake, projects
+
+    home = Path(projects.create("Fixture", self_repo=REPO, root=tmp_path)["path"])
+    intake.create_story(home, "Login", "Signing in.")
+    intake.add_requirements(home, "login", ["WHEN a THE SYSTEM SHALL b"])
+    intake.create_task(home, "login", "Token issuer", claims=["REQ-001"])
+
+    snap = floor_state(home, state(home))
+    subtasks = [c for c in snap["cards"] if c["type"] != "story"]
+    assert subtasks, "the fixture built no task"
     assert all(c["assignee"] is not None for c in subtasks)
+    assert all(c["assignee"]["role"] in {"work", "qa-exec", None} or
+               c["assignee"]["kind"] == "human" for c in subtasks)
 
 
 # --- seating ---------------------------------------------------------------
