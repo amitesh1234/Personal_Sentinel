@@ -246,3 +246,38 @@ def test_no_seating_patch_introduces_motion() -> None:
     for name, _, after in mod.SEATING:
         assert "frame" not in after, name
         assert "ANIMATES" not in after and "qa.has" not in after, name
+
+
+# --- attention -------------------------------------------------------------
+def test_a_task_assigned_to_you_is_waiting_on_you(snapshot: dict[str, Any]) -> None:
+    """Nobody else will move it, so it belongs on the attention list.
+
+    Leaving it off was a real hole: the desk read "1 waiting on you" while the
+    header counted 0, because the note and the list were computed separately.
+    """
+    mine = [
+        c for c in snapshot["cards"]
+        if c["type"] != "story"
+        and (c.get("assignee") or {}).get("kind") == "human"
+        and c["status"] != "completed"
+    ]
+    listed = {a["card"] for a in snapshot["attention"]}
+    for card in mine:
+        assert card["id"] in listed, f"{card['key']} sits with you but is not listed"
+
+
+def test_the_desk_note_and_the_header_cannot_disagree(snapshot: dict[str, Any]) -> None:
+    """Both are read off the one list, so there is nothing to keep in step."""
+    note = next(r.get("note") for r in snapshot["roles"] if r["role"] == "human")
+    count = len(snapshot["attention"])
+    assert note == (f"{count} waiting on you" if count else "All clear")
+
+
+def test_a_finished_task_stops_asking_for_you(snapshot: dict[str, Any]) -> None:
+    done = {c["id"] for c in snapshot["cards"] if c["status"] == "completed"}
+    assert not (done & {a["card"] for a in snapshot["attention"]})
+
+
+def test_attention_severities_are_ones_the_app_knows(snapshot: dict[str, Any]) -> None:
+    for a in snapshot["attention"]:
+        assert a["severity"] in {"P1", "P2"}

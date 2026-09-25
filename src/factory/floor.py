@@ -293,8 +293,32 @@ def _attention(state: dict[str, Any], cards: list[dict[str, Any]],
 
     An attention list that includes anything less than "a human must act"
     stops being read, and then the one entry that mattered scrolls past.
+
+    Two kinds qualify, and a task assigned to you is the second:
+
+    P1  a desk is broken or blocked — the factory has stopped
+    P2  a task sits with a human — nobody else will move it
+
+    Leaving out the second was a real hole. The human's desk read "1 waiting
+    on you" while the header counted 0, because the note and the list were
+    computed from different things. They now come from this one function.
     """
     out = []
+    for task in cards:
+        if task["type"] == "story" or task["status"] == "completed":
+            continue
+        who = task.get("assignee") or {}
+        if who.get("kind") != "human":
+            continue
+        out.append({
+            "card": task["id"], "key": task["key"],
+            "reason": "input-required",
+            "severity": "P2",
+            "tag": None,
+            "excerpt": task.get("title", ""),
+            "waitingMinutes": 0,     # the factory does not clock this yet
+            "url": task["url"],
+        })
     for c in state.get("crew", []):
         if c.get("state") not in ("broken", "waiting"):
             continue
@@ -363,6 +387,8 @@ def floor_state(repo: Path, state: dict[str, Any],
     for card in cards:
         card["acceptance"] = _card_acceptance(card, tested)
 
+    attention = _attention(state, cards, project)
+    waiting = len(attention)
     agents = _agents(repo, state)
     claimed = {a["card"]: a["host"] for a in agents}
     for card in cards:
@@ -396,13 +422,15 @@ def floor_state(repo: Path, state: dict[str, Any],
                 "state": "active" if c.get("live") else "planned",
                 "running": sum(1 for a in agents if a["role"] == c["id"]),
                 **CAPABILITIES.get(c["id"], {"can": [], "cannot": []}),
-                **({"note": f"{c['count']} waiting on you"}
-                   if c["id"] == "human" and c.get("count") else {}),
+                # Read off the attention list rather than counted again, so
+                # the desk and the header cannot say different numbers.
+                **({"note": f"{waiting} waiting on you" if waiting else "All clear"}
+                   if c["id"] == "human" else {}),
             }
             for c in crew
         ],
         "requirements": requirements,
         "agents": agents,
         "cards": cards,
-        "attention": _attention(state, cards, project),
+        "attention": attention,
     }
