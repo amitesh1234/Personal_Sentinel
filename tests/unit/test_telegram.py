@@ -235,10 +235,10 @@ def test_tasks_on_an_empty_project_says_so(repo: Path) -> None:
     assert "No tasks yet" in fake.last()
 
 
-def test_an_unknown_card_is_not_invented(repo: Path) -> None:
+def test_an_unknown_task_is_not_invented(repo: Path) -> None:
     fake = Fake()
-    _bot(repo, fake).handle(_msg("/card 0099"))
-    assert "No card 0099" in fake.last()
+    _bot(repo, fake).handle(_msg("/task 0099"))
+    assert "No task 0099" in fake.last()
 
 
 def test_help_lists_the_commands(repo: Path) -> None:
@@ -371,3 +371,141 @@ def test_the_admin_channel_needs_no_stored_id() -> None:
     """General always exists. An Admin topic would be a third id to lose."""
     from factory.telegram import ADMIN
     assert ADMIN is None
+
+
+# --- one vocabulary --------------------------------------------------------
+#: The only four words this factory uses for work, anywhere a person reads.
+VOCABULARY = ("story", "task", "requirement", "acceptance criteria")
+
+#: Words that mean the same thing and must not appear beside them.
+FOREIGN = ("issue", "ticket", "backlog item", "user story point")
+
+
+def test_no_foreign_word_for_work_reaches_a_person() -> None:
+    """One name per thing. Two names is two things, to a reader."""
+    import ast
+
+    from factory import telegram
+
+    tree = ast.parse(Path(telegram.__file__).read_text(encoding="utf-8"))
+    # Docstrings out: they explain the code to whoever edits it, and may name
+    # a word precisely to say it is banned. Comments are not in the AST at all.
+    docs = {
+        id(node.body[0].value)
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef))
+        and node.body
+        and isinstance(node.body[0], ast.Expr)
+        and isinstance(node.body[0].value, ast.Constant)
+        and isinstance(node.body[0].value.value, str)
+    }
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Constant) or not isinstance(node.value, str):
+            continue
+        if id(node) in docs:
+            continue
+        low = node.value.lower()
+        for word in FOREIGN:
+            assert word not in low, f"{word!r} in user-facing text: {node.value[:60]!r}"
+
+
+def test_help_teaches_the_four_words() -> None:
+    from factory.telegram import HELP
+    for word in VOCABULARY:
+        assert word in HELP.lower(), f"{word} is not in /help"
+
+
+def test_the_menu_uses_the_vocabulary() -> None:
+    labels = " ".join(
+        b["text"].lower() for row in MENU_MARKUP["inline_keyboard"] for b in row
+    )
+    for word in ("stories", "tasks", "requirements"):
+        assert word in labels, f"{word} is not a button"
+
+
+def test_a_task_shows_its_requirements_and_criteria(repo: Path) -> None:
+    """The four words are a hierarchy, so the detail view must show it."""
+    fake = Fake()
+    bot = _bot(repo, fake)
+    proj = bot.projects()[0]
+
+    (Path(proj["path"]) / "requirements").mkdir(exist_ok=True)
+    (Path(proj["path"]) / "requirements" / "login.md").write_text(
+        "---\ntype: Story\ntitle: Login\ndescription: Signing in.\n---\n\n"
+        "# Story: Login\n\n## Requirements\n\n"
+        "**REQ-007** — WHEN a reset token is used THE SYSTEM SHALL refuse it a second time\n",
+        encoding="utf-8",
+    )
+    (Path(proj["path"]) / "tasks" / "login").mkdir(parents=True, exist_ok=True)
+    (Path(proj["path"]) / "tasks" / "login" / "0007-reset-token.md").write_text(
+        "---\ntask: \"0007\"\nstory: login\ntitle: Reset token\n"
+        "claims: [REQ-007]\nfiles: [src/x.py]\ntier: 1\ndepends_on: []\n---\n",
+        encoding="utf-8",
+    )
+    acc = Path(proj["path"]) / "tests" / "acceptance" / "login"
+    acc.mkdir(parents=True, exist_ok=True)
+    (acc / "test_req_007.py").write_text(
+        '"""REQ-007."""\n\n\ndef test_req_007_an_expired_token_is_refused() -> None:\n'
+        "    assert True\n\n\ndef test_req_007_a_used_token_cannot_be_replayed() -> None:\n"
+        "    assert True\n",
+        encoding="utf-8",
+    )
+    out = bot.cmd_task(proj, "0007")
+    assert "REQ-007" in out
+    assert "acceptance criteria" in out
+    assert "An expired token is refused" in out
+    assert "A used token cannot be replayed" in out
+
+
+def test_criteria_are_not_ticked_off(repo: Path) -> None:
+    """The factory records that a test exists, not that a criterion passed.
+
+    A tick beside each line would be the most convincing kind of invented.
+    """
+    fake = Fake()
+    bot = _bot(repo, fake)
+    proj = bot.projects()[0]
+    acc = Path(proj["path"]) / "tests" / "acceptance" / "baseline"
+    crits = bot.criteria_for(proj, "REQ-000")
+    assert acc.is_dir() and crits, "no baseline criteria to check"
+    assert not any(c.startswith(("✓", "✗")) for c in crits)
+
+
+def test_a_requirement_without_a_test_says_so(repo: Path) -> None:
+    fake = Fake()
+    bot = _bot(repo, fake)
+    assert bot.criteria_for(bot.projects()[0], "REQ-999") == []
+
+
+def test_stories_and_requirements_have_their_own_views(repo: Path) -> None:
+    fake = Fake()
+    bot = _bot(repo, fake)
+    bot.handle(_msg("/stories"))
+    assert "stories" in fake.last().lower()
+    bot.handle(_msg("/requirements"))
+    assert "requirements" in fake.last().lower()
+
+
+def test_a_task_with_no_story_is_shown_not_hidden(repo: Path) -> None:
+    """A task naming a story with no requirements file is an orphan.
+
+    The board drops it out of every story. Leaving it out of the listing too
+    would make a real, broken task simply invisible.
+    """
+    fake = Fake()
+    bot = _bot(repo, fake)
+    proj = bot.projects()[0]
+    d = Path(proj["path"]) / "tasks" / "nowhere"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "0042-lost.md").write_text(
+        '---\ntask: "0042"\nstory: nowhere\ntitle: Lost task\n'
+        "claims: []\nfiles: []\ntier: 1\ndepends_on: []\n---\n",
+        encoding="utf-8",
+    )
+    listing = bot.cmd_tasks(proj)
+    assert "0042" in listing, "an orphan task vanished from the listing"
+    assert "No story" in listing
+
+    detail = bot.cmd_task(proj, "0042")
+    assert "Lost task" in detail
+    assert "no requirements file" in detail

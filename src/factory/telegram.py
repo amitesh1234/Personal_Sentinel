@@ -39,6 +39,7 @@ from pathlib import Path
 from typing import Any
 
 from factory.api import DEFAULT_DB_PATH, append_requirement, reassign, state, write_answer
+from factory.floor import acceptance_file, criteria
 from factory.projects import create as create_project
 from factory.projects import discover as discover_projects
 
@@ -78,11 +79,18 @@ ADMIN = None
 NAME_PROMPT = "Name the new project"
 
 #: Inline-keyboard payloads. Telegram caps callback_data at 64 bytes.
+#:
+#: The four words on these buttons are the only four this factory uses for
+#: work: a **story** holds **tasks**, a task claims **requirements**, and a
+#: requirement is proved by its **acceptance criteria**. Nothing is a "card",
+#: an "issue" or a "ticket" anywhere a person reads.
 MENU_MARKUP = {
     "inline_keyboard": [
         [{"text": "➕ New project", "callback_data": "new"},
          {"text": "📁 Projects", "callback_data": "projects"}],
-        [{"text": "📋 Board", "callback_data": "board"},
+        [{"text": "📖 Stories", "callback_data": "stories"},
+         {"text": "📋 Tasks", "callback_data": "tasks"}],
+        [{"text": "✅ Requirements", "callback_data": "requirements"},
          {"text": "🧵 Topics", "callback_data": "topics"}],
         [{"text": "❔ Help", "callback_data": "help"}],
     ]
@@ -300,24 +308,106 @@ class Bot:
                     f"  <code>{t['id']}</code> {t.get('title', '')} — "
                     f"{t.get('status')} · {t.get('assignee') or 'unassigned'}"
                 )
+        orphans = data.get("orphan_tasks", [])
+        if orphans:
+            lines.append("\n<b>⚠ No story</b> <i>(no requirements file)</i>")
+            for t in orphans:
+                total += 1
+                lines.append(
+                    f"  <code>{t['id']}</code> {t.get('title', '')} — "
+                    f"wants story <code>{t.get('story', '?')}</code>"
+                )
         if not total:
             lines.append("\nNo tasks yet.")
         return "\n".join(lines)
 
-    def cmd_card(self, project: dict[str, Any], card: str) -> str:
+    def criteria_for(self, project: dict[str, Any], req_id: str) -> list[str]:
+        """The acceptance criteria for one requirement.
+
+        Read from that requirement's acceptance test, one criterion per test
+        function, because the handbook requires exactly that correspondence.
+        Prose in the task file describes them; the test file enumerates them,
+        and only one of the two can be counted.
+        """
+        return criteria(acceptance_file(Path(project["path"]), req_id))
+
+    def cmd_stories(self, project: dict[str, Any]) -> str:
         data = self._board(project)
+        lines = [f"<b>{project['key']} · {project['name']}</b> — stories"]
         for story in data.get("stories", []):
-            for t in story.get("tasks", []):
-                if str(t.get("id")) == card:
-                    return (
-                        f"<b>{project['key']}-{card}</b> {t.get('title', '')}\n"
-                        f"status: {t.get('status')}\n"
-                        f"assignee: {t.get('assignee') or 'unassigned'}\n"
-                        f"claims: {', '.join(t.get('claims') or []) or '—'}\n"
-                        f"review cycles: {t.get('review_cycles') or 0}\n"
-                        f"branch: {t.get('branch') or '—'}"
-                    )
-        return f"No card {card} in {project['key']}."
+            tasks = story.get("tasks", [])
+            reqs = story.get("requirements", [])
+            lines.append(
+                f"\n<b>{story.get('title') or story['slug']}</b>"
+                f"\n  <code>{story['slug']}</code>"
+                f"\n  {len(tasks)} task(s), {len(reqs)} requirement(s)"
+            )
+        if len(lines) == 1:
+            lines.append("\nNo stories yet.")
+        return "\n".join(lines)
+
+    def cmd_requirements(self, project: dict[str, Any]) -> str:
+        data = self._board(project)
+        lines = [f"<b>{project['key']} · {project['name']}</b> — requirements"]
+        for story in data.get("stories", []):
+            for req in story.get("requirements", []):
+                rid = req["id"] if isinstance(req, dict) else str(req)
+                crits = self.criteria_for(project, rid)
+                lines.append(f"\n<b>{rid}</b> — {story.get('title') or story['slug']}")
+                if crits:
+                    lines.extend(f"  ✓ {c}" for c in crits)
+                else:
+                    lines.append("  <i>no acceptance test yet</i>")
+        if len(lines) == 1:
+            lines.append("\nNo requirements yet.")
+        return "\n".join(lines)
+
+    def _all_tasks(self, data: dict[str, Any]) -> list[tuple[dict[str, Any], dict[str, Any]]]:
+        """Every task with the story it belongs to, orphans included.
+
+        A task whose `story:` names no `requirements/<slug>.md` is an orphan.
+        Leaving those out of the listing makes a real, broken task invisible —
+        so they are shown, and labelled as having no story.
+        """
+        pairs = [
+            (story, task)
+            for story in data.get("stories", [])
+            for task in story.get("tasks", [])
+        ]
+        pairs += [({"slug": t.get("story", "?"), "title": None, "orphan": True}, t)
+                  for t in data.get("orphan_tasks", [])]
+        return pairs
+
+    def cmd_task(self, project: dict[str, Any], task: str) -> str:
+        data = self._board(project)
+        for story, t in self._all_tasks(data):
+            if str(t.get("id")) == task:
+                reqs = t.get("claims") or []
+                where = (story.get("title") or story["slug"]) + (
+                    " ⚠ no requirements file — this task has no story"
+                    if story.get("orphan") else ""
+                )
+                out = [
+                    f"<b>{project['key']}-{task}</b> {t.get('title', '')}",
+                    f"story: {where}",
+                    f"status: {t.get('status')}",
+                    f"assignee: {t.get('assignee') or 'unassigned'}",
+                    f"requirements: {', '.join(reqs) or '—'}",
+                    f"review cycles: {t.get('review_cycles') or 0}",
+                    f"branch: {t.get('branch') or '—'}",
+                ]
+                for rid in reqs:
+                    crits = self.criteria_for(project, rid)
+                    out.append(f"\n<b>{rid}</b> acceptance criteria")
+                    if crits:
+                        # No tick or cross: the factory records whether the
+                        # test exists and whether the task merged, not a
+                        # per-criterion result. A tick here would be invented.
+                        out.extend(f"  • {c}" for c in crits)
+                    else:
+                        out.append("  <i>no acceptance test yet</i>")
+                return "\n".join(out)
+        return f"No task {task} in {project['key']}."
 
     def cmd_projects(self) -> str:
         lines = ["<b>Projects</b>"]
@@ -360,11 +450,11 @@ class Bot:
             return
 
         if not text.startswith("/") and "CLARIFY" in quoted:
-            card = _num(quoted)
+            task = _num(quoted)
             proj = here or self._project(None)
-            if card and proj:
-                write_answer(Path(proj["path"]), card, text)
-                self.send(f"Answered {proj['key']}-{card}.", thread)
+            if task and proj:
+                write_answer(Path(proj["path"]), task, text)
+                self.send(f"Answered task {proj['key']}-{task}.", thread)
                 return
 
         if not text.startswith("/"):
@@ -400,36 +490,45 @@ class Bot:
                     self.send("No such project.", thread)
                 else:
                     self.send(self.cmd_tasks(proj), self.topic_for(proj) or thread)
-            elif cmd == "/card":
+            elif cmd in ("/task", "/card"):
                 proj = here or self._project(None)
-                card = _num(args[0]) if args else None
-                if not card or not proj:
-                    self.send("Usage: /card 0002", thread)
+                task = _num(args[0]) if args else None
+                if not task or not proj:
+                    self.send("Usage: /task 0002", thread)
                 else:
-                    self.send(self.cmd_card(proj, card), thread)
+                    self.send(self.cmd_task(proj, task), thread)
+            elif cmd == "/stories":
+                proj = self._project(args[0] if args else None) or here
+                self.send(self.cmd_stories(proj) if proj else "No such project.", thread)
+            elif cmd in ("/requirements", "/reqs"):
+                proj = self._project(args[0] if args else None) or here
+                self.send(self.cmd_requirements(proj) if proj else "No such project.", thread)
             elif cmd == "/answer":
                 proj = here or self._project(None)
-                card = _num(args[0]) if args else None
+                task = _num(args[0]) if args else None
                 body = " ".join(args[1:])
-                if not (card and body and proj):
+                if not (task and body and proj):
                     self.send("Usage: /answer 0002 your answer here", thread)
                 else:
-                    write_answer(Path(proj["path"]), card, body)
-                    self.send(f"Answered {proj['key']}-{card}.", thread)
+                    write_answer(Path(proj["path"]), task, body)
+                    self.send(f"Answered task {proj['key']}-{task}.", thread)
             elif cmd == "/assign":
                 proj = here or self._project(None)
-                card = _num(args[0]) if args else None
+                task = _num(args[0]) if args else None
                 who = args[1] if len(args) > 1 else ""
-                if not (card and who and proj):
+                if not (task and who and proj):
                     self.send("Usage: /assign 0002 work|qa-exec|human", thread)
                 else:
                     path = Path(proj["path"])
-                    reassign(path, path / DEFAULT_DB_PATH, card, who)
-                    self.send(f"{proj['key']}-{card} → {who}.", thread)
-            elif cmd == "/req":
+                    reassign(path, path / DEFAULT_DB_PATH, task, who)
+                    self.send(f"Task {proj['key']}-{task} → {who}.", thread)
+            elif cmd in ("/requirement", "/req"):
                 proj = here or self._project(None)
                 if len(args) < 3 or not proj:
-                    self.send("Usage: /req <story-slug> REQ-011 WHEN … SHALL …", thread)
+                    self.send(
+                        "Usage: /requirement &lt;story&gt; REQ-011 WHEN … THE SYSTEM SHALL …",
+                        thread,
+                    )
                 else:
                     append_requirement(Path(proj["path"]), args[0], args[1], " ".join(args[2:]))
                     self.send(f"Added {args[1]} to {args[0]}.", thread)
@@ -464,10 +563,15 @@ class Bot:
         elif data == "topics":
             self.handle({"from": {"id": int(user)}, "chat": {"id": self.chat},
                          "text": "/topics", "message_thread_id": thread})
-        elif data == "board":
+        elif data in ("tasks", "stories", "requirements"):
             proj = self._project_for_thread(thread) or self._project(None)
             if proj:
-                self.send(self.cmd_tasks(proj), thread)
+                body = {
+                    "tasks": self.cmd_tasks,
+                    "stories": self.cmd_stories,
+                    "requirements": self.cmd_requirements,
+                }[data](proj)
+                self.send(body, thread)
 
     def poll_once(self) -> int:
         res = self.call("getUpdates", {"offset": self.offset, "timeout": POLL_SECONDS})
@@ -502,17 +606,22 @@ class Bot:
 
 
 HELP = """<b>Factory</b>
+A <b>story</b> holds <b>tasks</b>. A task claims <b>requirements</b>.
+A requirement is proved by its <b>acceptance criteria</b>.
+
 /menu — buttons, in General
 /projects — every project
 /topics — give each project its own topic
-/tasks [KEY] — the board
-/card 0002 — one card
-/answer 0002 … — answer a blocked card
+/stories — stories in this project
+/tasks [KEY] — tasks, under their stories
+/task 0002 — one task and its acceptance criteria
+/requirements — every requirement and its criteria
+/answer 0002 … — answer a blocked task
 /assign 0002 work|qa-exec|human
-/req &lt;story&gt; REQ-011 WHEN … SHALL …
+/requirement &lt;story&gt; REQ-011 WHEN … THE SYSTEM SHALL …
 /newproject Acme Web
 
-Reply to a [CLARIFY] message to answer that card."""
+Reply to a [CLARIFY] message to answer that task."""
 
 
 def main() -> int:

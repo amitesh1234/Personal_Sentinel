@@ -22,7 +22,7 @@ from typing import Any
 
 from factory.board import ALIASES
 
-__all__ = ["floor_state"]
+__all__ = ["acceptance_file", "criteria", "floor_state"]
 
 #: The factory viewing itself. Any other project overrides this from its own
 #: factory.conf; see factory.projects, where a project is a directory rather
@@ -147,7 +147,7 @@ def _age_minutes(path: str | None) -> int:
         return 0
 
 
-def _acceptance_file(repo: Path, rid: str) -> Path | None:
+def acceptance_file(repo: Path, rid: str) -> Path | None:
     """`tests/acceptance/<story>/test_req_<nnn>.py` — one file per REQ-ID."""
     tail = rid.split("-")[-1].lower()
     for cand in sorted((repo / "tests" / "acceptance").rglob(f"test_req_{tail}.py")):
@@ -155,7 +155,7 @@ def _acceptance_file(repo: Path, rid: str) -> Path | None:
     return None
 
 
-def _criteria(test: Path | None) -> list[str]:
+def criteria(test: Path | None) -> list[str]:
     """One test function per acceptance criterion — so the functions are the list.
 
     Read from the acceptance test rather than from prose in the task file.
@@ -195,7 +195,7 @@ def _requirements(repo: Path, cards: list[dict[str, Any]]) -> list[dict[str, Any
         body = md.read_text(encoding="utf-8", errors="replace")
         for rid, text in _REQ.findall(body):
             claimed = [c for c in cards if rid in (c.get("reqIds") or [])]
-            test = _acceptance_file(repo, rid)
+            test = acceptance_file(repo, rid)
             # Only the subtasks decide. A story card lists its children's
             # REQ-IDs and carries no status of its own, so counting it would
             # hold every requirement at `failing` for as long as the story is
@@ -209,7 +209,7 @@ def _requirements(repo: Path, cards: list[dict[str, Any]]) -> list[dict[str, Any
                           if story_card else None),
                 "trigger": trigger.replace("WHEN", "", 1).strip(" \n*—-"),
                 "response": (response or text).strip(" \n*—-"),
-                "criteria": _criteria(test),
+                "criteria": criteria(test),
                 "test": str(test.relative_to(repo)) if test else None,
                 "testStatus": "missing" if test is None else "passing" if done else "failing",
                 "source": md.name,

@@ -143,7 +143,7 @@ footer{max-width:1180px;margin:0 auto;padding:0 22px 40px;font-size:11.5px;color
 </form></dialog>
 
 <dialog id="dlg-answer"><form class="dlg" method="dialog">
-  <h3>Answer <span id="ans-card"></span></h3>
+  <h3>Answer task <span id="ans-card"></span></h3>
   <p>This writes <code>answers/CARD-NNNN.md</code> — the same file
      <code>ralph.sh --resume</code> reads. A requirement question is never answered by a model.</p>
   <textarea id="ans-text" placeholder="Answer the question directly. If the worker was right and
@@ -295,7 +295,7 @@ function render(s) {
   });
   document.querySelectorAll("[data-answer]").forEach((b) => {
     b.onclick = () => {
-      document.getElementById("ans-card").textContent = "CARD-" + b.dataset.answer;
+      document.getElementById("ans-card").textContent = b.dataset.answer;
       document.getElementById("dlg-answer").dataset.card = b.dataset.answer;
       document.getElementById("ans-err").textContent = "";
       document.getElementById("dlg-answer").showModal();
