@@ -10,13 +10,21 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from factory.api import STATE_PLACEHOLDER, state
-from factory.floor import CAPABILITIES, DISPLAY, ISSUE_STATUS, floor_state
+from factory.floor import (
+    CAPABILITIES,
+    DISPLAY,
+    ISSUE_STATUS,
+    PROJECT,
+    _attention,
+    floor_state,
+)
 
 REPO = Path(__file__).resolve().parents[2]
 
@@ -283,6 +291,30 @@ def test_attention_severities_are_ones_the_app_knows(snapshot: dict[str, Any]) -
         assert a["severity"] in {"P1", "P2"}
 
 
+def test_every_attention_reason_has_a_label_in_the_app() -> None:
+    """The app's label chain ends in "Blocked" for anything it does not know.
+
+    A task merely sitting on your desk was therefore announced as blocked,
+    which is a different and much worse fact.
+    """
+    html = (REPO / "ui" / "office-app.html").read_text(encoding="utf-8")
+    assert '"assigned"?"On your desk"' in html, "the app was not taught the case"
+
+    # The app reads the TAG first, then the reason. An entry is labelled
+    # correctly if either half is one it knows; checking reasons alone would
+    # flag input-required, which is fine because it always carries CLARIFY.
+    tags = {"CLARIFY", "SCOPE"}
+    reasons = {"failed", "unacknowledged-assume", "assigned"}
+    for entry in _attention(state(REPO), floor_state(REPO, state(REPO))["cards"], PROJECT):
+        assert entry["tag"] in tags or entry["reason"] in reasons, entry
+
+
+def test_the_attention_strip_counts_tasks_not_cards() -> None:
+    html = (REPO / "ui" / "office-app.html").read_text(encoding="utf-8")
+    assert '"1 task needs you"' in html
+    assert '"1 card needs you"' not in html
+
+
 # --- who stays at their desk ----------------------------------------------
 def test_every_role_reports_what_is_assigned_to_it(snapshot: dict[str, Any]) -> None:
     """The office keys roaming on this, so a missing field means wandering."""
@@ -344,7 +376,6 @@ def test_every_staffed_desk_is_clickable() -> None:
 
 def test_the_panel_knows_every_desk_on_the_floor(snapshot: dict[str, Any]) -> None:
     """A role with no anchor silently has no hit area."""
-    import re
     src = (REPO / "scripts" / "install-office-app.py").read_text(encoding="utf-8")
     block = re.search(r"var DESKS = \{(.*?)\};", src, re.DOTALL)
     assert block
@@ -355,7 +386,6 @@ def test_the_panel_knows_every_desk_on_the_floor(snapshot: dict[str, Any]) -> No
 
 def test_the_panel_reads_the_same_snapshot_as_the_scene() -> None:
     """Two sources would let the panel and the office disagree."""
-    import re
     src = (REPO / "scripts" / "install-office-app.py").read_text(encoding="utf-8")
     block = re.search(r'PANEL_JS = """(.*?)"""', src, re.DOTALL)
     assert block, "PANEL_JS not found"

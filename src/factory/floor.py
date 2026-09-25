@@ -312,7 +312,10 @@ def _attention(state: dict[str, Any], cards: list[dict[str, Any]],
             continue
         out.append({
             "card": task["id"], "key": task["key"],
-            "reason": "input-required",
+            # Not "input-required": that is a question waiting on an answer.
+            # This task is simply on a human's desk, which the app has no word
+            # for — the installer teaches it one.
+            "reason": "assigned",
             "severity": "P2",
             "tag": None,
             "excerpt": task.get("title", ""),

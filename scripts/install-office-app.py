@@ -179,6 +179,27 @@ ROAMING = [
         "for(const i of fh.filter(o=>o.drawAfter===l.id))dm(e,i)}"
         "window.__roam&&window.__roam.draw(e,t,n)}",
     ),
+    # The attention label chain ends in "Blocked" for any reason it does not
+    # know, so a task merely sitting on your desk was announced as blocked.
+    # "On your desk" is the missing case, not a relabelling of blocked.
+    (
+        "name a task that is simply assigned",
+        'e.reason==="unacknowledged-assume"?"Assumption to confirm":"Blocked"',
+        'e.reason==="unacknowledged-assume"?"Assumption to confirm":'
+        'e.reason==="assigned"?"On your desk":"Blocked"',
+    ),
+    # One vocabulary: a story holds tasks. The app says "card" in the two
+    # places a person reads it on the attention strip.
+    (
+        "one task needs you",
+        '"1 card needs you"',
+        '"1 task needs you"',
+    ),
+    (
+        "n tasks need you",
+        '"cards need you"',
+        '"tasks need you"',
+    ),
     # The repaint loop runs only when something is working. Without this a
     # walker would take one step and freeze until the next poll.
     (
