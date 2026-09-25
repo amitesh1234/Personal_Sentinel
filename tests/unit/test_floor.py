@@ -281,3 +281,50 @@ def test_a_finished_task_stops_asking_for_you(snapshot: dict[str, Any]) -> None:
 def test_attention_severities_are_ones_the_app_knows(snapshot: dict[str, Any]) -> None:
     for a in snapshot["attention"]:
         assert a["severity"] in {"P1", "P2"}
+
+
+# --- who stays at their desk ----------------------------------------------
+def test_every_role_reports_what_is_assigned_to_it(snapshot: dict[str, Any]) -> None:
+    """The office keys roaming on this, so a missing field means wandering."""
+    for role in snapshot["roles"]:
+        assert isinstance(role.get("assigned"), int), role["role"]
+
+
+def test_assigned_counts_the_desk_not_the_session(snapshot: dict[str, Any]) -> None:
+    """Having work and doing it are different numbers."""
+    for role in snapshot["roles"]:
+        held = [
+            c for c in snapshot["cards"]
+            if c["type"] != "story"
+            and (c.get("assignee") or {}).get("role") == role["role"]
+            and c["status"] != "completed"
+        ]
+        if role["role"] == "human":
+            held = [
+                c for c in snapshot["cards"]
+                if c["type"] != "story"
+                and (c.get("assignee") or {}).get("kind") == "human"
+                and c["status"] != "completed"
+            ]
+        assert role["assigned"] == len(held), role["role"]
+
+
+def test_the_office_roams_on_assignment_not_on_sessions() -> None:
+    """A desk with work queued sits still, even with nothing running."""
+    src = (REPO / "scripts" / "install-office-app.py").read_text(encoding="utf-8")
+    assert "assignedTo(e.role) === 0" in src, "roaming is not keyed on assigned work"
+    assert 'e.displayState === "idle"' not in src, "still keyed on the old session test"
+
+
+def test_the_office_offers_a_way_to_sign_in() -> None:
+    html = (REPO / "ui" / "office-app.html").read_text(encoding="utf-8")
+    assert "fx-auth" in html, "no sign-in control on the office"
+    assert "/api/login" in html
+
+
+def test_the_office_never_stores_the_secret() -> None:
+    """The cookie is HttpOnly; nothing here may keep a copy."""
+    src = (REPO / "scripts" / "install-office-app.py").read_text(encoding="utf-8")
+    auth = src[src.index("AUTH_JS ="):]
+    for sink in ("localStorage", "sessionStorage", "document.cookie"):
+        assert sink not in auth, f"the sign-in pill touches {sink}"

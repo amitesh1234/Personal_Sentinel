@@ -242,12 +242,20 @@ ROAM_JS = """<script>
     return route[route.length - 1];
   }
 
-  /* Who wanders: a staffed desk with nothing running. The human desk is
-     always drawn as working by the app, so it is judged by having no card. */
+  /* Who wanders: a staffed desk with NOTHING ASSIGNED.
+     Having work and doing it are different — a desk with tasks queued and no
+     session sits still with a dim screen — but neither of them is wandering.
+     So the test is the assigned count, not whether a session is in flight. */
+  function assignedTo(role) {
+    var s = window.__factoryState, r;
+    if (!s || !s.roles) return 0;
+    r = s.roles.filter(function (x) { return x.role === role; })[0];
+    return r ? (r.assigned || 0) : 0;
+  }
+
   function idle(e) {
     if (!ROUTES[e.role] || e.roleState !== "active") return false;
-    if (e.role === "human") return e.cardId == null;
-    return e.occupied && e.displayState === "idle";
+    return assignedTo(e.role) === 0;
   }
 
   function get(e) {
@@ -342,6 +350,76 @@ ROAM_JS = """<script>
 </script>
 """
 
+#: Signing in, from the office.
+#:
+#: The app ships no login, on purpose — `UI-START-HERE.md` says "The UI never
+#: changes factory state. Every action is a link." That rule still holds here:
+#: this pill does not edit anything. It sets the session cookie and then the
+#: Board link can. Keeping the writes on one page means one place to audit.
+#:
+#: The secret is sent once, over the same origin, and never stored in the page
+#: — the cookie is HttpOnly, so this script cannot read it back even by
+#: accident, and a screenshot of the office leaks nothing.
+AUTH_JS = """<style>
+.fx-auth{position:fixed;right:14px;bottom:14px;z-index:60;display:flex;gap:6px;
+  align-items:center;font:12px/1 ui-monospace,SFMono-Regular,Menlo,monospace}
+.fx-auth button,.fx-auth a{padding:7px 11px;border-radius:8px;cursor:pointer;
+  background:#161618cc;-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px);
+  color:#f5f5f7;border:1px solid #ffffff24;font:inherit;text-decoration:none}
+.fx-auth button:hover,.fx-auth a:hover{background:#2a2a2ecc}
+.fx-auth .on{border-color:#3a7d4a;color:#8fe0a4}
+.fx-auth input{padding:7px 9px;border-radius:8px;border:1px solid #ffffff24;
+  background:#0f0f11;color:#f5f5f7;font:inherit;width:190px}
+</style>
+<script>
+(function () {
+  var bar = document.createElement("div");
+  bar.className = "fx-auth";
+  document.addEventListener("DOMContentLoaded", function () { document.body.appendChild(bar); });
+  if (document.readyState !== "loading") document.body.appendChild(bar);
+
+  function paint(authed) {
+    bar.innerHTML = authed
+      ? '<span class="on" style="padding:7px 11px;border:1px solid #3a7d4a;border-radius:8px">signed in</span>'
+        + '<a href="/board">Board \u2192</a>'
+      : '<button id="fx-in">Sign in to act</button><a href="/board">Board \u2192</a>';
+    var b = document.getElementById("fx-in");
+    if (b) b.onclick = ask;
+  }
+
+  function ask() {
+    bar.innerHTML = '<input id="fx-pw" type="password" placeholder="shared secret" '
+      + 'autocomplete="current-password"><button id="fx-go">Sign in</button>';
+    var pw = document.getElementById("fx-pw");
+    pw.focus();
+    var go = function () {
+      fetch("/api/login", {
+        method: "POST", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({password: pw.value}),
+      }).then(function (r) { return r.json(); })
+        .then(function (j) {
+          if (j && j.ok) { check(); }
+          else { pw.value = ""; pw.placeholder = "not accepted"; }
+        })
+        .catch(function () { pw.placeholder = "no answer"; });
+    };
+    document.getElementById("fx-go").onclick = go;
+    pw.addEventListener("keydown", function (e) { if (e.key === "Enter") go(); });
+  }
+
+  function check() {
+    fetch("/api/session", {cache: "no-store"})
+      .then(function (r) { return r.json(); })
+      .then(function (j) { paint(!!(j && j.authed)); })
+      .catch(function () { paint(false); });
+  }
+
+  check();
+  setInterval(check, 30000);   // the session expires; the pill should notice
+})();
+</script>
+"""
+
 def patch(html: str) -> str:
     found = SEAM.findall(html)
     if len(found) != 1:
@@ -372,7 +450,7 @@ def patch(html: str) -> str:
     idx = html.find("<script")
     if idx == -1:
         raise SystemExit("refusing to install: no <script> tag to inject ahead of")
-    return html[:idx] + BOOTSTRAP + VIEWPORT + ROAM_JS + html[idx:]
+    return html[:idx] + BOOTSTRAP + VIEWPORT + ROAM_JS + AUTH_JS + html[idx:]
 
 
 def main(argv: list[str]) -> int:

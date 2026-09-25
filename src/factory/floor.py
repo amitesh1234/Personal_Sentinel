@@ -421,6 +421,10 @@ def floor_state(repo: Path, state: dict[str, Any],
                 "model": c.get("model", ""), "phase": c.get("phase", 4),
                 "state": "active" if c.get("live") else "planned",
                 "running": sum(1 for a in agents if a["role"] == c["id"]),
+                # Work on the desk, whether or not a session is on it. The
+                # office uses this to decide who stays at their chair: having
+                # work and doing it are different, but neither is wandering.
+                "assigned": len(c.get("tasks", [])),
                 **CAPABILITIES.get(c["id"], {"can": [], "cannot": []}),
                 # Read off the attention list rather than counted again, so
                 # the desk and the header cannot say different numbers.
