@@ -40,6 +40,13 @@ from typing import Any
 
 from factory.api import DEFAULT_DB_PATH, append_requirement, reassign, state, write_answer
 from factory.floor import acceptance_file, criteria
+from factory.intake import (
+    add_requirements,
+    create_story,
+    create_task,
+    set_description,
+    story_state,
+)
 from factory.projects import create as create_project
 from factory.projects import discover as discover_projects
 
@@ -77,6 +84,65 @@ ADMIN = None
 #: back, so a half-finished flow survives a restart and there is no per-user
 #: state to expire. Same trick the [CLARIFY] reply path uses.
 NAME_PROMPT = "Name the new project"
+DESC_PROMPT = "Describe the project"
+
+#: Every intake prompt carries this tag, and the tag carries the whole context:
+#: which project, which story, which step. The reply quotes the prompt, so the
+#: bot recovers all of it from the message Telegram already hands back.
+#:
+#: The alternative is a per-user state machine in memory, which loses a
+#: half-finished story to any restart and needs expiring. Here the **draft on
+#: disk is the state** — the same rule the worker loop follows, where progress
+#: lives in files and never in context.
+#: `\S+` would swallow the closing `</code>` of the tag's own markup, and
+#: would break on the first task title containing a space. Neither `<` nor a
+#: space can appear in a field, so both are excluded and spaces are packed.
+STEP_TAG = re.compile(
+    r"#intake (?P<project>[^\s<]+) (?P<step>[^\s<]+)(?: (?P<arg>[^\s<]*))?"
+)
+
+
+def _pack(*parts: str) -> str:
+    """Carry several fields through a tag that may contain no whitespace."""
+    return "|".join(str(x).replace("|", "/").replace(" ", "+") for x in parts)
+
+
+def _unpack(arg: str, count: int) -> list[str]:
+    out = [x.replace("+", " ") for x in (arg or "").split("|")]
+    return (out + [""] * count)[:count]
+
+STEPS = {
+    "title": (
+        "New story — what is it called?",
+        "One line. Example: <i>Password reset</i>",
+    ),
+    "description": (
+        "What is this story for?",
+        "A sentence or two. What breaks if it does not exist?",
+    ),
+    "requirements": (
+        "Requirements — one per line.",
+        ("Phrase each as <i>WHEN &lt;trigger&gt; THE SYSTEM SHALL "
+         "&lt;observable behaviour&gt;</i>. I will number them."),
+    ),
+    "task": (
+        "A task under this story — what is it called?",
+        "One line, or send <b>done</b> if the story is complete.",
+    ),
+    "files": (
+        "Which files may that task touch?",
+        ("Comma separated. Example: <code>src/auth/reset.py, "
+         "tests/unit/test_reset.py</code>\nSend <b>skip</b> to decide later."),
+    ),
+    "claims": (
+        "Which requirements does that task satisfy?",
+        "Comma separated, e.g. <code>REQ-011, REQ-012</code>. Send <b>none</b> if it is groundwork.",
+    ),
+    "criteria": (
+        "Acceptance criteria for that task — one per line.",
+        "Each one observable. These go in the task file the worker reads.",
+    ),
+}
 
 #: Inline-keyboard payloads. Telegram caps callback_data at 64 bytes.
 #:
@@ -88,11 +154,12 @@ MENU_MARKUP = {
     "inline_keyboard": [
         [{"text": "➕ New project", "callback_data": "new"},
          {"text": "📁 Projects", "callback_data": "projects"}],
-        [{"text": "📖 Stories", "callback_data": "stories"},
-         {"text": "📋 Tasks", "callback_data": "tasks"}],
-        [{"text": "✅ Requirements", "callback_data": "requirements"},
+        [{"text": "📝 New story", "callback_data": "newstory"},
+         {"text": "📖 Stories", "callback_data": "stories"}],
+        [{"text": "📋 Tasks", "callback_data": "tasks"},
          {"text": "🧵 Topics", "callback_data": "topics"}],
-        [{"text": "❔ Help", "callback_data": "help"}],
+        [{"text": "✅ Requirements", "callback_data": "requirements"},
+         {"text": "❔ Help", "callback_data": "help"}],
     ]
 }
 
@@ -178,6 +245,115 @@ class Bot:
             },
         )
 
+    def step(self, project: dict[str, Any], name: str, arg: str = "",
+             note: str = "") -> None:
+        """Ask the next question, tagged so the answer knows where it belongs."""
+        title, hint = STEPS[name]
+        tag = f"#intake {project['key']} {name}" + (f" {arg}" if arg else "")
+        self.send(
+            (f"{note}\n\n" if note else "")
+            + f"<b>{title}</b>\n{hint}\n\n<code>{tag}</code>",
+            self.topic_for(project),
+            {"force_reply": True, "selective": True},
+        )
+
+    def intake(self, message: dict[str, Any], quoted: str, text: str) -> bool:
+        """Advance a story intake. Returns True if this message was one."""
+        tag = STEP_TAG.search(quoted)
+        if not tag:
+            return False
+        project = self._project(tag["project"])
+        if not project:
+            self.send(f"No project {tag['project']}.")
+            return True
+        repo = Path(project["path"])
+        step, arg = tag["step"], tag["arg"] or ""
+        lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+
+        try:
+            if step == "title":
+                path = create_story(repo, text)
+                self.step(project, "description", path.stem,
+                          f"Started <code>requirements/{path.name}</code>.")
+            elif step == "description":
+                set_description(repo, arg, text)
+                self.step(project, "requirements", arg, "Noted.")
+            elif step == "requirements":
+                ids = add_requirements(repo, arg, lines)
+                self.step(project, "task", arg, f"Added {', '.join(ids)}.")
+            elif step == "task":
+                arg = _unpack(arg, 1)[0]
+                if text.strip().lower() in ("done", "/done"):
+                    self.send(self.story_summary(project, arg), self.topic_for(project))
+                else:
+                    # The task file is created at the END, once its files,
+                    # requirements and criteria are known — so a half-answered
+                    # task never lands on disk as a task with no criteria.
+                    self.step(project, "files", _pack(arg, text.strip()),
+                              "Right. Two more questions about it.")
+            elif step == "files":
+                slug, title = _unpack(arg, 2)
+                files = "" if text.strip().lower() == "skip" else text
+                self.step(project, "claims", _pack(slug, title, files))
+            elif step == "claims":
+                slug, title, files = _unpack(arg, 3)
+                claims = "" if text.strip().lower() == "none" else text
+                # Checked here rather than at write time, so an unknown REQ is
+                # refused at the question that was wrong instead of two
+                # questions later, after you have typed the criteria.
+                known = set(story_state(repo, slug)["requirements"])
+                wanted = [c.strip().upper() for c in claims.split(",") if c.strip()]
+                unknown = [c for c in wanted if c not in known]
+                if unknown:
+                    raise ValueError(
+                        f"{', '.join(unknown)} is not a requirement of {slug}. "
+                        f"It has: {', '.join(sorted(known)) or 'none yet'}"
+                    )
+                self.step(project, "criteria", _pack(slug, title, files, claims))
+            elif step == "criteria":
+                slug, title, files, claims = _unpack(arg, 4)
+                path = create_task(
+                    repo, slug, title,
+                    claims=[c.strip().upper() for c in claims.split(",") if c.strip()],
+                    files=[f.strip() for f in files.split(",") if f.strip()],
+                    criteria=lines,
+                )
+                self.step(project, "task", slug,
+                          f"Wrote <code>{path.relative_to(repo)}</code> "
+                          f"with {len(lines)} acceptance criteria.")
+            else:
+                return False
+        except (ValueError, OSError) as exc:
+            # Re-ask rather than drop the intake. A refusal that ends the
+            # conversation makes you start the whole story again.
+            self.send(f"Refused: {exc}", self.topic_for(project))
+            self.step(project, step, arg)
+        return True
+
+    def story_summary(self, project: dict[str, Any], slug: str) -> str:
+        st = story_state(Path(project["path"]), slug)
+        if not st["exists"]:
+            return f"No story {slug}."
+        missing = [
+            r for r in st["requirements"]
+            if not acceptance_file(Path(project["path"]), r)
+        ]
+        out = [
+            f"<b>{st['title']}</b> — done.",
+            f"<code>requirements/{slug}.md</code> · {len(st['requirements'])} requirement(s)",
+            f"{len(st['tasks'])} task(s) under <code>tasks/{slug}/</code>",
+        ]
+        for task in st["tasks"]:
+            out.append(f"  <code>{task['id']}</code> {Path(task['path']).stem[5:]}")
+        if missing:
+            out.append(
+                f"\n⚠ No acceptance test yet for: {', '.join(missing)}\n"
+                "<i>Until one exists the oracle cannot check that requirement. "
+                "A stub that passes would be worse — gate 6 would count it as "
+                "coverage.</i>"
+            )
+        return "\n".join(out)
+
     def ask_name(self) -> None:
         """Open the new-project flow in General, with the keyboard focused."""
         self.send(
@@ -208,8 +384,15 @@ class Bot:
         if topic:
             self.send(
                 f"<b>{proj['key']} · {proj['name']}</b>\n"
-                f"This topic tracks {proj['name']}. Try /tasks.",
+                f"This topic tracks {proj['name']}.",
                 topic,
+            )
+            self.send(
+                f"<b>{DESC_PROMPT}</b>\nA sentence or two: what is it for, and what "
+                f"breaks if it does not exist? This becomes its brief.\n\n"
+                f"<code>#project {proj['id']}</code>",
+                topic,
+                {"force_reply": True, "selective": True},
             )
 
     # --- topics -----------------------------------------------------------
@@ -440,6 +623,28 @@ class Bot:
         reply = message.get("reply_to_message") or {}
         quoted = reply.get("text") or ""
 
+        if self.intake(message, quoted, text):
+            return
+
+        if DESC_PROMPT in quoted and not text.startswith("/"):
+            slug = quoted.rsplit("#project ", 1)[-1].split()[0] if "#project " in quoted else ""
+            proj = self._project(slug)
+            if proj:
+                conf = Path(proj["path"]) / "factory.conf"
+                desc = " ".join(text.split())
+                with conf.open("a", encoding="utf-8") as fh:
+                    fh.write(f'PROJECT_DESCRIPTION="{desc}"\n')
+                (Path(proj["path"]) / "docs").mkdir(exist_ok=True)
+                (Path(proj["path"]) / "docs" / "project-brief.md").write_text(
+                    f"# {proj['name']}\n\n{desc}\n", encoding="utf-8"
+                )
+                self.send(
+                    "Noted, and written to <code>docs/project-brief.md</code>.\n"
+                    "Start a story with /newstory.",
+                    self.topic_for(proj),
+                )
+            return
+
         # A reply to the name prompt finishes the new-project flow.
         if NAME_PROMPT in quoted and not text.startswith("/"):
             try:
@@ -532,6 +737,12 @@ class Bot:
                 else:
                     append_requirement(Path(proj["path"]), args[0], args[1], " ".join(args[2:]))
                     self.send(f"Added {args[1]} to {args[0]}.", thread)
+            elif cmd in ("/newstory", "/story"):
+                proj = here or self._project(args[0] if args else None)
+                if not proj:
+                    self.send("Say that inside a project's topic.", thread)
+                else:
+                    self.step(proj, "title")
             elif cmd == "/newproject":
                 if not args:
                     self.ask_name()
@@ -556,6 +767,10 @@ class Bot:
 
         if data == "new":
             self.ask_name()
+        elif data == "newstory":
+            proj = self._project_for_thread(thread) or self._project(None)
+            if proj:
+                self.step(proj, "title")
         elif data == "projects":
             self.send(self.cmd_projects(), thread)
         elif data == "help":
@@ -612,6 +827,7 @@ A requirement is proved by its <b>acceptance criteria</b>.
 /menu — buttons, in General
 /projects — every project
 /topics — give each project its own topic
+/newstory — add a story, guided: description, requirements, tasks, criteria
 /stories — stories in this project
 /tasks [KEY] — tasks, under their stories
 /task 0002 — one task and its acceptance criteria
