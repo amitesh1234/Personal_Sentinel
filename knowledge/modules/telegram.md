@@ -4,7 +4,7 @@ title: Telegram bot
 description: Two-way chat over the board; one forum topic per project, id stored in factory.conf.
 tags: [telegram, bot, projects, phase-2]
 resource: src/factory/telegram.py
-timestamp: 2026-09-25T03:44:49+00:00
+timestamp: 2026-09-25T03:50:19+00:00
 ---
 
 # Telegram bot
@@ -26,6 +26,19 @@ Both failures are reported by name. "Could not create topic" would send you to t
 The topic id is **stored** in that project's `factory.conf`, not derived: Telegram assigns the
 number, so nothing can recompute it, and losing it means a second topic and a split history. This
 is the same rule the board follows — observations derived, decisions stored.
+
+## General is the control channel
+
+The menu lives in **General**, the topic every forum already has. An `Admin` topic would have to be
+created, its id stored, and that id kept in step with a group anyone can reorganise — a third thing
+to lose. General cannot be deleted and needs no id: a message with no `message_thread_id` lands
+there.
+
+`/menu` posts an inline keyboard. **New project** opens a force-reply prompt; your reply is the
+name, and the bot scaffolds the directory tree, opens the project's topic, and reports the
+directories that now exist rather than claiming success. A rejected name reopens the prompt instead
+of dead-ending. Prompts are matched by their own text when the answer returns, so a half-finished
+flow survives a restart and there is no per-user state to expire.
 
 ## Long polling, not a webhook
 

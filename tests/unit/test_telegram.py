@@ -8,7 +8,14 @@ from typing import Any
 import pytest
 
 from factory import projects
-from factory.telegram import ICON_COLOURS, MAX_MESSAGE, Bot, read_conf
+from factory.telegram import (
+    ICON_COLOURS,
+    MAX_MESSAGE,
+    MENU_MARKUP,
+    NAME_PROMPT,
+    Bot,
+    read_conf,
+)
 
 REPO = Path(__file__).resolve().parents[2]
 
@@ -45,10 +52,21 @@ def _bot(tmp_path: Path, transport: Fake, **conf: str) -> Bot:
 
 @pytest.fixture
 def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """A scaffolded project, used as both the factory and the projects root."""
+    """The bot's own repo, plus one other project to switch to.
+
+    The bot scaffolds with `setup/scaffold.sh` from its own repo, so its home
+    needs that script — a bare project directory does not have one. Copied
+    rather than pointed at the real tree: a test that can scaffold into the
+    working repo is a test that will, eventually.
+    """
     monkeypatch.setenv(projects.ENV_ROOT, str(tmp_path / "root"))
-    projects.create("Acme Web", self_repo=REPO, root=tmp_path / "root")
-    return tmp_path / "root" / "acme-web"
+    home = projects.create("Factory", self_repo=REPO, root=tmp_path)
+    (Path(home["path"]) / "setup").mkdir(exist_ok=True)
+    (Path(home["path"]) / "setup" / "scaffold.sh").write_bytes(
+        (REPO / "setup" / "scaffold.sh").read_bytes()
+    )
+    projects.create("Acme Web", self_repo=Path(home["path"]), root=tmp_path / "root")
+    return Path(home["path"])
 
 
 def _msg(text: str, *, user: str = "42", thread: int | None = None,
@@ -242,3 +260,114 @@ def test_a_long_message_is_truncated_not_rejected(repo: Path) -> None:
     bot.send("x" * 9000)
     assert len(fake.last()) <= MAX_MESSAGE + 20
     assert fake.last().endswith("truncated")
+
+
+# --- the control menu ------------------------------------------------------
+def _cb(data: str, *, user: str = "42", thread: int | None = None) -> dict[str, Any]:
+    msg: dict[str, Any] = {"chat": {"id": -100999}}
+    if thread is not None:
+        msg["message_thread_id"] = thread
+    return {"id": "cb1", "from": {"id": int(user)}, "data": data, "message": msg}
+
+
+def test_menu_posts_buttons(repo: Path) -> None:
+    fake = Fake()
+    _bot(repo, fake).handle(_msg("/menu"))
+    markup = [p for m, p in fake.calls if m == "sendMessage"][-1]["reply_markup"]
+    assert markup, "the menu has no keyboard"
+    assert "New project" in markup
+
+
+def test_every_callback_payload_fits_telegrams_limit() -> None:
+    """callback_data is capped at 64 bytes; over it, the button silently dies."""
+    for row in MENU_MARKUP["inline_keyboard"]:
+        for button in row:
+            assert len(button["callback_data"].encode()) <= 64
+
+
+def test_every_button_is_handled(repo: Path) -> None:
+    """A button with no branch answers the tap and then does nothing at all."""
+    for row in MENU_MARKUP["inline_keyboard"]:
+        for button in row:
+            fake = Fake()
+            _bot(repo, fake).on_button(_cb(button["callback_data"]))
+            assert fake.sent(), f"{button['callback_data']} does nothing"
+
+
+def test_a_tap_is_acknowledged_before_the_work(repo: Path) -> None:
+    """Unanswered, the button spins on the user's phone until it times out."""
+    fake = Fake()
+    _bot(repo, fake).on_button(_cb("projects"))
+    assert fake.calls[0][0] == "answerCallbackQuery"
+
+
+def test_a_stranger_cannot_press_the_buttons(repo: Path) -> None:
+    fake = Fake()
+    _bot(repo, fake).on_button(_cb("new", user="7"))
+    assert "Not authorised" in fake.last()
+
+
+def test_new_project_button_asks_for_a_name(repo: Path) -> None:
+    fake = Fake()
+    _bot(repo, fake).on_button(_cb("new"))
+    sent = [p for m, p in fake.calls if m == "sendMessage"][-1]
+    assert NAME_PROMPT in sent["text"]
+    assert "force_reply" in (sent["reply_markup"] or "")
+
+
+def test_replying_with_a_name_scaffolds_the_project(repo: Path) -> None:
+    """The whole flow: tap, name it, and the directories exist."""
+    fake = Fake()
+    bot = _bot(repo, fake)
+    bot.on_button(_cb("new"))
+    prompt = [p for m, p in fake.calls if m == "sendMessage"][-1]["text"]
+    bot.handle(_msg("Payments Service", reply=prompt))
+
+    import os
+    root = Path(os.environ["FACTORY_PROJECTS"]) / "payments-service"
+    for d in ("requirements", "tasks", "logs", "docs", "knowledge", "src", "tests"):
+        assert (root / d).is_dir(), f"{d} was not created"
+    assert (root / "factory.conf").is_file()
+    assert "Payments Service" in fake.sent()[-2] or "Payments Service" in fake.last()
+
+
+def test_the_confirmation_lists_what_was_actually_made(repo: Path) -> None:
+    fake = Fake()
+    bot = _bot(repo, fake)
+    bot.new_project("Payments Service")
+    body = "\n".join(fake.sent())
+    for d in ("requirements", "tasks", "src", "tests"):
+        assert d in body, f"{d} not reported"
+
+
+def test_a_bad_name_is_refused_and_the_prompt_reopened(repo: Path) -> None:
+    """A rejected name must not dead-end the flow."""
+    fake = Fake()
+    bot = _bot(repo, fake)
+    bot.handle(_msg("../escape", reply=f"{NAME_PROMPT} — reply to this message with it."))
+    assert "Refused:" in fake.sent()[-2]
+    assert NAME_PROMPT in fake.last(), "the flow dead-ends on a bad name"
+
+
+def test_a_created_project_gets_its_own_topic(repo: Path) -> None:
+    fake = Fake()
+    bot = _bot(repo, fake)
+    bot.new_project("Payments Service")
+    created = [p for m, p in fake.calls if m == "createForumTopic"]
+    assert len(created) == 1
+    assert "Payments Service" in created[0]["name"]
+
+
+def test_a_callback_from_another_chat_is_ignored(repo: Path) -> None:
+    q = _cb("new")
+    q["message"]["chat"]["id"] = -5
+    fake = Fake(getUpdates={"ok": True, "result": [{"update_id": 1, "callback_query": q}]})
+    bot = _bot(repo, fake)
+    assert bot.poll_once() == 0
+    assert fake.sent() == []
+
+
+def test_the_admin_channel_needs_no_stored_id() -> None:
+    """General always exists. An Admin topic would be a third id to lose."""
+    from factory.telegram import ADMIN
+    assert ADMIN is None

@@ -62,6 +62,32 @@ MAX_MESSAGE = 3800
 
 _CARD_RE = re.compile(r"\b(?:CARD-)?(\d{4})\b")
 
+#: The control channel is **General**, the topic every forum already has.
+#:
+#: An "Admin" topic would have to be created, its id stored, and that id kept
+#: in step with a group anyone can reorganise — a third thing to lose. General
+#: cannot be deleted and needs no id: a message with no `message_thread_id`
+#: lands there. The one thing it costs is that General is where the bot posts
+#: when it does not know which project you mean, which is exactly what a
+#: control channel is for.
+ADMIN = None
+
+#: Force-reply prompts are matched by their own text when the answer comes
+#: back, so a half-finished flow survives a restart and there is no per-user
+#: state to expire. Same trick the [CLARIFY] reply path uses.
+NAME_PROMPT = "Name the new project"
+
+#: Inline-keyboard payloads. Telegram caps callback_data at 64 bytes.
+MENU_MARKUP = {
+    "inline_keyboard": [
+        [{"text": "➕ New project", "callback_data": "new"},
+         {"text": "📁 Projects", "callback_data": "projects"}],
+        [{"text": "📋 Board", "callback_data": "board"},
+         {"text": "🧵 Topics", "callback_data": "topics"}],
+        [{"text": "❔ Help", "callback_data": "help"}],
+    ]
+}
+
 Transport = Callable[[str, dict[str, Any]], dict[str, Any]]
 
 
@@ -126,7 +152,8 @@ class Bot:
         self.offset = 0
 
     # --- plumbing ---------------------------------------------------------
-    def send(self, text: str, thread: int | str | None = None) -> dict[str, Any]:
+    def send(self, text: str, thread: int | str | None = None,
+             markup: dict[str, Any] | None = None) -> dict[str, Any]:
         if len(text) > MAX_MESSAGE:
             text = text[:MAX_MESSAGE] + "\n…truncated"
         return self.call(
@@ -137,8 +164,45 @@ class Bot:
                 "message_thread_id": thread,
                 "parse_mode": "HTML",
                 "disable_web_page_preview": True,
+                # Telegram takes reply_markup as a JSON string, not as form
+                # fields — urlencoding the dict would send "[object Object]".
+                "reply_markup": json.dumps(markup) if markup else None,
             },
         )
+
+    def ask_name(self) -> None:
+        """Open the new-project flow in General, with the keyboard focused."""
+        self.send(
+            f"{NAME_PROMPT} — reply to this message with it.\n"
+            "<i>Letters, digits, spaces, dots and dashes. Example: Acme Web</i>",
+            ADMIN,
+            {"force_reply": True, "selective": True, "input_field_placeholder": "Acme Web"},
+        )
+
+    def new_project(self, name: str, thread: int | str | None = None) -> None:
+        """Scaffold it, give it a topic, and say what actually exists now."""
+        proj = create_project(name, self_repo=self.repo)
+        topic = self.topic_for(proj)
+        made = sorted(
+            d.name for d in Path(proj["path"]).iterdir()
+            if d.is_dir() and not d.name.startswith(".")
+        )
+        self.send(
+            f"Created <b>{proj['key']} · {proj['name']}</b>\n"
+            f"<code>{proj['path']}</code>\n\n"
+            f"Directories: {', '.join(made)}\n"
+            f"Plus <code>factory.conf</code>, a baseline REQ-000 acceptance test and a "
+            f"git repo on <code>main</code>.\n\n"
+            + ("Its topic is open — talk to it there." if topic else
+               "No topic yet; see the message above."),
+            thread,
+        )
+        if topic:
+            self.send(
+                f"<b>{proj['key']} · {proj['name']}</b>\n"
+                f"This topic tracks {proj['name']}. Try /tasks.",
+                topic,
+            )
 
     # --- topics -----------------------------------------------------------
     def topic_for(self, project: dict[str, Any]) -> int | None:
@@ -285,6 +349,16 @@ class Bot:
         # message table that could go stale or be lost on restart.
         reply = message.get("reply_to_message") or {}
         quoted = reply.get("text") or ""
+
+        # A reply to the name prompt finishes the new-project flow.
+        if NAME_PROMPT in quoted and not text.startswith("/"):
+            try:
+                self.new_project(text, thread)
+            except (ValueError, OSError) as exc:
+                self.send(f"Refused: {exc}", thread)
+                self.ask_name()
+            return
+
         if not text.startswith("/") and "CLARIFY" in quoted:
             card = _num(quoted)
             proj = here or self._project(None)
@@ -301,7 +375,13 @@ class Bot:
         args = parts[1:]
 
         try:
-            if cmd in ("/start", "/help"):
+            if cmd in ("/start", "/menu"):
+                self.send(
+                    "<b>Factory</b>\nWhat would you like to do?",
+                    thread if here else ADMIN,
+                    MENU_MARKUP,
+                )
+            elif cmd == "/help":
                 self.send(HELP, thread)
             elif cmd == "/projects":
                 self.send(self.cmd_projects(), thread)
@@ -355,19 +435,39 @@ class Bot:
                     self.send(f"Added {args[1]} to {args[0]}.", thread)
             elif cmd == "/newproject":
                 if not args:
-                    self.send("Usage: /newproject Acme Web", thread)
+                    self.ask_name()
                 else:
-                    proj = create_project(" ".join(args), self_repo=self.repo)
-                    topic = self.topic_for(proj)
-                    self.send(
-                        f"Created <b>{proj['key']} · {proj['name']}</b>"
-                        + (" with its own topic." if topic else "."),
-                        thread,
-                    )
+                    self.new_project(" ".join(args), thread)
             else:
                 self.send("Unknown command. /help", thread)
         except (ValueError, OSError) as exc:
             self.send(f"Refused: {exc}", thread)
+
+    def on_button(self, query: dict[str, Any]) -> None:
+        """An inline-keyboard tap. Answer it first, or the button spins forever."""
+        user = str((query.get("from") or {}).get("id", ""))
+        data = str(query.get("data") or "")
+        msg = query.get("message") or {}
+        thread = msg.get("message_thread_id")
+        self.call("answerCallbackQuery", {"callback_query_id": query.get("id")})
+
+        if self.allowed and user not in self.allowed:
+            self.send(f"Not authorised (your id is {user}).", thread)
+            return
+
+        if data == "new":
+            self.ask_name()
+        elif data == "projects":
+            self.send(self.cmd_projects(), thread)
+        elif data == "help":
+            self.send(HELP, thread)
+        elif data == "topics":
+            self.handle({"from": {"id": int(user)}, "chat": {"id": self.chat},
+                         "text": "/topics", "message_thread_id": thread})
+        elif data == "board":
+            proj = self._project_for_thread(thread) or self._project(None)
+            if proj:
+                self.send(self.cmd_tasks(proj), thread)
 
     def poll_once(self) -> int:
         res = self.call("getUpdates", {"offset": self.offset, "timeout": POLL_SECONDS})
@@ -376,6 +476,14 @@ class Bot:
         seen = 0
         for update in res.get("result", []):
             self.offset = max(self.offset, int(update["update_id"]) + 1)
+            query = update.get("callback_query")
+            if query:
+                chat = str((query.get("message") or {}).get("chat", {}).get("id"))
+                if self.chat and chat != str(self.chat):
+                    continue
+                seen += 1
+                self.on_button(query)
+                continue
             msg = update.get("message") or update.get("channel_post")
             if not msg:
                 continue
@@ -394,6 +502,7 @@ class Bot:
 
 
 HELP = """<b>Factory</b>
+/menu — buttons, in General
 /projects — every project
 /topics — give each project its own topic
 /tasks [KEY] — the board
