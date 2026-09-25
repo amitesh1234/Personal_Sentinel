@@ -247,6 +247,50 @@ def build_index(repo: Path, db_path: Path) -> None:
         conn.close()
 
 
+def _stale(repo: Path, db_path: Path) -> bool:
+    """Has anything the index is derived from changed since it was built?
+
+    ADR-0007 says the index is derived, so its absence is not an error — it is
+    one scan away from current. The same argument makes staleness not an error
+    either, but only if someone checks: rebuilding solely when the file is
+    MISSING means a change made outside the API is invisible. A branch cut by
+    `stamp-worktree.sh`, a commit by `ralph.sh`, a merge by a human — the
+    board stays wrong until something happens to delete the database, which is
+    exactly the window in which you most want to be watching.
+
+    mtime, not a hash. It is one stat per input rather than a read, the inputs
+    are a handful of small files, and a clock going backwards costs one extra
+    rebuild — not a wrong answer.
+    """
+    try:
+        built = db_path.stat().st_mtime
+    except OSError:
+        return True
+
+    git_dir = _git_common_dir(repo)
+    candidates: list[Path] = [
+        *(repo / "tasks").glob("*/*.md"),
+        *(repo / "requirements").glob("*.md"),
+        *(repo / "review").glob("*.md"),
+        *(repo / "logs" / "tasks").glob("*.md"),
+    ]
+    if git_dir is not None:
+        # Branch existence decides a task's status, so the ref store is an
+        # input like any other.
+        candidates.append(git_dir / "packed-refs")
+        heads = git_dir / "refs" / "heads"
+        if heads.is_dir():
+            candidates.extend(ref for ref in heads.rglob("*") if ref.is_file())
+
+    for path in candidates:
+        try:
+            if path.stat().st_mtime > built:
+                return True
+        except OSError:
+            continue
+    return False
+
+
 def board(repo: Path, db_path: Path) -> dict[str, Any]:
     """Return the whole board: stories, each with its tasks nested.
 
@@ -281,7 +325,7 @@ def board(repo: Path, db_path: Path) -> dict[str, Any]:
         OSError: If the index cannot be read.
     """
     db_path = Path(db_path)
-    if not db_path.exists():
+    if not db_path.exists() or _stale(repo, db_path):
         build_index(repo, db_path)
 
     conn = _connect(db_path)

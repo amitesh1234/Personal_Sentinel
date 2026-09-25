@@ -670,3 +670,27 @@ def test_the_real_repo_indexes(tmp_path: Path) -> None:
     for story in got["stories"]:
         assert story["title"]
     assert all(task["status"] for story in got["stories"] for task in story["tasks"])
+
+
+# --- the branch-name contract ---------------------------------------------
+def test_the_branch_name_is_spelled_the_same_in_both_places() -> None:
+    """Three things share this string and nothing checked the spelling.
+
+    stamp-worktree.sh cuts it, board.py reads it to decide a task has started,
+    gate 8 diffs against it. A slip produced a worker committing happily to a
+    branch the board could not see — the task stayed `draft` and the only
+    offered action stayed `Start`, forever.
+    """
+    board_src = (REPO / "src" / "factory" / "board.py").read_text(encoding="utf-8")
+    stamp_src = (REPO / "setup" / "stamp-worktree.sh").read_text(encoding="utf-8")
+    assert 'f"feature/CARD-{number}"' in board_src, "board.py changed its spelling"
+    assert "feature/CARD-" in stamp_src, "the stamper no longer writes feature/CARD-"
+
+
+def test_the_stamper_normalises_a_bare_number() -> None:
+    """`stamp-worktree.sh 0003` must not cut `feature/0003`."""
+    stamp_src = (REPO / "setup" / "stamp-worktree.sh").read_text(encoding="utf-8")
+    assert "CARD-${" in stamp_src or 'CARD-$' in stamp_src, (
+        "the stamper uses the id verbatim, so a bare number makes a branch "
+        "board.py will never find"
+    )

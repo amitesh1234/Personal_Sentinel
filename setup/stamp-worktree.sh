@@ -17,6 +17,13 @@
 set -euo pipefail
 
 ID="${1:?usage: stamp-worktree.sh <card-id> \"REQ-001 REQ-002\"}"
+# Accept 0003 or CARD-0003 and cut ONE spelling either way. board.py builds
+# the name it looks for as "feature/CARD-<number>"; gate 8 diffs against that
+# branch. Taking $ID verbatim let `stamp-worktree.sh 0003` create
+# feature/0003, which the board never found — the task stayed `draft` and the
+# only action ever offered was Start, however far the worker got.
+NUM="${ID#CARD-}"
+BRANCH="feature/CARD-$NUM"
 REQS="${2:?needs the REQ-IDs this card claims}"
 # The repo under management is the CURRENT directory, not wherever this
 # script happens to live. Deriving it from $0 means a copy of the factory
@@ -67,8 +74,8 @@ fi
 if [ -d "$WT" ]; then
   echo "  ok   worktree already at $WT"
 else
-  git -C "$REPO" worktree add -q -B "feature/$ID" "$WT" "$PARENT"
-  echo "  new  worktree $WT on feature/$ID (from $PARENT)"
+  git -C "$REPO" worktree add -q -B "$BRANCH" "$WT" "$PARENT"
+  echo "  new  worktree $WT on $BRANCH (from $PARENT)"
 fi
 
 # .card-reqs is the ONE per-card input. The worker cannot edit it: gate 8

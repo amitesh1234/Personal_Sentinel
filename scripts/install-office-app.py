@@ -475,6 +475,13 @@ PANEL_JS = """<style>
 .fx-panel li{padding:7px 0;border-top:1px solid #ffffff14}
 .fx-panel code{font:11.5px ui-monospace,Menlo,monospace;color:#ffce80}
 .fx-panel .st{color:#9a9aa2;font-size:11.5px}
+.fx-panel .st b{font-weight:600}
+.fx-panel .nx{font-style:italic;opacity:.8}
+.fx-panel .s-draft{color:#9aa3ad}
+.fx-panel .s-working{color:#5aaed6}
+.fx-panel .s-review{color:#9cc4dd}
+.fx-panel .s-stopped,.fx-panel .s-failed{color:#d2694f}
+.fx-panel .s-completed{color:#7d8a96}
 .fx-panel a{color:#7ab8ff;text-decoration:none}
 .fx-panel .x{position:absolute;right:10px;top:9px;background:none;border:0;
   color:#9a9aa2;font-size:17px;cursor:pointer;line-height:1}
@@ -510,21 +517,31 @@ PANEL_JS = """<style>
     if (p) p.remove();
   }
 
-  function open(role, label) {
+  function open(roleId, label) {
     close();
-    var rows = tasksFor(role);
+    var rows = tasksFor(roleId);
     var q = project() ? "?project=" + encodeURIComponent(project()) : "";
     var el = document.createElement("div");
     el.className = "fx-panel";
+    var s = state() || {};
+    var proj = (s.projects || []).filter(function (p) { return p.id === s.project; })[0];
+    var role = (s.roles || []).filter(function (r) { return r.role === roleId; })[0] || {};
     el.innerHTML =
       '<button class="x" aria-label="Close">\u00d7</button>'
-      + "<h4>" + label + "</h4>"
-      + '<div class="sub">' + (rows.length ? rows.length + " task(s) assigned" : "Nothing assigned") + "</div>"
+      + "<h4>" + (role.face ? role.face + " " : "") + label + "</h4>"
+      + '<div class="sub">'
+      + (proj ? proj.key + " \u00b7 " + proj.name + " \u2014 " : "")
+      + (role.deskState || "")
+      + (rows.length ? " \u00b7 " + rows.length + " task(s)" : " \u00b7 nothing assigned")
+      + "</div>"
       + "<ul>" + rows.map(function (c) {
-          return "<li><code>" + c.key + "</code> " + c.title
-            + '<br><span class="st">' + c.status
+          return '<li><code>' + c.key + "</code> " + c.title
+            + '<br><span class="st"><b class="s-' + c.status + '">' + c.status + "</b>"
             + (c.reqIds && c.reqIds.length ? " \u00b7 " + c.reqIds.join(", ") : "")
-            + "</span></li>";
+            + (c.branch ? " \u00b7 " + c.branch : "")
+            + "</span>"
+            + (c.nextWhy ? '<br><span class="st nx">' + c.nextWhy + "</span>" : "")
+            + "</li>";
         }).join("") + "</ul>"
       + '<p style="margin:12px 0 0"><a href="/board' + q + '">Open the board \u2192</a></p>';
     el.querySelector(".x").onclick = close;
@@ -715,6 +732,120 @@ ACTIONS_JS = """<style>
 </script>
 """
 
+#: The requirements table, expandable.
+#:
+#: The app's Requirements tab lists a requirement, its story, whether a test
+#: exists, and buttons for the tasks that claim it — but not what those tasks
+#: are DOING. A requirement showing "failing" with three task buttons does not
+#: tell you whether anyone has started.
+#:
+#: So each row gets a toggle that opens a detail row: the acceptance criteria,
+#: and every claiming task with its status and next step. Injected by observer
+#: for the same reason as the drawer — the table re-renders on every poll.
+REQS_JS = """<style>
+.fx-exp{margin-right:7px;border:0;background:none;color:#9a9aa2;cursor:pointer;
+  font:11px ui-monospace,Menlo,monospace;padding:0 3px;line-height:1}
+.fx-exp:hover{color:#f5f5f7}
+tr.fx-detail td{padding:0 0 12px 30px !important;border-top:0 !important}
+.fx-detail .box{background:#ffffff08;border:1px solid #ffffff14;border-radius:9px;padding:11px 13px}
+.fx-detail h6{margin:0 0 6px;font-size:10.5px;letter-spacing:.06em;text-transform:uppercase;
+  color:#9a9aa2;font-weight:600}
+.fx-detail ul{list-style:none;margin:0 0 10px;padding:0;font-size:12.5px}
+.fx-detail li{padding:3px 0;color:#c9c9d1}
+.fx-detail .t{display:flex;gap:9px;align-items:baseline;padding:4px 0}
+.fx-detail code{font:11.5px ui-monospace,Menlo,monospace;color:#ffce80}
+.fx-detail .s{font-size:11.5px;font-weight:600}
+.fx-detail .why{font-size:11.5px;color:#9a9aa2;font-style:italic}
+.s-draft{color:#9aa3ad}.s-working{color:#5aaed6}.s-review{color:#9cc4dd}
+.s-stopped,.s-failed{color:#d2694f}.s-completed{color:#7d8a96}
+</style>
+<script>
+(function () {
+  function state() { return window.__factoryState || null; }
+
+  function reqById(id) {
+    var s = state();
+    if (!s || !s.requirements) return null;
+    return s.requirements.filter(function (r) { return r.id === id; })[0] || null;
+  }
+
+  function taskById(id) {
+    var s = state();
+    if (!s || !s.cards) return null;
+    return s.cards.filter(function (c) { return c.id === id; })[0] || null;
+  }
+
+  function detailRow(row, req) {
+    var tr = document.createElement("tr");
+    tr.className = "fx-detail";
+    var td = document.createElement("td");
+    td.colSpan = row.children.length || 3;
+    var tasks = (req.cards || []).map(taskById).filter(Boolean);
+    td.innerHTML =
+      '<div class="box">'
+      + "<h6>Acceptance criteria</h6>"
+      + (req.criteria && req.criteria.length
+          ? "<ul>" + req.criteria.map(function (c) { return "<li>\u2022 " + c + "</li>"; }).join("") + "</ul>"
+          : '<ul><li style="opacity:.7">No acceptance test yet, so there is nothing to enumerate.</li></ul>')
+      + "<h6>Tasks</h6>"
+      + (tasks.length
+          ? tasks.map(function (c) {
+              return '<div class="t"><code>' + c.key + "</code>"
+                + "<span>" + c.title + "</span>"
+                + '<span class="s s-' + c.status + '">' + c.status + "</span></div>"
+                + (c.nextWhy ? '<div class="why">' + c.nextWhy + "</div>" : "");
+            }).join("")
+          : '<div class="why">No task claims this requirement yet.</div>')
+      + "</div>";
+    tr.appendChild(td);
+    return tr;
+  }
+
+  function wire() {
+    var links = document.querySelectorAll(".req-row-link");
+    for (var i = 0; i < links.length; i++) {
+      var link = links[i];
+      var row = link.closest("tr");
+      if (!row || row.dataset.fxExp) continue;
+      var code = link.querySelector("code");
+      var id = code && code.textContent.trim();
+      if (!id) continue;
+      row.dataset.fxExp = id;
+
+      var btn = document.createElement("button");
+      btn.className = "fx-exp";
+      btn.type = "button";
+      btn.textContent = "\u25b8";
+      btn.setAttribute("aria-expanded", "false");
+      btn.setAttribute("aria-label", "Show tasks for " + id);
+      (function (button, tableRow, reqId) {
+        button.onclick = function (e) {
+          e.stopPropagation();
+          var open = tableRow.nextElementSibling
+            && tableRow.nextElementSibling.classList.contains("fx-detail");
+          if (open) {
+            tableRow.nextElementSibling.remove();
+            button.textContent = "\u25b8";
+            button.setAttribute("aria-expanded", "false");
+            return;
+          }
+          var req = reqById(reqId);
+          if (!req) return;
+          tableRow.parentNode.insertBefore(detailRow(tableRow, req), tableRow.nextSibling);
+          button.textContent = "\u25be";
+          button.setAttribute("aria-expanded", "true");
+        };
+      })(btn, row, id);
+      link.parentNode.insertBefore(btn, link);
+    }
+  }
+
+  new MutationObserver(wire).observe(document.documentElement, {childList: true, subtree: true});
+  setInterval(wire, 1000);
+})();
+</script>
+"""
+
 def patch(html: str) -> str:
     found = SEAM.findall(html)
     if len(found) != 1:
@@ -746,7 +877,7 @@ def patch(html: str) -> str:
     if idx == -1:
         raise SystemExit("refusing to install: no <script> tag to inject ahead of")
     return (html[:idx] + BOOTSTRAP + VIEWPORT + ROAM_JS + PANEL_JS
-            + AUTH_JS + ACTIONS_JS + html[idx:])
+            + AUTH_JS + ACTIONS_JS + REQS_JS + html[idx:])
 
 
 def main(argv: list[str]) -> int:
