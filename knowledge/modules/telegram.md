@@ -4,7 +4,7 @@ title: Telegram bot
 description: Two-way chat over the board; one forum topic per project, id stored in factory.conf.
 tags: [telegram, bot, projects, phase-2]
 resource: src/factory/telegram.py
-timestamp: 2026-09-25T03:44:20+00:00
+timestamp: 2026-09-25T03:44:49+00:00
 ---
 
 # Telegram bot
