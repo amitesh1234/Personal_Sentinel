@@ -94,6 +94,12 @@ def state(repo: Path | None = None, db_path: Path | None = None) -> dict[str, An
     counts: dict[str, int] = {}
     for story in raw.get("stories", []):
         for task in story.get("tasks", []):
+            # Normalise the desk here, once, at the boundary. The task file
+            # stores the Unix user that owns it; everything downstream — the
+            # crew, the office, the board's assign dropdown — speaks role ids,
+            # and a dropdown comparing "delivery" against "work" never shows
+            # anything as selected.
+            task["assignee"] = ALIASES.get(str(task.get("assignee")), task.get("assignee"))
             status = str(task.get("status") or "draft")
             task["andon"] = ANDON.get(status, "off")
             task["department"] = DEPARTMENT.get(status, "product")

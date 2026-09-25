@@ -429,9 +429,14 @@ document.getElementById("do-req").onclick = async (e) => {
   } catch (err) { document.getElementById("req-err").textContent = err.message; }
 };
 
-session();
-tick();
-setInterval(tick, 5000);
+// session() before the first tick, not beside it. Rendering while the answer
+// is still in flight draws the board read-only, and the actions only appear
+// on the next poll five seconds later — which reads as "there are no actions".
+(async () => {
+  await session();
+  await tick();
+  setInterval(tick, 5000);
+})();
 </script>
 </body>
 </html>

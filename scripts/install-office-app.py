@@ -313,6 +313,8 @@ ROAM_JS = """<script>
   window.__roam = {
     any: function (props) { return props.entities.some(idle); },
     out: away,
+    pos: function (role) { return walkers[role] && away({role: role, roleState: "active"})
+      ? pos({role: role}) : null; },
     draw: function (ctx, props, frame) {
       var px = window.__px;
       if (!px) return;
@@ -420,6 +422,120 @@ AUTH_JS = """<style>
 </script>
 """
 
+#: Clicking a figure.
+#:
+#: The app makes a desk clickable only when a session is running on it
+#: (`occupied && cardId !== null`) and opens exactly one card. With nothing
+#: running, nothing is clickable — and even when something is, one card is not
+#: "what is on that person's desk".
+#:
+#: So the hit areas are ours: one per staffed desk, tracking the walker if
+#: they are pacing, opening a list of everything assigned to that role. It
+#: reads `window.__factoryState`, so it is the same snapshot the scene is
+#: drawn from and cannot disagree with it.
+PANEL_JS = """<style>
+.fx-desk{position:absolute;transform:translate(-50%,-70%);width:46px;height:52px;
+  border:0;background:transparent;cursor:pointer;z-index:30;padding:0}
+.fx-desk:focus-visible{outline:2px solid #ffce80;border-radius:6px}
+.fx-panel{position:fixed;right:14px;top:14px;z-index:70;width:min(360px,calc(100vw - 28px));
+  max-height:70vh;overflow:auto;background:#161618ee;-webkit-backdrop-filter:blur(10px);
+  backdrop-filter:blur(10px);color:#f5f5f7;border:1px solid #ffffff24;border-radius:12px;
+  padding:14px 15px;font:13px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+.fx-panel h4{margin:0 0 2px;font-size:14px}
+.fx-panel .sub{color:#9a9aa2;font-size:11.5px;margin-bottom:10px}
+.fx-panel ul{list-style:none;margin:0;padding:0}
+.fx-panel li{padding:7px 0;border-top:1px solid #ffffff14}
+.fx-panel code{font:11.5px ui-monospace,Menlo,monospace;color:#ffce80}
+.fx-panel .st{color:#9a9aa2;font-size:11.5px}
+.fx-panel a{color:#7ab8ff;text-decoration:none}
+.fx-panel .x{position:absolute;right:10px;top:9px;background:none;border:0;
+  color:#9a9aa2;font-size:17px;cursor:pointer;line-height:1}
+</style>
+<script>
+(function () {
+  /* Desk anchors, from the bundle's own floor plan. */
+  var DESKS = {
+    "spec": [2.7, 2.3], "techlead": [8.2, 2.2], "work": [12.9, 2.0],
+    "qa-design": [2.2, 8.0], "qa-exec": [5.6, 8.0], "human": [13.9, 8.6]
+  };
+
+  function state() { return window.__factoryState || null; }
+
+  function tasksFor(role) {
+    var s = state();
+    if (!s || !s.cards) return [];
+    return s.cards.filter(function (c) {
+      if (c.type === "story" || !c.assignee) return false;
+      return role === "human"
+        ? c.assignee.kind === "human"
+        : c.assignee.role === role;
+    });
+    }
+
+  function project() {
+    var s = state();
+    return (s && s.project) || "";
+  }
+
+  function close() {
+    var p = document.querySelector(".fx-panel");
+    if (p) p.remove();
+  }
+
+  function open(role, label) {
+    close();
+    var rows = tasksFor(role);
+    var q = project() ? "?project=" + encodeURIComponent(project()) : "";
+    var el = document.createElement("div");
+    el.className = "fx-panel";
+    el.innerHTML =
+      '<button class="x" aria-label="Close">\u00d7</button>'
+      + "<h4>" + label + "</h4>"
+      + '<div class="sub">' + (rows.length ? rows.length + " task(s) assigned" : "Nothing assigned") + "</div>"
+      + "<ul>" + rows.map(function (c) {
+          return "<li><code>" + c.key + "</code> " + c.title
+            + '<br><span class="st">' + c.status
+            + (c.reqIds && c.reqIds.length ? " \u00b7 " + c.reqIds.join(", ") : "")
+            + "</span></li>";
+        }).join("") + "</ul>"
+      + '<p style="margin:12px 0 0"><a href="/board' + q + '">Open the board \u2192</a></p>';
+    el.querySelector(".x").onclick = close;
+    document.body.appendChild(el);
+  }
+
+  /* One button per staffed desk, following the walker when they pace. */
+  function place() {
+    var s = state(), scene = document.querySelector(".pixel-scene"), px = window.__px;
+    if (!s || !scene || !px || !s.roles) return;
+    s.roles.forEach(function (r) {
+      if (r.state !== "active" || !DESKS[r.role]) return;
+      var id = "fx-desk-" + r.role;
+      var b = document.getElementById(id);
+      if (!b) {
+        b = document.createElement("button");
+        b.id = id; b.className = "fx-desk"; b.type = "button";
+        b.onclick = function (e) { e.stopPropagation(); open(r.role, r.label); };
+        scene.appendChild(b);
+      }
+      b.setAttribute("aria-label", r.label + ", " + (r.assigned || 0) + " task(s)");
+      var at = DESKS[r.role];
+      if (window.__roam && window.__roam.out) {
+        var w = window.__roam.pos && window.__roam.pos(r.role);
+        if (w) at = w;
+      }
+      var pt = px.N(at[0], at[1]);
+      b.style.left = (pt.x / 486 * 100) + "%";
+      b.style.top = (pt.y / 336 * 100) + "%";
+    });
+  }
+
+  setInterval(place, 600);
+  document.addEventListener("DOMContentLoaded", place);
+  if (document.readyState !== "loading") place();
+})();
+</script>
+"""
+
 def patch(html: str) -> str:
     found = SEAM.findall(html)
     if len(found) != 1:
@@ -450,7 +566,7 @@ def patch(html: str) -> str:
     idx = html.find("<script")
     if idx == -1:
         raise SystemExit("refusing to install: no <script> tag to inject ahead of")
-    return html[:idx] + BOOTSTRAP + VIEWPORT + ROAM_JS + AUTH_JS + html[idx:]
+    return html[:idx] + BOOTSTRAP + VIEWPORT + ROAM_JS + PANEL_JS + AUTH_JS + html[idx:]
 
 
 def main(argv: list[str]) -> int:

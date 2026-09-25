@@ -328,3 +328,37 @@ def test_the_office_never_stores_the_secret() -> None:
     auth = src[src.index("AUTH_JS ="):]
     for sink in ("localStorage", "sessionStorage", "document.cookie"):
         assert sink not in auth, f"the sign-in pill touches {sink}"
+
+
+# --- clicking a figure -----------------------------------------------------
+def test_every_staffed_desk_is_clickable() -> None:
+    """The app only makes a desk clickable when a session runs on it.
+
+    With nothing running nothing was clickable, so a figure with four tasks
+    queued answered no questions at all.
+    """
+    html = (REPO / "ui" / "office-app.html").read_text(encoding="utf-8")
+    assert "fx-desk" in html, "no hit areas over the desks"
+    assert "fx-panel" in html, "nothing opens when one is clicked"
+
+
+def test_the_panel_knows_every_desk_on_the_floor(snapshot: dict[str, Any]) -> None:
+    """A role with no anchor silently has no hit area."""
+    import re
+    src = (REPO / "scripts" / "install-office-app.py").read_text(encoding="utf-8")
+    block = re.search(r"var DESKS = \{(.*?)\};", src, re.DOTALL)
+    assert block
+    anchored = set(re.findall(r'"([a-z-]+)":', block.group(1)))
+    for role in snapshot["roles"]:
+        assert role["role"] in anchored, f"{role['role']} has no desk anchor"
+
+
+def test_the_panel_reads_the_same_snapshot_as_the_scene() -> None:
+    """Two sources would let the panel and the office disagree."""
+    import re
+    src = (REPO / "scripts" / "install-office-app.py").read_text(encoding="utf-8")
+    block = re.search(r'PANEL_JS = """(.*?)"""', src, re.DOTALL)
+    assert block, "PANEL_JS not found"
+    panel = block.group(1)
+    assert "window.__factoryState" in panel
+    assert "fetch(" not in panel, "the panel fetches its own copy of the truth"
