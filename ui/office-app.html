@@ -198,7 +198,15 @@ window.__factoryState = /*__FACTORY_STATE__*/null;
 </script>
 <style>
 .fx-desk{position:absolute;transform:translate(-50%,-70%);width:46px;height:52px;
-  border:0;background:transparent;cursor:pointer;z-index:30;padding:0}
+  border:0;background:transparent;cursor:pointer;z-index:30;padding:0;
+  display:flex;align-items:flex-start;justify-content:center}
+.fx-face{font-size:15px;line-height:1;padding:3px 5px;border-radius:9px;
+  background:#161618cc;-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);
+  border:1px solid #ffffff1f;transform:translateY(-17px);pointer-events:none}
+.fx-face.mood-orange{border-color:#c47b28;box-shadow:0 0 0 1px #c47b2855}
+.fx-face.mood-red{border-color:#c4472d;box-shadow:0 0 0 1px #c4472d66}
+.fx-face.mood-blue{border-color:#3d7fb8;box-shadow:0 0 0 1px #3d7fb855}
+.fx-face.mood-green{border-color:#3a7d4a}
 .fx-desk:focus-visible{outline:2px solid #ffce80;border-radius:6px}
 .fx-panel{position:fixed;right:14px;top:14px;z-index:70;width:min(360px,calc(100vw - 28px));
   max-height:70vh;overflow:auto;background:#161618ee;-webkit-backdrop-filter:blur(10px);
@@ -280,7 +288,17 @@ window.__factoryState = /*__FACTORY_STATE__*/null;
         b.onclick = function (e) { e.stopPropagation(); open(r.role, r.label); };
         scene.appendChild(b);
       }
-      b.setAttribute("aria-label", r.label + ", " + (r.assigned || 0) + " task(s)");
+      b.setAttribute("aria-label",
+        r.label + ", " + (r.deskState || "ready") + ", " + (r.assigned || 0) + " task(s)");
+      /* The face is DOM, never painted: a glyph drawn into the canvas blurs
+         under image-rendering: pixelated and no screen reader can reach it.
+         OFFICE-STATES.md is explicit about both. */
+      var want = (r.face || "") + "|" + (r.mood || "");
+      if (b.dataset.mood !== want) {
+        b.dataset.mood = want;
+        b.innerHTML = '<span class="fx-face mood-' + (r.mood || "neutral")
+          + '" title="' + (r.deskState || "") + '">' + (r.face || "") + "</span>";
+      }
       var at = DESKS[r.role];
       if (window.__roam && window.__roam.out) {
         var w = window.__roam.pos && window.__roam.pos(r.role);
@@ -414,18 +432,20 @@ window.__factoryState = /*__FACTORY_STATE__*/null;
       return;
     }
 
-    var blocked = t.status === "stopped" || t.displayState === "blocked";
+    /* One legal move, decided on the server. A dropdown offering QA a task the
+       worker has not started offers a hand-off run.sh will not honour: it is
+       the only thing that decides who acts next, and it decides from status.
+       With two tech workers this becomes a choice again - of which desk,
+       never of which stage. */
     box.innerHTML =
-      "<h5>Actions</h5>"
-      + '<div class="row"><span>Assign to</span><select class="who">'
-      + DESKS.map(function (d) {
-          var sel = t.assignee && (t.assignee.role === d[0]
-            || (d[0] === "human" && t.assignee.kind === "human"));
-          return '<option value="' + d[0] + '"' + (sel ? " selected" : "") + ">" + d[1] + "</option>";
-        }).join("")
-      + '</select><button class="go move">Move</button>'
-      + (blocked ? '<button class="ans">Answer</button>' : "")
-      + '</div><div class="msg"></div>';
+      "<h5>Next</h5>"
+      + '<div class="msg why"></div>'
+      + (t.nextAction
+          ? '<div class="row" style="margin-top:9px"><button class="go act">'
+            + t.nextLabel + "</button></div>"
+          : "")
+      + '<div class="msg"></div>';
+    box.querySelector(".why").textContent = t.nextWhy || "";
 
     var msg = box.querySelector(".msg");
     var say = function (text, bad) {
@@ -433,17 +453,17 @@ window.__factoryState = /*__FACTORY_STATE__*/null;
       msg.className = "msg" + (bad ? " bad" : "");
     };
 
-    box.querySelector(".move").onclick = function (e) {
-      var b = e.target, who = box.querySelector(".who").value;
-      b.disabled = true; say("moving…");
-      post("/api/assign", {card: String(t.id).padStart(4, "0"), agent: who})
-        .then(function () { say("moved to " + who + "; the floor follows in a few seconds"); })
-        .catch(function (err) { say(String(err.message), true); })
-        .then(function () { b.disabled = false; });
+    var act = box.querySelector(".act");
+    if (act && t.nextAction === "start") act.onclick = function () {
+      act.disabled = true; say("queueing…");
+      post("/api/start", {card: String(t.id).padStart(4, "0")})
+        .then(function () {
+          say("queued. The orchestrator starts it; this button never runs code itself.");
+        })
+        .catch(function (err) { say(String(err.message), true); act.disabled = false; });
     };
 
-    var ans = box.querySelector(".ans");
-    if (ans) ans.onclick = function () {
+    if (act && t.nextAction === "answer") act.onclick = function () {
       if (box.querySelector("textarea")) return;
       var ta = document.createElement("textarea");
       ta.placeholder = "Answer the question directly. If the worker was right, say so.";

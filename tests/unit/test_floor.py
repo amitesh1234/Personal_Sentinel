@@ -398,7 +398,7 @@ def test_the_panel_reads_the_same_snapshot_as_the_scene() -> None:
 def test_the_drawer_can_act_when_signed_in() -> None:
     html = (REPO / "ui" / "office-app.html").read_text(encoding="utf-8")
     assert "fx-act" in html, "no action block in the drawer"
-    assert "/api/assign" in html and "/api/answer" in html
+    assert "/api/answer" in html and "/api/start" in html
 
 
 def test_the_drawer_asks_the_server_whether_you_are_signed_in() -> None:
@@ -425,3 +425,71 @@ def test_a_task_id_is_sent_zero_padded() -> None:
     src = (REPO / "scripts" / "install-office-app.py").read_text(encoding="utf-8")
     block = re.search(r'ACTIONS_JS = """(.*?)"""', src, re.DOTALL).group(1)
     assert block.count('padStart(4, "0")') == 2, "assign and answer must both pad"
+
+
+# --- faces and the one legal move -----------------------------------------
+def test_every_desk_state_has_a_face(snapshot: dict[str, Any]) -> None:
+    """OFFICE-STATES.md fixed these before anything was built."""
+    from factory.floor import FACE, MOOD_COLOUR
+    states = {"ready", "working", "stressed", "waiting", "broken"}
+    assert set(FACE) == states
+    assert set(MOOD_COLOUR) == states
+    for role in snapshot["roles"]:
+        assert role["face"], role["role"]
+        assert role["mood"] in {"green", "neutral", "orange", "blue", "red"}
+
+
+def test_waiting_is_not_broken() -> None:
+    """A worker that stopped to ask a question is behaving correctly.
+
+    Rendering that as anger teaches you to dread the one thing this system was
+    built to produce.
+    """
+    from factory.floor import FACE, MOOD_COLOUR
+    assert FACE["waiting"] != FACE["broken"]
+    assert MOOD_COLOUR["waiting"] == "blue"
+    assert MOOD_COLOUR["broken"] == "red"
+
+
+def test_the_face_is_dom_never_painted() -> None:
+    """A glyph in the canvas blurs under image-rendering: pixelated."""
+    src = (REPO / "scripts" / "install-office-app.py").read_text(encoding="utf-8")
+    panel = re.search(r'PANEL_JS = """(.*?)"""', src, re.DOTALL).group(1)
+    assert "fx-face" in panel
+    assert "fillText" not in panel
+
+
+def test_every_status_says_what_may_happen_next(snapshot: dict[str, Any]) -> None:
+    """A status with no entry silently offers nothing and explains nothing."""
+    from factory.floor import ISSUE_STATUS, NEXT_ACTION
+    for status in set(ISSUE_STATUS.values()):
+        assert status in NEXT_ACTION, f"no next action defined for {status!r}"
+    for card in snapshot["cards"]:
+        if card["type"] == "story":
+            continue
+        assert card["nextWhy"], card["key"]
+
+
+def test_a_task_the_worker_has_not_started_cannot_be_sent_to_qa(
+    snapshot: dict[str, Any],
+) -> None:
+    """The hand-offs belong to run.sh. Offering one it will not honour is a lie."""
+    from factory.floor import NEXT_ACTION
+    assert NEXT_ACTION["draft"][0] == "start"
+    assert NEXT_ACTION["working"][0] is None
+    assert NEXT_ACTION["review"][0] is None
+    allowed = {a for a, _, _ in NEXT_ACTION.values() if a}
+    assert allowed == {"start", "answer"}, f"unexpected actions: {allowed}"
+
+
+def test_the_start_button_does_not_run_code() -> None:
+    """The API runs as product; only root-exp may run a worker as delivery.
+
+    A button that spawned the process would need the web server to hold the
+    power to run code as another user — the one thing the boundary denies.
+    """
+    from factory.api import request_start
+    src = Path(request_start.__code__.co_filename).read_text(encoding="utf-8")
+    body = src[src.index("def request_start"):src.index("def write_answer")]
+    for spawn in ("subprocess", "Popen", "os.system", "os.exec"):
+        assert spawn not in body, f"request_start reaches for {spawn}"

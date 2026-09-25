@@ -62,6 +62,37 @@ ISSUE_STATUS = {
 #: sprite table: not a wrong label, a value nothing can look up.
 DEPARTMENTS = {"product": "product", "delivery": "tech", "tech": "tech", "qa": "qa"}
 
+#: Desk state -> face and colour. Straight from docs/OFFICE-STATES.md, which
+#: fixed these before anything was built, in that order: metric, then face.
+#:
+#: Computed here, on the server, because that document is explicit that the
+#: view renders and never decides. And `waiting` is deliberately not `broken`:
+#: a worker that stopped to ask a question is doing the one thing this system
+#: was built to make it do. Rendering that as anger teaches you to dread the
+#: correct behaviour.
+FACE = {
+    "ready": "🙂", "working": "😐", "stressed": "😣",
+    "waiting": "🤔", "broken": "😠",
+}
+MOOD_COLOUR = {
+    "ready": "green", "working": "neutral", "stressed": "orange",
+    "waiting": "blue", "broken": "red",
+}
+
+#: What a human may do next, by task status. One legal move, not a free
+#: choice: the hand-offs belong to run.sh, which is the only thing that
+#: decides who acts next. A dropdown offering QA a task the worker has not
+#: started is offering a move the factory will not honour.
+NEXT_ACTION = {
+    "draft": ("start", "Start", "Nothing has begun. This queues it for the worker."),
+    "submitted": ("start", "Start", "Approved and waiting. This queues it."),
+    "working": (None, None, "The worker has it. Nothing for you until it stops or asks."),
+    "review": (None, None, "With QA. It comes back to you as [READY] or [DEFECT]."),
+    "stopped": ("answer", "Answer", "Stopped and waiting on you."),
+    "failed": ("answer", "Answer", "It stopped. Read the thread, then answer."),
+    "completed": (None, None, "Merged."),
+}
+
 #: assignee id -> how the app names the desk.
 ASSIGNEE = {
     "work": {"kind": "agent", "label": "Tech worker", "role": "work"},
@@ -283,6 +314,10 @@ def _cards(state: dict[str, Any], project: dict[str, Any]) -> list[dict[str, Any
                 "lastSignal": None,
                 "ageMinutes": _age_minutes(t.get("path")),
                 "url": f"#{project['key']}-{n}",
+                # The single legal move from here, decided on the server.
+                "nextAction": NEXT_ACTION.get(status, (None, None, ""))[0],
+                "nextLabel": NEXT_ACTION.get(status, (None, None, ""))[1],
+                "nextWhy": NEXT_ACTION.get(status, (None, None, ""))[2],
             })
     return out
 
@@ -428,6 +463,10 @@ def floor_state(repo: Path, state: dict[str, Any],
                 # office uses this to decide who stays at their chair: having
                 # work and doing it are different, but neither is wandering.
                 "assigned": len(c.get("tasks", [])),
+                # The desk's own mood, from the metric in OFFICE-STATES.md.
+                "deskState": c.get("state", "ready"),
+                "face": FACE.get(str(c.get("state")), "🙂"),
+                "mood": MOOD_COLOUR.get(str(c.get("state")), "neutral"),
                 **CAPABILITIES.get(c["id"], {"can": [], "cannot": []}),
                 # Read off the attention list rather than counted again, so
                 # the desk and the header cannot say different numbers.

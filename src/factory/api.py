@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
-from factory.board import ALIASES, DEFAULT_DB_PATH, board
+from factory.board import ALIASES, ASSIGN_PREFIX, DEFAULT_DB_PATH, board
 from factory.floor import floor_state
 
 #: scripts/install-office-app.py leaves this in the bundle for us to fill. The
@@ -362,7 +362,7 @@ class _Handler(BaseHTTPRequestHandler):
         return json.loads(self.rfile.read(length) or b"{}")
 
     def do_POST(self) -> None:
-        """Five routes. There is no sixth, deliberately — merge is not one."""
+        """Six routes. There is no seventh, deliberately — merge is not one."""
         path = self.path.split("?", 1)[0]
         who = self.client_address[0]
 
@@ -412,6 +412,8 @@ class _Handler(BaseHTTPRequestHandler):
                 )
                 self._json(200, {"ok": True, "project": proj})
                 return
+            elif path == "/api/start":
+                target = request_start(self.repo, str(body.get("card", "")))
             elif path == "/api/requirement":
                 target = append_requirement(
                     self.repo,
@@ -690,6 +692,33 @@ def reassign(repo: Path, db_path: Path, card: str, agent: str) -> Path:
         raise ValueError(f"cannot assign to {agent!r} — no such desk")
     _assign(repo, db_path, num, agent, "assigned by hand from the board")
     return repo / "review" / f"{num}.md"
+
+
+def request_start(repo: Path, card: str) -> Path:
+    """Record that a task should be started. It does **not** start it.
+
+    The API runs as ``product``; only ``root-exp`` may run a worker as
+    ``delivery``. So this writes the intent into the journal the orchestrator
+    already reads, and ``run.sh`` acts on it. A button that spawned the
+    process itself would need the web server to hold the power to run code as
+    another user, which is the one thing the permission boundary exists to
+    deny.
+
+    Idempotent: a second press adds nothing, so double-clicking cannot queue
+    a task twice.
+    """
+    num = "".join(ch for ch in card if ch.isdigit())
+    if not num:
+        raise ValueError(f"not a task id: {card!r}")
+    num = num.zfill(4)
+    review = repo / "review" / f"{num}.md"
+    review.parent.mkdir(parents=True, exist_ok=True)
+    line = f"{ASSIGN_PREFIX} work cycle=0 :: start requested from the board"
+    existing = review.read_text(encoding="utf-8") if review.is_file() else ""
+    if line not in existing:
+        with review.open("a", encoding="utf-8") as fh:
+            fh.write(line + "\n")
+    return review
 
 
 def write_answer(repo: Path, card: str, text: str) -> Path:
