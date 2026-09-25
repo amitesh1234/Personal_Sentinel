@@ -4,7 +4,7 @@ title: Story intake
 description: A guided conversation writes requirements/<slug>.md and tasks/<slug>/<NNNN>-*.md; the draft on disk is the state.
 tags: [intake, requirements, tasks, telegram]
 resource: src/factory/intake.py
-timestamp: 2026-09-25T05:51:00+00:00
+timestamp: 2026-09-25T05:51:09+00:00
 ---
 
 # Story intake
