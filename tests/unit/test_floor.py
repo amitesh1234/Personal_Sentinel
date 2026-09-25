@@ -392,3 +392,36 @@ def test_the_panel_reads_the_same_snapshot_as_the_scene() -> None:
     panel = block.group(1)
     assert "window.__factoryState" in panel
     assert "fetch(" not in panel, "the panel fetches its own copy of the truth"
+
+
+# --- acting from the app's own board --------------------------------------
+def test_the_drawer_can_act_when_signed_in() -> None:
+    html = (REPO / "ui" / "office-app.html").read_text(encoding="utf-8")
+    assert "fx-act" in html, "no action block in the drawer"
+    assert "/api/assign" in html and "/api/answer" in html
+
+
+def test_the_drawer_asks_the_server_whether_you_are_signed_in() -> None:
+    """Never a flag the page sets itself — that is a lock you can pick by hand."""
+    src = (REPO / "scripts" / "install-office-app.py").read_text(encoding="utf-8")
+    block = re.search(r'ACTIONS_JS = """(.*?)"""', src, re.DOTALL).group(1)
+    assert "/api/session" in block
+    assert "authed = true" not in block
+
+
+def test_the_actions_decide_nothing() -> None:
+    """The app's rule: thresholds and statuses are computed on the server."""
+    src = (REPO / "scripts" / "install-office-app.py").read_text(encoding="utf-8")
+    block = re.search(r'ACTIONS_JS = """(.*?)"""', src, re.DOTALL).group(1)
+    assert "pressure" not in block, "the drawer computes pressure"
+    assert "localStorage" not in block, "the drawer stores state of its own"
+    # Assignment, not comparison: `t.status === "stopped"` is a read and fine.
+    for name in ("status", "displayState", "andon"):
+        assert not re.search(rf"\b{name}\s*=[^=]", block), f"the drawer sets {name}"
+
+
+def test_a_task_id_is_sent_zero_padded() -> None:
+    """The board writes review/0003.md; an unpadded 3 makes review/3.md."""
+    src = (REPO / "scripts" / "install-office-app.py").read_text(encoding="utf-8")
+    block = re.search(r'ACTIONS_JS = """(.*?)"""', src, re.DOTALL).group(1)
+    assert block.count('padStart(4, "0")') == 2, "assign and answer must both pad"

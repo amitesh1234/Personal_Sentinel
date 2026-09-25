@@ -404,8 +404,7 @@ AUTH_JS = """<style>
   function paint(authed) {
     bar.innerHTML = authed
       ? '<span class="on" style="padding:7px 11px;border:1px solid #3a7d4a;border-radius:8px">signed in</span>'
-        + '<a href="/board">Board \u2192</a>'
-      : '<button id="fx-in">Sign in to act</button><a href="/board">Board \u2192</a>';
+      : '<button id="fx-in">Sign in to act</button>';
     var b = document.getElementById("fx-in");
     if (b) b.onclick = ask;
   }
@@ -557,6 +556,145 @@ PANEL_JS = """<style>
 </script>
 """
 
+#: Acting from the app's own board.
+#:
+#: The app is a viewer by design — `UI-START-HERE.md` says "The UI never
+#: changes factory state. Every action is a link." That rule bought a pretty
+#: view that can never be the thing that broke the factory, and it is worth
+#: keeping in spirit: nothing below computes a threshold, decides a status or
+#: edits a file. It posts to the same three endpoints the plain board posts
+#: to, and re-reads the answer from `/api/state` like everything else.
+#:
+#: Injected rather than patched into the JSX. The drawer is React-rendered and
+#: re-renders on every poll, so the controls are appended by an observer and
+#: re-appended if React removes them. Patching the component would mean
+#: matching minified JSX and re-doing it for every build of the app.
+ACTIONS_JS = """<style>
+.fx-act{margin:14px 0 0;padding:13px 14px;border:1px solid #ffffff1f;border-radius:10px;
+  background:#ffffff08;font:13px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+.fx-act h5{margin:0 0 9px;font-size:11px;letter-spacing:.06em;text-transform:uppercase;
+  color:#9a9aa2;font-weight:600}
+.fx-act .row{display:flex;gap:7px;align-items:center;flex-wrap:wrap}
+.fx-act select,.fx-act button{font:inherit;font-size:12.5px;padding:6px 10px;border-radius:7px;
+  border:1px solid #ffffff24;background:#161618;color:#f5f5f7;cursor:pointer}
+.fx-act button.go{background:#2f6fd0;border-color:transparent}
+.fx-act button[disabled]{opacity:.5;cursor:default}
+.fx-act .msg{margin:8px 0 0;color:#9a9aa2;font-size:12px}
+.fx-act .msg.bad{color:#ff8f7a}
+.fx-act textarea{width:100%;margin-top:8px;min-height:74px;padding:8px;border-radius:7px;
+  border:1px solid #ffffff24;background:#0f0f11;color:#f5f5f7;font:inherit;font-size:12.5px}
+</style>
+<script>
+(function () {
+  var DESKS = [["work", "Tech worker"], ["qa-exec", "QA worker"], ["human", "You"]];
+  var authed = false;
+
+  function session() {
+    fetch("/api/session", {cache: "no-store"})
+      .then(function (r) { return r.json(); })
+      .then(function (j) { authed = !!(j && j.authed); })
+      .catch(function () { authed = false; });
+  }
+  session();
+  setInterval(session, 20000);
+
+  function task(key) {
+    var s = window.__factoryState;
+    if (!s || !s.cards) return null;
+    return s.cards.filter(function (c) { return c.key === key; })[0] || null;
+  }
+
+  function post(url, body) {
+    return fetch(url, {
+      method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify(body),
+    }).then(function (r) {
+      return r.json().then(function (j) {
+        if (!r.ok) throw new Error(j.error || r.status);
+        return j;
+      });
+    });
+  }
+
+  function build(drawer, key) {
+    var t = task(key);
+    if (!t || t.type === "story") return;
+    var box = document.createElement("div");
+    box.className = "fx-act";
+    box.dataset.key = key;
+
+    if (!authed) {
+      box.innerHTML = '<h5>Actions</h5><div class="msg">Sign in, bottom right, to act on this task.</div>';
+      drawer.appendChild(box);
+      return;
+    }
+
+    var blocked = t.status === "stopped" || t.displayState === "blocked";
+    box.innerHTML =
+      "<h5>Actions</h5>"
+      + '<div class="row"><span>Assign to</span><select class="who">'
+      + DESKS.map(function (d) {
+          var sel = t.assignee && (t.assignee.role === d[0]
+            || (d[0] === "human" && t.assignee.kind === "human"));
+          return '<option value="' + d[0] + '"' + (sel ? " selected" : "") + ">" + d[1] + "</option>";
+        }).join("")
+      + '</select><button class="go move">Move</button>'
+      + (blocked ? '<button class="ans">Answer</button>' : "")
+      + '</div><div class="msg"></div>';
+
+    var msg = box.querySelector(".msg");
+    var say = function (text, bad) {
+      msg.textContent = text;
+      msg.className = "msg" + (bad ? " bad" : "");
+    };
+
+    box.querySelector(".move").onclick = function (e) {
+      var b = e.target, who = box.querySelector(".who").value;
+      b.disabled = true; say("moving\u2026");
+      post("/api/assign", {card: String(t.id).padStart(4, "0"), agent: who})
+        .then(function () { say("moved to " + who + "; the floor follows in a few seconds"); })
+        .catch(function (err) { say(String(err.message), true); })
+        .then(function () { b.disabled = false; });
+    };
+
+    var ans = box.querySelector(".ans");
+    if (ans) ans.onclick = function () {
+      if (box.querySelector("textarea")) return;
+      var ta = document.createElement("textarea");
+      ta.placeholder = "Answer the question directly. If the worker was right, say so.";
+      var send = document.createElement("button");
+      send.className = "go"; send.textContent = "Write answer";
+      send.style.marginTop = "8px";
+      send.onclick = function () {
+        send.disabled = true; say("writing\u2026");
+        post("/api/answer", {card: String(t.id).padStart(4, "0"), text: ta.value})
+          .then(function (j) { say("wrote " + j.wrote); ta.remove(); send.remove(); })
+          .catch(function (err) { say(String(err.message), true); send.disabled = false; });
+      };
+      box.appendChild(ta); box.appendChild(send); ta.focus();
+    };
+    drawer.appendChild(box);
+  }
+
+  /* The drawer re-renders on every poll, so this runs again and re-appends. */
+  function scan() {
+    var drawer = document.querySelector(".drawer-body") || document.querySelector(".drawer");
+    if (!drawer) return;
+    var kicker = document.querySelector(".drawer-kicker");
+    var key = kicker && (kicker.textContent.match(/[A-Z]+-\\d+/) || [])[0];
+    if (!key) return;
+    var box = drawer.querySelector(".fx-act");
+    if (box && box.dataset.key === key) return;
+    if (box) box.remove();
+    build(drawer, key);
+  }
+
+  new MutationObserver(scan).observe(document.documentElement, {childList: true, subtree: true});
+  setInterval(scan, 1000);
+})();
+</script>
+"""
+
 def patch(html: str) -> str:
     found = SEAM.findall(html)
     if len(found) != 1:
@@ -587,7 +725,8 @@ def patch(html: str) -> str:
     idx = html.find("<script")
     if idx == -1:
         raise SystemExit("refusing to install: no <script> tag to inject ahead of")
-    return html[:idx] + BOOTSTRAP + VIEWPORT + ROAM_JS + PANEL_JS + AUTH_JS + html[idx:]
+    return (html[:idx] + BOOTSTRAP + VIEWPORT + ROAM_JS + PANEL_JS
+            + AUTH_JS + ACTIONS_JS + html[idx:])
 
 
 def main(argv: list[str]) -> int:
