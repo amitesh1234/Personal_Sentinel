@@ -621,6 +621,25 @@ ACTIONS_JS = """<style>
 .fx-act .msg.bad{color:#ff8f7a}
 .fx-act textarea{width:100%;margin-top:8px;min-height:74px;padding:8px;border-radius:7px;
   border:1px solid #ffffff24;background:#0f0f11;color:#f5f5f7;font:inherit;font-size:12.5px}
+.fx-thread{margin:14px 0 0;padding:13px 14px;border:1px solid #ffffff1f;border-radius:10px;
+  background:#ffffff08}
+.fx-thread h5{margin:0 0 10px;font-size:11px;letter-spacing:.06em;text-transform:uppercase;
+  color:#9a9aa2;font-weight:600}
+.fx-ent{padding:8px 0;border-top:1px solid #ffffff14;font-size:12.5px}
+.fx-ent:first-of-type{border-top:0}
+.fx-ent .hd{display:flex;gap:8px;align-items:baseline}
+.fx-ent .k{font:10.5px ui-monospace,Menlo,monospace;padding:2px 6px;border-radius:5px;
+  border:1px solid #ffffff24;color:#9a9aa2;letter-spacing:.04em}
+.fx-ent .k.DEFECT{color:#ff8f7a;border-color:#c4472d66}
+.fx-ent .k.READY{color:#8fe0a4;border-color:#3a7d4a66}
+.fx-ent .k.CLARIFY{color:#7ab8ff;border-color:#3d7fb866}
+.fx-ent .k.SCOPE{color:#ffce80;border-color:#c47b2866}
+.fx-ent .k.NOTE{color:#c9c9d1}
+.fx-ent .who{color:#9a9aa2;font-size:11.5px}
+.fx-ent .body{margin-top:4px;color:#e4e4ea}
+.fx-ent .detail{margin-top:5px;padding-left:10px;border-left:2px solid #ffffff1f;
+  color:#9a9aa2;white-space:pre-wrap;font-size:12px}
+.fx-thread .empty{color:#9a9aa2;font-size:12.5px}
 </style>
 <script>
 (function () {
@@ -714,6 +733,61 @@ ACTIONS_JS = """<style>
       box.appendChild(ta); box.appendChild(send); ta.focus();
     };
     drawer.appendChild(box);
+    thread(drawer, t);
+  }
+
+  /* The review thread: QA's findings, every hand-off, and your notes, in the
+     order they happened. One store, not a comments table beside it — the
+     argument a person reads at escalation has to be in order, and two stores
+     interleaved by timestamp will eventually disagree about that order. */
+  function thread(drawer, t) {
+    var box = document.createElement("div");
+    box.className = "fx-thread";
+    box.innerHTML = '<h5>Activity</h5><div class="empty">reading\u2026</div>';
+    drawer.appendChild(box);
+
+    var num = String(t.id).padStart(4, "0");
+    var s = window.__factoryState || {};
+    var q = "?card=" + num + (s.project ? "&project=" + encodeURIComponent(s.project) : "");
+
+    fetch("/api/thread" + q, {cache: "no-store"})
+      .then(function (r) { return r.json(); })
+      .then(function (j) {
+        var rows = (j && j.entries) || [];
+        box.innerHTML = "<h5>Activity</h5>"
+          + (rows.length
+              ? rows.map(function (e) {
+                  return '<div class="fx-ent"><div class="hd">'
+                    + '<span class="k ' + e.kind + '">' + e.kind + "</span>"
+                    + (e.who ? '<span class="who">' + e.who + "</span>" : "")
+                    + (e.meta ? '<span class="who">' + e.meta + "</span>" : "")
+                    + "</div>"
+                    + (e.text ? '<div class="body">' + e.text + "</div>" : "")
+                    + (e.detail ? '<div class="detail">' + e.detail + "</div>" : "")
+                    + "</div>";
+                }).join("")
+              : '<div class="empty">Nothing yet. This fills as the task moves.</div>');
+
+        if (!authed) return;
+        var ta = document.createElement("textarea");
+        ta.placeholder = "Add a note to this thread\u2026";
+        ta.style.minHeight = "56px";
+        var send = document.createElement("button");
+        send.className = "go"; send.textContent = "Comment";
+        send.style.marginTop = "8px";
+        send.onclick = function () {
+          if (!ta.value.trim()) return;
+          send.disabled = true;
+          post("/api/comment", {card: num, text: ta.value})
+            .then(function () { ta.value = ""; box.remove(); thread(drawer, t); })
+            .catch(function (err) { ta.placeholder = String(err.message); })
+            .then(function () { send.disabled = false; });
+        };
+        box.appendChild(ta); box.appendChild(send);
+      })
+      .catch(function () {
+        box.innerHTML = '<h5>Activity</h5><div class="empty">could not read the thread</div>';
+      });
   }
 
   /* The drawer re-renders on every poll, so this runs again and re-appends. */

@@ -464,7 +464,10 @@ def test_a_task_id_is_sent_zero_padded() -> None:
     """The board writes review/0003.md; an unpadded 3 makes review/3.md."""
     src = (REPO / "scripts" / "install-office-app.py").read_text(encoding="utf-8")
     block = re.search(r'ACTIONS_JS = """(.*?)"""', src, re.DOTALL).group(1)
-    assert block.count('padStart(4, "0")') == 2, "assign and answer must both pad"
+    # Every call that names a task must pad: start, answer, comment, and the
+    # thread read. review/0003.md and review/3.md would both be created and
+    # nothing would ever reconcile them.
+    assert block.count('padStart(4, "0")') >= 3, "a call that names a task does not pad"
 
 
 # --- faces and the one legal move -----------------------------------------
@@ -533,3 +536,75 @@ def test_the_start_button_does_not_run_code() -> None:
     body = src[src.index("def request_start"):src.index("def write_answer")]
     for spawn in ("subprocess", "Popen", "os.system", "os.exec"):
         assert spawn not in body, f"request_start reaches for {spawn}"
+
+
+# --- the activity thread ---------------------------------------------------
+def _thread_fixture(tmp_path: Path) -> Path:
+    from factory import projects
+
+    home = Path(projects.create("ThreadFixture", self_repo=REPO, root=tmp_path)["path"])
+    (home / "review").mkdir(exist_ok=True)
+    (home / "review" / "0007.md").write_text(
+        "[ASSIGN] work cycle=0 :: start requested\n"
+        "The token length is not stated anywhere.\n"
+        "[CLARIFY:P1:REQ-001] how long should the token be?\n"
+        "Replay path is not covered.\n"
+        "[DEFECT:P1] token replay is accepted\n",
+        encoding="utf-8",
+    )
+    return home
+
+
+def test_the_thread_reads_back_in_order(tmp_path: Path) -> None:
+    from factory.api import thread
+
+    home = _thread_fixture(tmp_path)
+    kinds = [e["kind"] for e in thread(home, "0007")]
+    assert kinds == ["ASSIGN", "CLARIFY", "DEFECT"]
+
+
+def test_prose_attaches_to_the_signal_it_argues_for(tmp_path: Path) -> None:
+    """QA writes its findings and THEN its verdict.
+
+    Attaching the text to the line above would file the reasoning under the
+    previous hand-off, which is the wrong entry and a confusing read.
+    """
+    from factory.api import thread
+
+    entries = thread(_thread_fixture(tmp_path), "0007")
+    clarify = next(e for e in entries if e["kind"] == "CLARIFY")
+    defect = next(e for e in entries if e["kind"] == "DEFECT")
+    assert "token length is not stated" in clarify["detail"]
+    assert "Replay path is not covered" in defect["detail"]
+
+
+def test_a_note_cannot_move_a_task(tmp_path: Path) -> None:
+    """A comment is a comment. Only DEFECT, READY, SCOPE and ASSIGN move work."""
+    from factory.api import add_comment, state
+
+    home = _thread_fixture(tmp_path)
+    before = state(home)
+    add_comment(home, "0007", "you", "looks right to me")
+    after = state(home)
+    assert [t["status"] for s in before["stories"] for t in s["tasks"]] == \
+           [t["status"] for s in after["stories"] for t in s["tasks"]]
+
+
+def test_an_empty_note_is_refused(tmp_path: Path) -> None:
+    from factory.api import add_comment
+
+    home = _thread_fixture(tmp_path)
+    with pytest.raises(ValueError, match="says nothing"):
+        add_comment(home, "0007", "you", "   ")
+
+
+def test_a_missing_thread_is_empty_not_an_error(tmp_path: Path) -> None:
+    from factory.api import thread
+
+    assert thread(_thread_fixture(tmp_path), "0099") == []
+
+
+def test_the_drawer_shows_the_thread() -> None:
+    html = (REPO / "ui" / "office-app.html").read_text(encoding="utf-8")
+    assert "fx-thread" in html and "/api/thread" in html
+    assert "/api/comment" in html

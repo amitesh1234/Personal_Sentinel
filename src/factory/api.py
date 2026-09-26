@@ -363,7 +363,7 @@ class _Handler(BaseHTTPRequestHandler):
         return json.loads(self.rfile.read(length) or b"{}")
 
     def do_POST(self) -> None:
-        """Seven routes. There is no eighth, deliberately — merge is not one."""
+        """Eight routes. There is no ninth, deliberately — merge is not one."""
         path = self.path.split("?", 1)[0]
         who = self.client_address[0]
 
@@ -417,6 +417,10 @@ class _Handler(BaseHTTPRequestHandler):
                 repo, _, _ = self._project()
                 self._json(200, {"ok": True, **write_spec(repo, body)})
                 return
+            elif path == "/api/comment":
+                repo, _, _ = self._project()
+                target = add_comment(
+                    repo, str(body.get("card", "")), "you", str(body.get("text", "")))
             elif path == "/api/start":
                 target = request_start(self.repo, str(body.get("card", "")))
             elif path == "/api/requirement":
@@ -475,6 +479,13 @@ class _Handler(BaseHTTPRequestHandler):
                 "root": str(projects_root()),
                 "types": list(TYPES),
             }).encode(), "application/json")
+            return
+        if path.startswith("/api/thread"):
+            qs = parse_qs(urlparse(self.path).query)
+            repo, _, _ = self._project()
+            card = (qs.get("card") or [""])[0]
+            self._send(200, json.dumps({"entries": thread(repo, card)}).encode(),
+                       "application/json")
             return
         if path == "/api/session":
             self._send(200, json.dumps({"authed": authed(self.headers.get("Cookie"))}).encode(),
@@ -763,6 +774,84 @@ def write_spec(repo: Path, spec: dict[str, Any]) -> dict[str, Any]:
         "requirements": ids,
         "tasks": written,
     }
+
+
+#: A line the humans add. Deliberately inert: the status ladder reads
+#: [DEFECT], [READY], [SCOPE] and [ASSIGN], and a note must never move a task
+#: by accident. It is a comment, not an instruction.
+NOTE_PREFIX = "[NOTE]"
+
+_SIGNAL = re.compile(
+    r"^\[(?P<kind>ASSIGN|DEFECT|READY|SCOPE|CLARIFY|ASSUME|NOTE)(?::(?P<meta>[^\]]*))?\]"
+    r"\s*(?P<body>.*)$"
+)
+
+
+def thread(repo: Path, card: str) -> list[dict[str, Any]]:
+    """The review thread for one task, as entries a person can read.
+
+    `review/<NNNN>.md` is already the whole argument in order — QA's prose,
+    its verdict, every hand-off, every question. None of it was ever on
+    screen, so the one place the factory records what was done and what was
+    found was also the one place nobody looked.
+
+    Prose between signal lines belongs to the signal above it: QA writes its
+    findings and *then* its verdict, so the text preceding a [DEFECT] is the
+    reasoning for it.
+    """
+    num = "".join(ch for ch in str(card) if ch.isdigit()).zfill(4)
+    path = repo / "review" / f"{num}.md"
+    if not path.is_file():
+        return []
+
+    entries: list[dict[str, Any]] = []
+    pending: list[str] = []
+    for raw in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        line = raw.rstrip()
+        m = _SIGNAL.match(line.strip())
+        if not m:
+            if line.strip():
+                pending.append(line)
+            continue
+        kind = m.group("kind")
+        body = (m.group("body") or "").strip()
+        who, _, said = body.partition("::")
+        entries.append({
+            "kind": kind,
+            "meta": (m.group("meta") or "").strip(),
+            "who": who.strip() or None,
+            "text": (said.strip() or body.strip()),
+            "detail": "\n".join(pending).strip(),
+        })
+        pending = []
+    if pending and entries:
+        # Trailing prose with no verdict yet: QA mid-write, or a worker's
+        # notes. Attach it to the end rather than dropping it.
+        entries.append({"kind": "TEXT", "meta": "", "who": None,
+                        "text": "", "detail": "\n".join(pending).strip()})
+    return entries
+
+
+def add_comment(repo: Path, card: str, who: str, text: str) -> Path:
+    """Append a human note to the same thread the agents write to.
+
+    One thread, not a comments table beside it. The argument a person reads at
+    escalation has to be in order, and two stores interleaved by timestamp is
+    two stores that will eventually disagree about the order.
+    """
+    num = "".join(ch for ch in str(card) if ch.isdigit())
+    if not num:
+        raise ValueError(f"not a task id: {card!r}")
+    body = " ".join(str(text).split())
+    if not body:
+        raise ValueError("an empty note says nothing")
+    if len(body) > 4000:
+        raise ValueError("a note is a note; put a long one in the task file")
+    path = repo / "review" / f"{num.zfill(4)}.md"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as fh:
+        fh.write(f"{NOTE_PREFIX} {who} :: {body}\n")
+    return path
 
 
 def request_start(repo: Path, card: str) -> Path:
