@@ -608,3 +608,85 @@ def test_the_drawer_shows_the_thread() -> None:
     html = (REPO / "ui" / "office-app.html").read_text(encoding="utf-8")
     assert "fx-thread" in html and "/api/thread" in html
     assert "/api/comment" in html
+
+
+# --- the hand-off chain ----------------------------------------------------
+FULL_THREAD = (
+    "[ASSIGN] work cycle=0 :: start requested\n"
+    "Token length is not stated in REQ-001.\n"
+    "[CLARIFY:P1:REQ-001] how long should the token be?\n"
+    "[ASSIGN] human cycle=0 :: question raised\n"
+    "[NOTE] you :: 32 bytes, base64url.\n"
+    "[ASSIGN] work cycle=0 :: answered\n"
+    "[ASSIGN] qa-exec cycle=0 :: work reports green\n"
+    "Replay path is not covered.\n"
+    "[DEFECT:P1] token replay is accepted\n"
+    "[ASSIGN] work cycle=1 :: defect returned\n"
+    "[ASSIGN] qa-exec cycle=1 :: work reports green\n"
+    "[READY]\n"
+)
+
+
+def _hops_from(tmp_path: Path, text: str = FULL_THREAD) -> list[dict[str, Any]]:
+    from factory import projects
+    from factory.api import hops, thread
+
+    home = Path(projects.create("HopFixture", self_repo=REPO, root=tmp_path)["path"])
+    (home / "review").mkdir(exist_ok=True)
+    (home / "review" / "0007.md").write_text(text, encoding="utf-8")
+    return hops(thread(home, "0007"))
+
+
+def test_the_chain_is_who_held_it_in_order(tmp_path: Path) -> None:
+    chain = _hops_from(tmp_path)
+    assert [h["who"] for h in chain] == [
+        "work", "human", "work", "qa-exec", "work", "qa-exec",
+    ]
+
+
+def test_each_hop_ends_with_what_happened(tmp_path: Path) -> None:
+    """The outcome is the whole point: the shape must be readable unread."""
+    chain = _hops_from(tmp_path)
+    assert [h["outcome"] for h in chain] == [
+        "asked", "holding", "holding", "defect", "holding", "ready",
+    ]
+
+
+def test_a_verdict_belongs_to_whoever_was_holding_it(tmp_path: Path) -> None:
+    chain = _hops_from(tmp_path)
+    defect = next(h for h in chain if h["outcome"] == "defect")
+    assert defect["who"] == "qa-exec", "the defect was filed under the wrong desk"
+    assert any("replay" in e["text"] for e in defect["entries"])
+
+
+def test_the_cycle_count_travels_with_the_hop(tmp_path: Path) -> None:
+    """Two round trips read as cycle 0 then cycle 1, which is the escalation clock."""
+    chain = _hops_from(tmp_path)
+    assert [h["cycle"] for h in chain] == ["0", "0", "0", "0", "1", "1"]
+
+
+def test_a_thread_with_no_assign_still_reads(tmp_path: Path) -> None:
+    """A review written before anyone was assigned must not vanish."""
+    chain = _hops_from(tmp_path, "Some prose.\n[READY]\n")
+    assert len(chain) == 1
+    assert chain[0]["who"] == ""
+    assert chain[0]["outcome"] == "ready"
+
+
+def test_every_hop_entry_also_appears_in_the_flat_thread(tmp_path: Path) -> None:
+    """The chain is a view of the thread, never a second copy of it."""
+    from factory import projects
+    from factory.api import hops, thread
+
+    home = Path(projects.create("HopFixture2", self_repo=REPO, root=tmp_path)["path"])
+    (home / "review").mkdir(exist_ok=True)
+    (home / "review" / "0007.md").write_text(FULL_THREAD, encoding="utf-8")
+    flat = thread(home, "0007")
+    grouped = [e for h in hops(flat) for e in h["entries"]]
+    non_assign = [e for e in flat if e["kind"] != "ASSIGN"]
+    assert grouped == non_assign
+
+
+def test_the_drawer_draws_the_chain() -> None:
+    html = (REPO / "ui" / "office-app.html").read_text(encoding="utf-8")
+    assert "fx-flow" in html and "fx-hop" in html

@@ -484,8 +484,12 @@ class _Handler(BaseHTTPRequestHandler):
             qs = parse_qs(urlparse(self.path).query)
             repo, _, _ = self._project()
             card = (qs.get("card") or [""])[0]
-            self._send(200, json.dumps({"entries": thread(repo, card)}).encode(),
-                       "application/json")
+            entries = thread(repo, card)
+            self._send(
+                200,
+                json.dumps({"entries": entries, "hops": hops(entries)}).encode(),
+                "application/json",
+            )
             return
         if path == "/api/session":
             self._send(200, json.dumps({"authed": authed(self.headers.get("Cookie"))}).encode(),
@@ -830,6 +834,65 @@ def thread(repo: Path, card: str) -> list[dict[str, Any]]:
         entries.append({"kind": "TEXT", "meta": "", "who": None,
                         "text": "", "detail": "\n".join(pending).strip()})
     return entries
+
+
+#: How a hop ended. The verdict a hop closes on is the only thing that says
+#: what happened while it held the task.
+_OUTCOME = {
+    "DEFECT": ("defect", "sent back"),
+    "READY": ("ready", "passed review"),
+    "CLARIFY": ("asked", "asked a question"),
+    "SCOPE": ("scope", "out of scope"),
+}
+
+#: Desk id -> what to call it on screen. Same names as the office.
+_DESK_LABEL = {"work": "Tech worker", "qa-exec": "QA worker", "human": "You",
+               "spec": "Product", "techlead": "Tech lead", "qa-design": "QA lead"}
+
+
+def hops(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The thread as a chain of hand-offs: who held it, and how it ended.
+
+    A flat log answers "what happened" only if you read all of it. The shape
+    answers it at a glance — three round trips between the worker and QA is a
+    different story from one, and you can see which without reading a line.
+
+    A hop opens at an [ASSIGN] and runs until the next one. Everything in
+    between belongs to whoever was holding the task, including the verdict
+    that ended their turn — which is exactly how a person would narrate it.
+    """
+    out: list[dict[str, Any]] = []
+    current: dict[str, Any] | None = None
+    for entry in entries:
+        if entry["kind"] == "ASSIGN":
+            who = (entry["who"] or "").split()[0] if entry["who"] else ""
+            cycle = ""
+            for part in (entry["who"] or "").split():
+                if part.startswith("cycle="):
+                    cycle = part.split("=", 1)[1]
+            current = {
+                "who": who,
+                "label": _DESK_LABEL.get(who, who or "unassigned"),
+                "cycle": cycle,
+                "reason": entry["text"],
+                "outcome": "holding",
+                "outcomeLabel": "still holding it",
+                "entries": [],
+            }
+            out.append(current)
+            continue
+        if current is None:
+            # A thread that starts mid-conversation — a review file written
+            # before anyone was assigned. Attribute it to nobody rather than
+            # to whoever happens to come first.
+            current = {"who": "", "label": "before assignment", "cycle": "",
+                       "reason": "", "outcome": "holding",
+                       "outcomeLabel": "", "entries": []}
+            out.append(current)
+        current["entries"].append(entry)
+        if entry["kind"] in _OUTCOME:
+            current["outcome"], current["outcomeLabel"] = _OUTCOME[entry["kind"]]
+    return out
 
 
 def add_comment(repo: Path, card: str, who: str, text: str) -> Path:

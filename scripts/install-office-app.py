@@ -640,6 +640,20 @@ ACTIONS_JS = """<style>
 .fx-ent .detail{margin-top:5px;padding-left:10px;border-left:2px solid #ffffff1f;
   color:#9a9aa2;white-space:pre-wrap;font-size:12px}
 .fx-thread .empty{color:#9a9aa2;font-size:12.5px}
+.fx-flow{display:flex;flex-wrap:wrap;align-items:center;gap:4px;margin:0 0 12px}
+.fx-hop{display:flex;flex-direction:column;gap:2px;align-items:flex-start;padding:6px 9px;
+  border-radius:9px;border:1px solid #ffffff24;background:#0f0f11;cursor:pointer;
+  font:inherit;color:#f5f5f7;text-align:left}
+.fx-hop:hover{background:#1d1d21}
+.fx-hop.on{border-color:#ffce80;background:#1d1d21}
+.fx-hop .w{font-size:12px}
+.fx-hop .o{font:10px ui-monospace,Menlo,monospace;color:#9a9aa2;letter-spacing:.03em}
+.fx-hop.defect{border-color:#c4472d88} .fx-hop.defect .o{color:#ff8f7a}
+.fx-hop.ready{border-color:#3a7d4a88}  .fx-hop.ready .o{color:#8fe0a4}
+.fx-hop.asked{border-color:#3d7fb888}  .fx-hop.asked .o{color:#7ab8ff}
+.fx-hop.scope{border-color:#c47b2888}  .fx-hop.scope .o{color:#ffce80}
+.fx-arrow{color:#6a6a72;font-size:12px;padding:0 1px}
+.fx-hopnote{font-size:11.5px;color:#9a9aa2;margin:-4px 0 10px}
 </style>
 <script>
 (function () {
@@ -754,8 +768,49 @@ ACTIONS_JS = """<style>
       .then(function (r) { return r.json(); })
       .then(function (j) {
         var rows = (j && j.entries) || [];
-        box.innerHTML = "<h5>Activity</h5>"
-          + (rows.length
+        var chain = (j && j.hops) || [];
+        var picked = null;
+
+        /* The shape first. Three round trips between the worker and QA is a
+           different story from one, and you can see which without reading a
+           line. Clicking a hop narrows the entries to that hand-off. */
+        function flow() {
+          if (!chain.length) return "";
+          return '<div class="fx-flow">' + chain.map(function (h, i) {
+            return (i ? '<span class="fx-arrow">\u2192</span>' : "")
+              + '<button type="button" class="fx-hop ' + h.outcome
+              + (picked === i ? " on" : "") + '" data-hop="' + i + '">'
+              + '<span class="w">' + h.label + "</span>"
+              + '<span class="o">' + (h.outcomeLabel || "\u00b7") + "</span></button>";
+          }).join("") + "</div>"
+            + (picked === null
+                ? '<div class="fx-hopnote">Whole thread. Click a step to narrow it.</div>'
+                : '<div class="fx-hopnote">Step ' + (picked + 1) + " of " + chain.length
+                  + " \u00b7 " + chain[picked].label
+                  + (chain[picked].reason ? " \u2014 " + chain[picked].reason : "")
+                  + ' \u00b7 <a href="#" id="fx-all">show all</a></div>');
+        }
+
+        function entriesFor() {
+          return picked === null ? rows : (chain[picked].entries || []);
+        }
+
+        function paint() {
+          box.innerHTML = "<h5>Activity</h5>" + flow() + body(entriesFor());
+          box.querySelectorAll(".fx-hop").forEach(function (b) {
+            b.onclick = function () {
+              var n = Number(b.dataset.hop);
+              picked = picked === n ? null : n;
+              paint();
+            };
+          });
+          var all = box.querySelector("#fx-all");
+          if (all) all.onclick = function (e) { e.preventDefault(); picked = null; paint(); };
+          if (authed) commentBox();
+        }
+
+        function body(rows) {
+          return (rows.length
               ? rows.map(function (e) {
                   return '<div class="fx-ent"><div class="hd">'
                     + '<span class="k ' + e.kind + '">' + e.kind + "</span>"
@@ -767,23 +822,27 @@ ACTIONS_JS = """<style>
                     + "</div>";
                 }).join("")
               : '<div class="empty">Nothing yet. This fills as the task moves.</div>');
+        }
 
-        if (!authed) return;
-        var ta = document.createElement("textarea");
-        ta.placeholder = "Add a note to this thread\u2026";
-        ta.style.minHeight = "56px";
-        var send = document.createElement("button");
-        send.className = "go"; send.textContent = "Comment";
-        send.style.marginTop = "8px";
-        send.onclick = function () {
-          if (!ta.value.trim()) return;
-          send.disabled = true;
-          post("/api/comment", {card: num, text: ta.value})
-            .then(function () { ta.value = ""; box.remove(); thread(drawer, t); })
-            .catch(function (err) { ta.placeholder = String(err.message); })
-            .then(function () { send.disabled = false; });
-        };
-        box.appendChild(ta); box.appendChild(send);
+        function commentBox() {
+          var ta = document.createElement("textarea");
+          ta.placeholder = "Add a note to this thread\u2026";
+          ta.style.minHeight = "56px";
+          var send = document.createElement("button");
+          send.className = "go"; send.textContent = "Comment";
+          send.style.marginTop = "8px";
+          send.onclick = function () {
+            if (!ta.value.trim()) return;
+            send.disabled = true;
+            post("/api/comment", {card: num, text: ta.value})
+              .then(function () { ta.value = ""; box.remove(); thread(drawer, t); })
+              .catch(function (err) { ta.placeholder = String(err.message); })
+              .then(function () { send.disabled = false; });
+          };
+          box.appendChild(ta); box.appendChild(send);
+        }
+
+        paint();
       })
       .catch(function () {
         box.innerHTML = '<h5>Activity</h5><div class="empty">could not read the thread</div>';
