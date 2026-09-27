@@ -690,3 +690,49 @@ def test_every_hop_entry_also_appears_in_the_flat_thread(tmp_path: Path) -> None
 def test_the_drawer_draws_the_chain() -> None:
     html = (REPO / "ui" / "office-app.html").read_text(encoding="utf-8")
     assert "fx-flow" in html and "fx-hop" in html
+
+
+# --- the project sidebar ---------------------------------------------------
+def test_the_board_lists_projects_down_the_side() -> None:
+    html = (REPO / "ui" / "office-app.html").read_text(encoding="utf-8")
+    assert "fx-side" in html, "no project sidebar"
+    assert "+ New project" in html, "no way to create one from the board"
+
+
+def test_switching_project_is_only_the_url() -> None:
+    """One source of "which project am I looking at".
+
+    The bootstrap poller already appends window.location.search to /api/state,
+    so the URL is the whole mechanism. A second store of the selection is a
+    second thing to keep in step with the data on screen.
+    """
+    src = (REPO / "scripts" / "install-office-app.py").read_text(encoding="utf-8")
+    block = re.search(r'SIDEBAR_JS = """(.*?)"""', src, re.DOTALL).group(1)
+    assert "searchParams.set" in block
+    for sink in ("localStorage", "sessionStorage"):
+        assert sink not in block, f"the sidebar remembers the project in {sink}"
+
+
+def test_the_sidebar_is_hidden_on_the_office() -> None:
+    """The office is a picture of a floor; a nav down its side crops it."""
+    src = (REPO / "scripts" / "install-office-app.py").read_text(encoding="utf-8")
+    block = re.search(r'SIDEBAR_JS = """(.*?)"""', src, re.DOTALL).group(1)
+    assert "pixel-scene" in block, "the sidebar does not know when it is on the office"
+
+
+def test_each_project_serves_its_own_board(tmp_path: Path, monkeypatch) -> None:
+    """Two projects, two boards, no leakage between them."""
+    from factory import intake, projects
+
+    monkeypatch.setenv(projects.ENV_ROOT, str(tmp_path / "root"))
+    a = Path(projects.create("Alpha", self_repo=REPO, root=tmp_path / "root")["path"])
+    b = Path(projects.create("Bravo", self_repo=REPO, root=tmp_path / "root")["path"])
+    intake.create_story(a, "Login")
+    intake.add_requirements(a, "login", ["WHEN x THE SYSTEM SHALL y"])
+    intake.create_task(a, "login", "Only in Alpha", claims=["REQ-001"])
+
+    sa = floor_state(a, state(a))
+    sb = floor_state(b, state(b))
+    assert [c["title"] for c in sa["cards"] if c["type"] != "story"] == ["Only in Alpha"]
+    assert [c for c in sb["cards"] if c["type"] != "story"] == []
+    assert sa["requirements"] and not sb["requirements"]

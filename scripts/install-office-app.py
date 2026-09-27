@@ -982,6 +982,136 @@ tr.fx-detail td{padding:0 0 12px 30px !important;border-top:0 !important}
 </script>
 """
 
+#: Projects, down the left of every view that is not the office.
+#:
+#: The app has one project dropdown in its header and no way to make a
+#: project at all. A dropdown hides the list you are choosing from, which is
+#: the wrong shape once there is more than one: you cannot see that ACM has
+#: eleven open tasks without selecting it and losing your place in FAC.
+#:
+#: Switching sets ?project= and reloads. The bootstrap poller already appends
+#: window.location.search to /api/state, so one URL is the whole of the
+#: switching mechanism — no second source of "which project am I looking at",
+#: which is the thing that would eventually disagree with the data on screen.
+SIDEBAR_JS = """<style>
+.fx-side{position:fixed;left:0;top:0;bottom:0;width:216px;z-index:45;overflow:auto;
+  background:#131316;border-right:1px solid #ffffff18;padding:14px 12px;
+  font:13px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+.fx-side h6{margin:6px 4px 9px;font-size:10.5px;letter-spacing:.07em;text-transform:uppercase;
+  color:#8a8a92;font-weight:600}
+.fx-side a.p{display:block;padding:8px 10px;border-radius:9px;color:#d8d8de;text-decoration:none;
+  border:1px solid transparent}
+.fx-side a.p:hover{background:#1d1d21}
+.fx-side a.p.on{background:#1d1d21;border-color:#ffce8055}
+.fx-side .k{font:11px ui-monospace,Menlo,monospace;color:#ffce80}
+.fx-side .nm{display:block;font-size:12.5px;margin-top:1px}
+.fx-side .ct{display:block;font-size:11px;color:#8a8a92;margin-top:2px}
+.fx-side .warn{color:#e0a86a}
+.fx-side button{width:100%;margin-top:11px;padding:8px 10px;border-radius:9px;
+  border:1px dashed #ffffff2e;background:none;color:#9a9aa2;font:inherit;font-size:12.5px;
+  cursor:pointer}
+.fx-side button:hover{color:#f5f5f7;border-color:#ffffff55}
+.fx-side .msg{font-size:11.5px;color:#8a8a92;margin:8px 4px 0}
+.fx-side .msg.bad{color:#ff8f7a}
+.fx-side input{width:100%;margin-top:9px;padding:8px 10px;border-radius:9px;
+  border:1px solid #ffffff24;background:#0c0c0e;color:#f5f5f7;font:inherit;font-size:12.5px}
+body.fx-has-side{padding-left:216px}
+@media (max-width:820px){
+  .fx-side{position:static;width:auto;border-right:0;border-bottom:1px solid #ffffff18}
+  body.fx-has-side{padding-left:0}
+}
+</style>
+<script>
+(function () {
+  var here = new URLSearchParams(location.search).get("project") || "";
+  var bar = null, listed = null;
+
+  function office() { return !!document.querySelector(".pixel-scene"); }
+
+  function go(id) {
+    var u = new URL(location.href);
+    if (id) u.searchParams.set("project", id); else u.searchParams.delete("project");
+    location.href = u.toString();
+  }
+
+  function render(data) {
+    var projects = (data && data.projects) || [];
+    var current = here || (projects.filter(function (p) { return p.self; })[0] || {}).id;
+    bar.innerHTML = "<h6>Projects</h6>"
+      + projects.map(function (p) {
+          /* A scaffolded project is not yet a staffed one: until
+             setup/10-ownership.sh has run there as root, the directories
+             belong to whoever created them and no agent can write. Saying so
+             here beats discovering it when a worker cannot commit. */
+          return '<a class="p' + (p.id === current ? " on" : "") + '" href="#" data-id="'
+            + p.id + '"><span class="k">' + p.key + "</span>"
+            + '<span class="nm">' + p.name + "</span>"
+            + '<span class="ct">' + p.tasks + " task(s) \u00b7 " + p.requirements
+            + " req" + (p.self ? " \u00b7 this factory" : "") + "</span></a>";
+        }).join("")
+      + '<button id="fx-newp">+ New project</button><div class="msg" id="fx-pmsg"></div>';
+
+    bar.querySelectorAll("a.p").forEach(function (a) {
+      a.onclick = function (e) { e.preventDefault(); go(a.dataset.id); };
+    });
+    bar.querySelector("#fx-newp").onclick = ask;
+  }
+
+  function ask() {
+    var msg = bar.querySelector("#fx-pmsg");
+    var input = document.createElement("input");
+    input.placeholder = "Project name, then Enter";
+    bar.insertBefore(input, msg);
+    input.focus();
+    input.addEventListener("keydown", function (e) {
+      if (e.key !== "Enter" || !input.value.trim()) return;
+      input.disabled = true;
+      msg.className = "msg"; msg.textContent = "scaffolding\u2026";
+      fetch("/api/projects", {
+        method: "POST", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({name: input.value.trim(), type: "python"}),
+      }).then(function (r) { return r.json().then(function (j) {
+          if (!r.ok) throw new Error(j.error || r.status);
+          return j;
+        }); })
+        .then(function (j) { go(j.project.id); })
+        .catch(function (err) {
+          msg.className = "msg bad";
+          msg.textContent = String(err.message);
+          input.disabled = false;
+        });
+    });
+  }
+
+  function load() {
+    fetch("/api/projects", {cache: "no-store"})
+      .then(function (r) { return r.json(); })
+      .then(function (j) { listed = j; render(j); })
+      .catch(function () { bar.innerHTML = '<div class="msg bad">cannot read /api/projects</div>'; });
+  }
+
+  function sync() {
+    if (office()) {
+      if (bar) { bar.remove(); bar = null; document.body.classList.remove("fx-has-side"); }
+      return;
+    }
+    if (bar) return;
+    bar = document.createElement("nav");
+    bar.className = "fx-side";
+    bar.setAttribute("aria-label", "Projects");
+    document.body.appendChild(bar);
+    document.body.classList.add("fx-has-side");
+    if (listed) render(listed); else load();
+  }
+
+  new MutationObserver(sync).observe(document.documentElement, {childList: true, subtree: true});
+  document.addEventListener("DOMContentLoaded", sync);
+  if (document.readyState !== "loading") sync();
+  setInterval(load, 15000);
+})();
+</script>
+"""
+
 def patch(html: str) -> str:
     found = SEAM.findall(html)
     if len(found) != 1:
@@ -1013,7 +1143,7 @@ def patch(html: str) -> str:
     if idx == -1:
         raise SystemExit("refusing to install: no <script> tag to inject ahead of")
     return (html[:idx] + BOOTSTRAP + VIEWPORT + ROAM_JS + PANEL_JS
-            + AUTH_JS + ACTIONS_JS + REQS_JS + html[idx:])
+            + AUTH_JS + ACTIONS_JS + REQS_JS + SIDEBAR_JS + html[idx:])
 
 
 def main(argv: list[str]) -> int:
