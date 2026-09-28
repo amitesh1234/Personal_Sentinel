@@ -225,26 +225,45 @@ def build_index(repo: Path, db_path: Path) -> None:
     db_path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(db_path)
     try:
-        with conn:
-            conn.executescript(_SCHEMA)
-            conn.executemany(
-                "INSERT INTO stories (slug, title, description, requirements, path)"
-                " VALUES (:slug, :title, :description, :requirements, :path)",
-                story_rows,
-            )
-            conn.executemany(
-                "INSERT INTO tasks (id, slug, story, title, claims, files, depends_on,"
-                " tier, priority, status, assignee, review_cycles, branch, path)"
-                " VALUES (:id, :slug, :story, :title, :claims, :files, :depends_on,"
-                " :tier, :priority, :status, :assignee, :review_cycles, :branch, :path)",
-                task_rows,
-            )
-            conn.executemany(
-                "INSERT INTO meta (key, value) VALUES (?, ?)",
-                [("generated_at", _now()), ("repo", str(repo))],
-            )
+        _write_rows(conn, repo, story_rows, task_rows)
     finally:
         conn.close()
+
+
+def _build_into(conn: sqlite3.Connection, repo: Path) -> None:
+    """Build the index into an already-open connection.
+
+    Shared by the on-disk build and the in-memory fallback, so the two cannot
+    drift into producing different boards from the same files.
+    """
+    repo = Path(repo)
+    _write_rows(conn, repo, _scan_stories(repo), _scan_tasks(repo))
+
+
+def _write_rows(
+    conn: sqlite3.Connection,
+    repo: Path,
+    story_rows: list[dict[str, Any]],
+    task_rows: list[dict[str, Any]],
+) -> None:
+    with conn:
+        conn.executescript(_SCHEMA)
+        conn.executemany(
+            "INSERT INTO stories (slug, title, description, requirements, path)"
+            " VALUES (:slug, :title, :description, :requirements, :path)",
+            story_rows,
+        )
+        conn.executemany(
+            "INSERT INTO tasks (id, slug, story, title, claims, files, depends_on,"
+            " tier, priority, status, assignee, review_cycles, branch, path)"
+            " VALUES (:id, :slug, :story, :title, :claims, :files, :depends_on,"
+            " :tier, :priority, :status, :assignee, :review_cycles, :branch, :path)",
+            task_rows,
+        )
+        conn.executemany(
+            "INSERT INTO meta (key, value) VALUES (?, ?)",
+            [("generated_at", _now()), ("repo", str(repo))],
+        )
 
 
 def _stale(repo: Path, db_path: Path) -> bool:
@@ -325,10 +344,21 @@ def board(repo: Path, db_path: Path) -> dict[str, Any]:
         OSError: If the index cannot be read.
     """
     db_path = Path(db_path)
-    if not db_path.exists() or _stale(repo, db_path):
-        build_index(repo, db_path)
-
-    conn = _connect(db_path)
+    try:
+        if not db_path.exists() or _stale(repo, db_path):
+            build_index(repo, db_path)
+        conn = _connect(db_path)
+    except (sqlite3.Error, OSError):
+        # The index is DERIVED. If it cannot be written — a directory this
+        # process does not own, a full disk, a read-only mount — the honest
+        # degradation is to compute it in memory and be slower, not to fail.
+        #
+        # A blank board is the worst possible answer here: it looks exactly
+        # like a project with nothing in it, and the difference matters more
+        # than anything else on the screen.
+        conn = sqlite3.connect(":memory:")
+        conn.row_factory = sqlite3.Row
+        _build_into(conn, repo)
     try:
         stories = [dict(row) for row in conn.execute("SELECT * FROM stories ORDER BY slug")]
         task_rows = [_task_dict(row) for row in conn.execute(f"SELECT * FROM tasks {_TASK_ORDER}")]

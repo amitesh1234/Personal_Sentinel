@@ -225,9 +225,14 @@ def test_the_fix_is_carried_not_pointed_at(tmp_path: Path) -> None:
     """"See the handbook" is how a one-time step becomes a permanent chore."""
     proj = projects.create("Fixable", self_repo=REPO, root=tmp_path)
     ad = proj["adopted"]
-    if not ad["ok"]:
+    # Only the not-installed case has a one-line fix. A "refused" means the
+    # adopter IS installed and declined this path — a different problem with a
+    # different answer, and offering the install line there would be noise.
+    if ad["why"] == "not-installed":
         assert ad["fix"].startswith("sudo install")
         assert "/usr/local/sbin/factory-adopt" in ad["fix"]
+    else:
+        assert ad["detail"], "a failure with no explanation"
 
 
 def test_the_password_is_never_asked_for_over_the_web() -> None:
@@ -241,3 +246,45 @@ def test_the_password_is_never_asked_for_over_the_web() -> None:
     for bad in ("sudo -S", "sudo_password", "sudoPassword"):
         assert bad not in src, f"api.py collects a sudo password ({bad})"
         assert bad not in ui, f"the UI collects a sudo password ({bad})"
+
+
+def test_the_index_directory_is_writable_by_both_users() -> None:
+    """The API builds the index as product; the loop rebuilds it as delivery.
+
+    Owning .board for one of them locks the other out — which is what
+    happened: it came out 0755 delivery:delivery and every board for that
+    project answered "unable to open database file".
+    """
+    src = (REPO / "setup" / "factory-adopt").read_text(encoding="utf-8")
+    assert "SHARED_RUNTIME=(.board)" in src, ".board is not treated as shared"
+    assert 'chmod 0777 "$real/$p"' in src, ".board is not made writable by both"
+    assert ".board" not in src.split("DELIVERY_RUNTIME=(")[1].split(")")[0], (
+        ".board is still chowned to delivery alone"
+    )
+
+
+def test_a_board_survives_an_unwritable_index(tmp_path: Path) -> None:
+    """A derived cache failing must never blank the board.
+
+    A blank board looks exactly like a project with nothing in it, and that
+    difference matters more than anything else on the screen.
+    """
+    import os
+
+    from factory import intake
+    from factory.board import DEFAULT_DB_PATH, board
+
+    home = Path(projects.create("Unwritable", self_repo=REPO, root=tmp_path)["path"])
+    intake.create_story(home, "Login")
+    intake.add_requirements(home, "login", ["WHEN a THE SYSTEM SHALL b"])
+    intake.create_task(home, "login", "A task", claims=["REQ-001"])
+
+    db = home / DEFAULT_DB_PATH
+    db.parent.mkdir(parents=True, exist_ok=True)
+    os.chmod(db.parent, 0o500)
+    try:
+        got = board(home, db)
+        assert got["stories"], "the board went blank instead of degrading"
+        assert got["stories"][0]["tasks"], "tasks vanished with the cache"
+    finally:
+        os.chmod(db.parent, 0o755)

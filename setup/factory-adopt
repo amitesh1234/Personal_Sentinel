@@ -40,7 +40,21 @@ QA=qa
 
 DELIVERY_PATHS=(src tests/unit knowledge logs/tasks STATUS.md CLAUDE.md)
 QA_PATHS=(review)
-RUNTIME=(.board .ralph .pytest_cache .mypy_cache .ruff_cache)
+#: Written by delivery alone: the loop's own logs and the tool caches that
+#: pytest, mypy and ruff fill while delivery runs the oracle.
+DELIVERY_RUNTIME=(.ralph .pytest_cache .mypy_cache .ruff_cache)
+
+#: Written by BOTH. The API runs as product and builds the index; the loop
+#: runs as delivery and rebuilds it too. Owning it for one of them locks the
+#: other out — which is exactly what happened: .board came out 0755
+#: delivery:delivery and every board for that project answered
+#: "unable to open database file".
+#:
+#: 0777 without the sticky bit, deliberately. board.py::_make_shared deletes
+#: an index it cannot write and rebuilds it — the index is derived, so that is
+#: always safe — and sticky would stop one user deleting the other's file and
+#: break exactly that recovery.
+SHARED_RUNTIME=(.board)
 
 slug="${1:-}"
 [ -n "$slug" ] || { echo "usage: factory-adopt <project-slug>" >&2; exit 2; }
@@ -78,11 +92,15 @@ for p in "${QA_PATHS[@]}"; do
   chown -R "$QA:$QA" "$real/$p"
 done
 
-# delivery runs the oracle, so pytest, mypy and ruff all write here. A
-# product-owned cache turns every gate into a warning storm at best.
-for p in "${RUNTIME[@]}"; do
+for p in "${DELIVERY_RUNTIME[@]}"; do
   mkdir -p "$real/$p"
   chown -R "$DELIVERY:$DELIVERY" "$real/$p"
+done
+
+for p in "${SHARED_RUNTIME[@]}"; do
+  mkdir -p "$real/$p"
+  chown -R "$PRODUCT:$PRODUCT" "$real/$p"
+  chmod 0777 "$real/$p"
 done
 
 # git needs the worker to be able to commit: refs, objects, index.
