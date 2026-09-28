@@ -221,6 +221,8 @@ def create(
     # scaffold.sh is product-owned and byte-identical in every repo by design;
     # teaching it a --name flag to serve one caller is a worse trade than two
     # lines of append here.
+    adopted = _adopt(slug)
+
     with (target / "factory.conf").open("a", encoding="utf-8") as fh:
         fh.write(
             "\n# Identity. Shown on the board; the key prefixes every issue.\n"
@@ -228,4 +230,45 @@ def create(
             f'PROJECT_NAME="{name}"\n'
         )
 
-    return describe(target)
+    made = describe(target)
+    made["adopted"] = adopted
+    return made
+
+
+#: The one root command the web server may run. Installed outside the repo,
+#: root-owned, and it takes a slug rather than a path — see its own header.
+ADOPTER = "/usr/local/sbin/factory-adopt"
+
+
+def _adopt(slug: str) -> dict[str, Any]:
+    """Hand a scaffolded project to the agents, if we are allowed to.
+
+    Scaffolding creates the tree as whoever runs the API; the agents cannot
+    write to it until the ownership matrix is applied, and that needs root.
+    So this asks for exactly one thing and reports honestly when it is not
+    available — a project that looks created but cannot be worked in is worse
+    than one that says so.
+    """
+    if not Path(ADOPTER).is_file():
+        return {
+            "ok": False,
+            "why": "not-installed",
+            "detail": (
+                "Agents cannot write here yet. Install the adopter once: see "
+                "setup/factory-adopt and the sudoers line in the handbook."
+            ),
+        }
+    try:
+        proc = subprocess.run(
+            ["sudo", "-n", ADOPTER, slug],
+            capture_output=True, text=True, timeout=120, check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return {"ok": False, "why": "failed", "detail": str(exc)[:200]}
+    if proc.returncode != 0:
+        return {
+            "ok": False,
+            "why": "refused",
+            "detail": (proc.stderr or proc.stdout).strip()[:200],
+        }
+    return {"ok": True, "why": "", "detail": proc.stdout.strip()[:200]}

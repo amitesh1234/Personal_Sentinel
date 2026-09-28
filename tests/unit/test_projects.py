@@ -167,3 +167,55 @@ def test_a_created_project_is_its_own_git_repo(tmp_path: Path) -> None:
 def test_projects_root_is_overridable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(projects.ENV_ROOT, str(tmp_path / "elsewhere"))
     assert projects.projects_root() == tmp_path / "elsewhere"
+
+
+# --- adoption --------------------------------------------------------------
+def test_a_new_project_says_whether_agents_can_work_in_it(tmp_path: Path) -> None:
+    """Created is not the same as workable.
+
+    Scaffolding runs as whoever runs the API; the agents cannot write until
+    the ownership matrix is applied, and that needs root. A project that looks
+    created but cannot be worked in is worse than one that says so.
+    """
+    proj = projects.create("Adoptable", self_repo=REPO, root=tmp_path)
+    assert "adopted" in proj
+    assert isinstance(proj["adopted"]["ok"], bool)
+    if not proj["adopted"]["ok"]:
+        assert proj["adopted"]["why"] in {"not-installed", "refused", "failed"}
+        assert proj["adopted"]["detail"]
+
+
+def test_the_adopter_takes_a_slug_not_a_path() -> None:
+    """The web server runs as product. If this took a path, product could
+    pass /etc and have it chowned to delivery."""
+    src = (REPO / "setup" / "factory-adopt").read_text(encoding="utf-8")
+    assert "*[!a-z0-9-]* | -* |" in src, "the slug is not constrained"
+    assert 'ROOT_DIR=/home/product/.factory/projects' in src
+    assert "resolves outside" in src, "no re-check after symlinks are followed"
+
+
+def test_the_adopter_executes_nothing_product_can_write() -> None:
+    """The obvious version calls the project's setup/10-ownership.sh.
+
+    That file lives in a product-owned directory, so product could edit it and
+    run arbitrary code as root through the wrapper. The matrix is hardcoded
+    instead.
+    """
+    src = (REPO / "setup" / "factory-adopt").read_text(encoding="utf-8")
+    assert "10-ownership.sh" not in src.split("# ===", 2)[-1], (
+        "the adopter runs a script from inside the project"
+    )
+    assert "DELIVERY_PATHS=(src tests/unit knowledge logs/tasks STATUS.md CLAUDE.md)" in src
+
+
+def test_the_hardcoded_matrix_still_matches_the_repo_lists() -> None:
+    """Hardcoding is only safe if a drift fails loudly."""
+    src = (REPO / "setup" / "factory-adopt").read_text(encoding="utf-8")
+    listed = {
+        ln.strip().rstrip("/")
+        for ln in (REPO / "scripts" / "delivery-owned.txt").read_text().splitlines()
+        if ln.strip()
+    }
+    import re as _re
+    block = _re.search(r"DELIVERY_PATHS=\((.*?)\)", src).group(1).split()
+    assert set(block) == listed, f"adopter {set(block)} vs repo {listed}"

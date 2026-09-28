@@ -1,0 +1,93 @@
+#!/usr/bin/env bash
+# ============================================================================
+#  factory-adopt — hand a freshly scaffolded project to the agents.
+#
+#  Installed to /usr/local/sbin, owned root:root 0755, and the ONLY thing the
+#  web server may run as root. Everything about it is shaped by that.
+#
+#  Usage: factory-adopt <project-slug>
+#
+#  WHY IT TAKES A SLUG AND NOT A PATH
+#  `product` runs the API. If this took a path, product could pass /etc and
+#  chown it to delivery. It takes a slug, joins it onto a root fixed HERE, and
+#  refuses anything that is not a plain lowercase name.
+#
+#  WHY THE MATRIX IS HARDCODED
+#  The obvious implementation calls setup/10-ownership.sh in the project. That
+#  script lives in a product-owned directory, so product could edit it and run
+#  arbitrary code as root through this wrapper. Nothing product can write is
+#  executed here, and nothing product can write decides which paths are
+#  chowned. The lists below are the invariant structure every scaffold
+#  creates; tests/unit/test_adopt.py asserts they still match the repo's own
+#  ownership lists, so a change to one fails loudly rather than drifting.
+#
+#  WHY THE STICKY BIT
+#  Write permission on a DIRECTORY grants unlink and rename of any file in it,
+#  whatever that file's own mode says. STATUS.md is delivery-owned and sits at
+#  the repo root, so delivery needs write on `.` — and could otherwise
+#  `mv checks.sh /tmp && cp forged checks.sh`, walking past a perfect
+#  product:product on the file itself. `chmod +t` leaves delivery able to
+#  delete only what it owns.
+#
+#  Idempotent. chown and chmod are assignments; content is never touched.
+# ============================================================================
+set -euo pipefail
+
+ROOT_DIR=/home/product/.factory/projects
+PRODUCT=product
+DELIVERY=delivery
+QA=qa
+
+DELIVERY_PATHS=(src tests/unit knowledge logs/tasks STATUS.md CLAUDE.md)
+QA_PATHS=(review)
+RUNTIME=(.board .ralph .pytest_cache .mypy_cache .ruff_cache)
+
+slug="${1:-}"
+[ -n "$slug" ] || { echo "usage: factory-adopt <project-slug>" >&2; exit 2; }
+
+# A slug, not a path. No slashes, no dots, no leading dash.
+case "$slug" in
+  *[!a-z0-9-]* | -* | "") echo "refusing: $slug is not a project slug" >&2; exit 2 ;;
+esac
+[ "${#slug}" -le 48 ] || { echo "refusing: slug too long" >&2; exit 2; }
+
+repo="$ROOT_DIR/$slug"
+[ -d "$repo" ] || { echo "refusing: no such project: $slug" >&2; exit 2; }
+[ ! -L "$repo" ] || { echo "refusing: $slug is a symlink" >&2; exit 2; }
+[ -f "$repo/factory.conf" ] || { echo "refusing: $slug has no factory.conf" >&2; exit 2; }
+
+# Resolve and re-check: the directory must still be under the root after
+# every symlink on the way has been followed.
+real="$(cd "$repo" && pwd -P)"
+case "$real" in
+  "$ROOT_DIR"/*) ;;
+  *) echo "refusing: $slug resolves outside $ROOT_DIR" >&2; exit 2 ;;
+esac
+
+chown -R "$PRODUCT:$PRODUCT" "$real"
+chmod 0755 "$real"
+chmod +t "$real"
+
+for p in "${DELIVERY_PATHS[@]}"; do
+  [ -e "$real/$p" ] || continue
+  chown -R "$DELIVERY:$DELIVERY" "$real/$p"
+done
+
+for p in "${QA_PATHS[@]}"; do
+  [ -e "$real/$p" ] || continue
+  chown -R "$QA:$QA" "$real/$p"
+done
+
+# delivery runs the oracle, so pytest, mypy and ruff all write here. A
+# product-owned cache turns every gate into a warning storm at best.
+for p in "${RUNTIME[@]}"; do
+  mkdir -p "$real/$p"
+  chown -R "$DELIVERY:$DELIVERY" "$real/$p"
+done
+
+# git needs the worker to be able to commit: refs, objects, index.
+if [ -d "$real/.git" ]; then
+  chown -R "$DELIVERY:$DELIVERY" "$real/.git"
+fi
+
+echo "adopted $slug: delivery owns ${DELIVERY_PATHS[*]}; qa owns ${QA_PATHS[*]}"

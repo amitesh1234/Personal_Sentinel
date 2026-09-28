@@ -773,6 +773,16 @@ tr.fx-detail td{padding:0 0 12px 30px !important;border-top:0 !important}
 .fx-side button:hover{color:#f5f5f7;border-color:#ffffff55}
 .fx-side .msg{font-size:11.5px;color:#8a8a92;margin:8px 4px 0}
 .fx-side .msg.bad{color:#ff8f7a}
+.fx-brief{margin-top:16px;border-top:1px solid #ffffff18;padding-top:12px}
+.fx-brief h6{margin:0 0 7px 4px}
+.fx-brief .txt{font-size:12px;line-height:1.5;color:#b8b8c0;white-space:pre-wrap;
+  max-height:230px;overflow:auto;padding:0 4px}
+.fx-brief .txt.none{color:#8a8a92;font-style:italic}
+.fx-brief textarea{width:100%;min-height:150px;margin-top:8px;padding:9px;border-radius:9px;
+  border:1px solid #ffffff24;background:#0c0c0e;color:#f5f5f7;font:inherit;font-size:12px;
+  resize:vertical}
+.fx-brief .row{display:flex;gap:7px;margin-top:8px}
+.fx-brief .row button{margin:0;border-style:solid}
 .fx-side input{width:100%;margin-top:9px;padding:8px 10px;border-radius:9px;
   border:1px solid #ffffff24;background:#0c0c0e;color:#f5f5f7;font:inherit;font-size:12.5px}
 body.fx-has-side{padding-left:216px}
@@ -809,7 +819,9 @@ body.fx-has-side{padding-left:216px}
             + '<span class="ct">' + p.tasks + " task(s) · " + p.requirements
             + " req" + (p.self ? " · this factory" : "") + "</span></a>";
         }).join("")
-      + '<button id="fx-newp">+ New project</button><div class="msg" id="fx-pmsg"></div>';
+      + '<button id="fx-newp">+ New project</button><div class="msg" id="fx-pmsg"></div>'
+      + '<div class="fx-brief" id="fx-brief"></div>';
+    brief();
 
     bar.querySelectorAll("a.p").forEach(function (a) {
       a.onclick = function (e) { e.preventDefault(); go(a.dataset.id); };
@@ -841,6 +853,55 @@ body.fx-has-side{padding-left:216px}
           input.disabled = false;
         });
     });
+  }
+
+  /* The brief is the one place you state intent that is not a requirement:
+     what this is for, and what must never happen. It lives in docs/, which
+     agents read and never write — not in knowledge/, which has a token budget
+     a gate enforces and is written for agents rather than by you. */
+  function brief() {
+    var box = document.getElementById("fx-brief");
+    if (!box) return;
+    fetch("/api/brief" + location.search, {cache: "no-store"})
+      .then(function (r) { return r.json(); })
+      .then(function (j) { show(box, (j && j.text) || ""); })
+      .catch(function () { box.innerHTML = ""; });
+  }
+
+  function show(box, text) {
+    box.innerHTML = "<h6>Brief</h6>"
+      + '<div class="txt' + (text ? "" : " none") + '">'
+      + (text || "No brief yet. What is this for, and what must never happen?")
+      + "</div>"
+      + '<button id="fx-editbrief">' + (text ? "Edit brief" : "Write the brief") + "</button>";
+    var b = document.getElementById("fx-editbrief");
+    b.onclick = function () { edit(box, text); };
+  }
+
+  function edit(box, text) {
+    box.innerHTML = "<h6>Brief</h6><textarea id='fx-bt'></textarea>"
+      + '<div class="row"><button id="fx-bsave">Save</button>'
+      + '<button id="fx-bcancel">Cancel</button></div>'
+      + '<div class="msg" id="fx-bmsg"></div>';
+    var ta = document.getElementById("fx-bt");
+    ta.value = text;
+    ta.focus();
+    document.getElementById("fx-bcancel").onclick = function () { show(box, text); };
+    document.getElementById("fx-bsave").onclick = function () {
+      var msg = document.getElementById("fx-bmsg");
+      msg.className = "msg"; msg.textContent = "saving…";
+      fetch("/api/brief" + location.search, {
+        method: "POST", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({text: ta.value}),
+      }).then(function (r) { return r.json().then(function (j) {
+          if (!r.ok) throw new Error(j.error || r.status);
+          return j;
+        }); })
+        .then(function () { brief(); })
+        .catch(function (err) {
+          msg.className = "msg bad"; msg.textContent = String(err.message);
+        });
+    };
   }
 
   function load() {

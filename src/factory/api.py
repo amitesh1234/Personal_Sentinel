@@ -363,7 +363,7 @@ class _Handler(BaseHTTPRequestHandler):
         return json.loads(self.rfile.read(length) or b"{}")
 
     def do_POST(self) -> None:
-        """Eight routes. There is no ninth, deliberately — merge is not one."""
+        """Nine routes. There is no tenth, deliberately — merge is not one."""
         path = self.path.split("?", 1)[0]
         who = self.client_address[0]
 
@@ -417,6 +417,9 @@ class _Handler(BaseHTTPRequestHandler):
                 repo, _, _ = self._project()
                 self._json(200, {"ok": True, **write_spec(repo, body)})
                 return
+            elif path == "/api/brief":
+                repo, proj, _ = self._project()
+                target = write_brief(repo, str(body.get("text", "")))
             elif path == "/api/comment":
                 repo, _, _ = self._project()
                 target = add_comment(
@@ -479,6 +482,11 @@ class _Handler(BaseHTTPRequestHandler):
                 "root": str(projects_root()),
                 "types": list(TYPES),
             }).encode(), "application/json")
+            return
+        if path == "/api/brief":
+            repo, _, _ = self._project()
+            self._send(200, json.dumps({"text": read_brief(repo)}).encode(),
+                       "application/json")
             return
         if path.startswith("/api/thread"):
             qs = parse_qs(urlparse(self.path).query)
@@ -893,6 +901,32 @@ def hops(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if entry["kind"] in _OUTCOME:
             current["outcome"], current["outcomeLabel"] = _OUTCOME[entry["kind"]]
     return out
+
+
+def write_brief(repo: Path, text: str) -> Path:
+    """The project's brief — what it is for, and what must never happen.
+
+    `docs/` is product-owned and the agents read it but never write it, so
+    this is the one place a human states intent that is not a requirement.
+    Kept out of `knowledge/`, which has a token budget a gate enforces and is
+    written for agents rather than by you.
+    """
+    body = str(text).strip()
+    if not body:
+        raise ValueError("an empty brief says nothing")
+    if len(body) > 20_000:
+        raise ValueError("a brief is a page, not a book")
+    docs = repo / "docs"
+    docs.mkdir(parents=True, exist_ok=True)
+    path = docs / "project-brief.md"
+    path.write_text(body if body.startswith("#") else f"# Project brief\n\n{body}\n",
+                    encoding="utf-8")
+    return path
+
+
+def read_brief(repo: Path) -> str:
+    path = repo / "docs" / "project-brief.md"
+    return path.read_text(encoding="utf-8") if path.is_file() else ""
 
 
 def add_comment(repo: Path, card: str, who: str, text: str) -> Path:
