@@ -1013,6 +1013,13 @@ SIDEBAR_JS = """<style>
 .fx-side button:hover{color:#f5f5f7;border-color:#ffffff55}
 .fx-side .msg{font-size:11.5px;color:#8a8a92;margin:8px 4px 0}
 .fx-side .msg.bad{color:#ff8f7a}
+.fx-fix{margin-top:9px;padding:10px;border:1px solid #c47b2866;border-radius:9px;
+  background:#c47b280f}
+.fx-fix p{margin:0 0 7px;font-size:11.5px;color:#e0a86a;line-height:1.45}
+.fx-fix code{display:block;font:10.5px/1.5 ui-monospace,Menlo,monospace;color:#d8d8de;
+  background:#0c0c0e;border:1px solid #ffffff1c;border-radius:7px;padding:8px;
+  white-space:pre-wrap;word-break:break-all;max-height:130px;overflow:auto}
+.fx-fix button{margin-top:7px;border-style:solid}
 .fx-brief{margin-top:16px;border-top:1px solid #ffffff18;padding-top:12px}
 .fx-brief h6{margin:0 0 7px 4px}
 .fx-brief .txt{font-size:12px;line-height:1.5;color:#b8b8c0;white-space:pre-wrap;
@@ -1086,7 +1093,28 @@ body.fx-has-side{padding-left:216px}
           if (!r.ok) throw new Error(j.error || r.status);
           return j;
         }); })
-        .then(function (j) { go(j.project.id); })
+        .then(function (j) {
+          var ad = (j.project || {}).adopted || {};
+          if (ad.ok || !ad.fix) { go(j.project.id); return; }
+          /* Created, but no agent can write there yet. Say so with the exact
+             command, once — "see the handbook" is how a one-time step becomes
+             a permanent chore. */
+          msg.className = "msg";
+          msg.innerHTML = '<div class="fx-fix"><p>' + j.project.key
+            + " is scaffolded, but agents cannot write there yet."
+            + " Run this once, in your terminal \u2014 not here, because that"
+            + " password is root on this box and this page is on a public"
+            + " tunnel.</p><code id=\'fx-cmd\'></code>"
+            + '<button id="fx-copy">Copy</button>'
+            + ' <button id="fx-anyway">Open it anyway</button></div>';
+          document.getElementById("fx-cmd").textContent = ad.fix;
+          document.getElementById("fx-copy").onclick = function () {
+            navigator.clipboard.writeText(ad.fix).then(function () {
+              document.getElementById("fx-copy").textContent = "Copied";
+            });
+          };
+          document.getElementById("fx-anyway").onclick = function () { go(j.project.id); };
+        })
         .catch(function (err) {
           msg.className = "msg bad";
           msg.textContent = String(err.message);

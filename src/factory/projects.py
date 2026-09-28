@@ -239,6 +239,20 @@ def create(
 #: root-owned, and it takes a slug rather than a path — see its own header.
 ADOPTER = "/usr/local/sbin/factory-adopt"
 
+#: Run once, ever. Shown in the UI so it is a copy rather than a search.
+#:
+#: Deliberately NOT collected through the web form. That password is root on
+#: this box, the UI is served through a public tunnel, and typing it per
+#: project would repeat the exposure every time — where this grants one
+#: slug-validated command, once, and never again.
+INSTALL_COMMAND = (
+    "sudo install -o root -g root -m 0755 setup/factory-adopt "
+    "/usr/local/sbin/factory-adopt && "
+    "echo 'product ALL=(root) NOPASSWD: /usr/local/sbin/factory-adopt' | "
+    "sudo tee /etc/sudoers.d/factory-adopt && "
+    "sudo chmod 0440 /etc/sudoers.d/factory-adopt"
+)
+
 
 def _adopt(slug: str) -> dict[str, Any]:
     """Hand a scaffolded project to the agents, if we are allowed to.
@@ -250,13 +264,13 @@ def _adopt(slug: str) -> dict[str, Any]:
     than one that says so.
     """
     if not Path(ADOPTER).is_file():
+        # Carry the exact command rather than a pointer to it. "See the
+        # handbook" is how a one-time step becomes a permanent chore.
         return {
             "ok": False,
             "why": "not-installed",
-            "detail": (
-                "Agents cannot write here yet. Install the adopter once: see "
-                "setup/factory-adopt and the sudoers line in the handbook."
-            ),
+            "detail": "Agents cannot write here yet — this is a one-time setup.",
+            "fix": INSTALL_COMMAND,
         }
     try:
         proc = subprocess.run(

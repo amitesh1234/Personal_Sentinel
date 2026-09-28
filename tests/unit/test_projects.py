@@ -219,3 +219,25 @@ def test_the_hardcoded_matrix_still_matches_the_repo_lists() -> None:
     import re as _re
     block = _re.search(r"DELIVERY_PATHS=\((.*?)\)", src).group(1).split()
     assert set(block) == listed, f"adopter {set(block)} vs repo {listed}"
+
+
+def test_the_fix_is_carried_not_pointed_at(tmp_path: Path) -> None:
+    """"See the handbook" is how a one-time step becomes a permanent chore."""
+    proj = projects.create("Fixable", self_repo=REPO, root=tmp_path)
+    ad = proj["adopted"]
+    if not ad["ok"]:
+        assert ad["fix"].startswith("sudo install")
+        assert "/usr/local/sbin/factory-adopt" in ad["fix"]
+
+
+def test_the_password_is_never_asked_for_over_the_web() -> None:
+    """That password is root on this box and the UI is on a public tunnel.
+
+    One slug-validated command granted once is a smaller thing to hold than
+    the root password re-entered on every project.
+    """
+    src = (REPO / "src" / "factory" / "api.py").read_text(encoding="utf-8")
+    ui = (REPO / "ui" / "office-app.html").read_text(encoding="utf-8")
+    for bad in ("sudo -S", "sudo_password", "sudoPassword"):
+        assert bad not in src, f"api.py collects a sudo password ({bad})"
+        assert bad not in ui, f"the UI collects a sudo password ({bad})"
