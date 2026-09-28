@@ -817,3 +817,70 @@ def test_the_sidebar_survives_the_page_lifecycle() -> None:
             [node, str(run)], capture_output=True, text=True, timeout=60, check=False
         )
     assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+# --- writes land in the project you are looking at --------------------------
+def _serve(repo: Path, projects_root: Path, monkeypatch) -> Any:
+    """A handler wired to a repo, with the HTTP plumbing stubbed out."""
+    from factory import api, projects
+
+    monkeypatch.setenv(projects.ENV_ROOT, str(projects_root))
+
+    class Stub(api._Handler):
+        def __init__(self) -> None:
+            # No socket and no parent init: this exercises routing, not HTTP.
+            self.replies: list[tuple[int, dict[str, Any]]] = []
+
+        def _json(self, code, obj, extra=None):  # type: ignore[override]
+            self.replies.append((code, obj))
+
+        def _body(self):                      # type: ignore[override]
+            return self.payload
+
+    Stub.repo = repo
+    return Stub()
+
+
+def test_every_write_lands_in_the_selected_project(tmp_path: Path, monkeypatch) -> None:
+    """Four routes passed self.repo — the factory — whatever ?project= said.
+
+    Answering a question or assigning a task while looking at another project
+    wrote into this one. Nothing on screen would have shown it: the write
+    simply landed somewhere else.
+    """
+    from factory import intake, projects
+
+    root = tmp_path / "root"
+    factory = Path(projects.create("Factoryish", self_repo=REPO, root=tmp_path)["path"])
+    other = Path(projects.create("Other", self_repo=REPO, root=root)["path"])
+    intake.create_story(other, "Login")
+    intake.add_requirements(other, "login", ["WHEN a THE SYSTEM SHALL b"])
+    intake.create_task(other, "login", "A task", claims=["REQ-001"])
+
+    h = _serve(factory, root, monkeypatch)
+    monkeypatch.setattr("factory.api.authed", lambda _c: True)
+
+    cases = [
+        ("/api/brief", {"text": "a brief"}, other / "docs" / "project-brief.md"),
+        ("/api/comment", {"card": "0001", "text": "a note"}, other / "review" / "0001.md"),
+        ("/api/answer", {"card": "0001", "text": "an answer"},
+         other / "answers" / "CARD-0001.md"),
+        ("/api/start", {"card": "0001"}, other / "review" / "0001.md"),
+    ]
+    for route, payload, expected in cases:
+        h.path = f"{route}?project={other.name}"
+        h.payload = payload
+        h.headers = {"Cookie": ""}
+        h.client_address = ("127.0.0.1", 0)
+        h.replies = []
+        h.do_POST()
+        code, reply = h.replies[-1]
+        assert code == 200, f"{route}: {reply}"
+        assert expected.is_file(), f"{route} did not write {expected}"
+        rel = Path(reply["wrote"])
+        assert not rel.is_absolute(), f"{route} reported {rel} against the wrong root"
+
+    # And nothing leaked into the factory.
+    assert not (factory / "docs" / "project-brief.md").is_file()
+    assert not list((factory / "review").glob("*.md"))
+    assert not list((factory / "answers").glob("*.md"))

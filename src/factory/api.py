@@ -396,39 +396,43 @@ class _Handler(BaseHTTPRequestHandler):
 
         try:
             body = self._body()
+            # Resolve the project ONCE, and write to it. Four routes used to
+            # pass self.repo — the factory — whatever ?project= said, so
+            # answering a question or assigning a task while looking at
+            # another project wrote into this one. Nothing on screen would
+            # have shown it; the write simply landed somewhere else.
+            repo, _, _ = self._project()
+
             if path == "/api/answer":
-                target = write_answer(self.repo, str(body.get("card", "")), str(body.get("text", "")))
+                target = write_answer(repo, str(body.get("card", "")), str(body.get("text", "")))
             elif path == "/api/assign":
                 target = reassign(
-                    self.repo,
-                    self.repo / DEFAULT_DB_PATH,
+                    repo,
+                    repo / DEFAULT_DB_PATH,
                     str(body.get("card", "")),
                     str(body.get("agent", "")),
                 )
             elif path == "/api/projects":
                 proj = create_project(
                     str(body.get("name", "")),
-                    self_repo=self.repo,
+                    self_repo=self.repo,          # a project is created BESIDE us
                     kind=str(body.get("type", "python") or "python"),
                 )
                 self._json(200, {"ok": True, "project": proj})
                 return
             elif path == "/api/intake":
-                repo, _, _ = self._project()
                 self._json(200, {"ok": True, **write_spec(repo, body)})
                 return
             elif path == "/api/brief":
-                repo, proj, _ = self._project()
                 target = write_brief(repo, str(body.get("text", "")))
             elif path == "/api/comment":
-                repo, _, _ = self._project()
                 target = add_comment(
                     repo, str(body.get("card", "")), "you", str(body.get("text", "")))
             elif path == "/api/start":
-                target = request_start(self.repo, str(body.get("card", "")))
+                target = request_start(repo, str(body.get("card", "")))
             elif path == "/api/requirement":
                 target = append_requirement(
-                    self.repo,
+                    repo,
                     str(body.get("story", "")),
                     str(body.get("req_id", "")),
                     str(body.get("text", "")),
@@ -440,7 +444,14 @@ class _Handler(BaseHTTPRequestHandler):
             self._json(400, {"error": str(exc)})
             return
 
-        self._json(200, {"ok": True, "wrote": str(target.relative_to(self.repo))})
+        # Relative to the repo actually written, not to ours. Reporting a path
+        # against the wrong root raised ValueError after the write had already
+        # happened, so the file landed and the caller saw a dead connection.
+        try:
+            wrote = str(target.relative_to(repo))
+        except ValueError:
+            wrote = str(target)
+        self._json(200, {"ok": True, "wrote": wrote})
 
     def do_GET(self) -> None:
         path = self.path.split("?", 1)[0]
