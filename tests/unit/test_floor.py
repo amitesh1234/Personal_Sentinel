@@ -11,6 +11,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import re
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -779,3 +780,40 @@ def test_the_tab_survives_a_project_switch() -> None:
     src = (REPO / "scripts" / "install-office-app.py").read_text(encoding="utf-8")
     block = re.search(r'SIDEBAR_JS = """(.*?)"""', src, re.DOTALL).group(1)
     assert 'searchParams.set("view"' in block, "the switch drops the tab"
+
+
+# --- the sidebar's page lifecycle ------------------------------------------
+def test_the_sidebar_survives_the_page_lifecycle() -> None:
+    """Driven through the sequence that actually broke it.
+
+    The script is injected in <head>, so the MutationObserver fires while the
+    head is still parsing and `document.body` is null. The first version
+    assigned the node and then appended it; the append threw, the variable
+    stayed truthy, and `if (bar) return` wedged the sidebar shut for the rest
+    of the page's life. It only ever showed when the first paint was the
+    office — which returned early — so ?view=board is what exposed it.
+
+    A DOM stub is enough: every step here is `document.body` being absent,
+    present, or replaced, and none of it needs layout.
+    """
+    import shutil
+    import subprocess
+
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not installed")
+
+    html = (REPO / "ui" / "office-app.html").read_text(encoding="utf-8")
+    start = html.index("function office() { return")
+    js = html[html.rindex("(function () {", 0, start):html.index("</script>", start)]
+
+    with tempfile.TemporaryDirectory() as tmp:
+        side = Path(tmp) / "side.js"
+        side.write_text(js, encoding="utf-8")
+        harness = (REPO / "demo" / "sidebar-harness.js").read_text(encoding="utf-8")
+        run = Path(tmp) / "run.js"
+        run.write_text(harness.replace("/tmp/side.js", str(side)), encoding="utf-8")
+        proc = subprocess.run(
+            [node, str(run)], capture_output=True, text=True, timeout=60, check=False
+        )
+    assert proc.returncode == 0, proc.stdout + proc.stderr

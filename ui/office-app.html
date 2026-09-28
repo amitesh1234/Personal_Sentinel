@@ -825,6 +825,7 @@ body.fx-has-side{padding-left:216px}
   }
 
   function render(data) {
+    if (!alive()) return;
     var projects = (data && data.projects) || [];
     var current = here || (projects.filter(function (p) { return p.self; })[0] || {}).id;
     bar.innerHTML = "<h6>Projects</h6>"
@@ -901,7 +902,7 @@ body.fx-has-side{padding-left:216px}
      agents read and never write — not in knowledge/, which has a token budget
      a gate enforces and is written for agents rather than by you. */
   function brief() {
-    var box = document.getElementById("fx-brief");
+    var box = alive() && bar.querySelector("#fx-brief");
     if (!box) return;
     fetch("/api/brief" + location.search, {cache: "no-store"})
       .then(function (r) { return r.json(); })
@@ -945,23 +946,53 @@ body.fx-has-side{padding-left:216px}
     };
   }
 
-  function load() {
-    fetch("/api/projects", {cache: "no-store"})
-      .then(function (r) { return r.json(); })
-      .then(function (j) { listed = j; render(j); })
-      .catch(function () { bar.innerHTML = '<div class="msg bad">cannot read /api/projects</div>'; });
+  /* The refresh must never fight you. It is skipped while the brief is open
+     for editing — a poll that silently discards what you are typing is worse
+     than a list fifteen seconds out of date — and it does nothing at all when
+     the sidebar is not on the page, which is every moment you are looking at
+     the office. */
+  function editing() {
+    return alive() && !!bar.querySelector("textarea");
   }
 
+  function load() {
+    if (!alive() || editing()) return;
+    fetch("/api/projects", {cache: "no-store"})
+      .then(function (r) { return r.json(); })
+      .then(function (j) { listed = j; if (alive() && !editing()) render(j); })
+      .catch(function () {
+        if (alive()) {
+          bar.innerHTML = '<div class="msg bad">cannot read /api/projects</div>';
+        }
+      });
+  }
+
+  /* This script is injected in <head>, so the observer starts firing while
+     the head is still parsing and document.body does not exist yet. The first
+     version assigned `bar` and THEN appended it; the append threw, `bar`
+     stayed truthy, and `if (bar) return` wedged the sidebar shut for the rest
+     of the page's life. It only showed when the first paint was the office —
+     which returned early — so adding ?view=board is what made it visible.
+
+     Hence: no body, no work; and `bar` is only remembered once it is actually
+     in the document. */
+  function alive() { return !!(bar && bar.isConnected); }
+
   function sync() {
+    if (!document.body) return;
     if (office()) {
-      if (bar) { bar.remove(); bar = null; document.body.classList.remove("fx-has-side"); }
+      if (alive()) bar.remove();
+      bar = null;
+      document.body.classList.remove("fx-has-side");
       return;
     }
-    if (bar) return;
-    bar = document.createElement("nav");
-    bar.className = "fx-side";
-    bar.setAttribute("aria-label", "Projects");
-    document.body.appendChild(bar);
+    if (alive()) return;
+
+    var el = document.createElement("nav");
+    el.className = "fx-side";
+    el.setAttribute("aria-label", "Projects");
+    document.body.appendChild(el);
+    bar = el;                       // only after it is really attached
     document.body.classList.add("fx-has-side");
     if (listed) render(listed); else load();
   }
