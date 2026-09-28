@@ -202,6 +202,14 @@ ROAMING = [
     ),
     # The repaint loop runs only when something is working. Without this a
     # walker would take one step and freeze until the next poll.
+    # Switching project reloads the page, and the app always booted on the
+    # office — so every switch cost a second click to get back to the board.
+    # defaultView now follows ?view= when the URL carries one.
+    (
+        "remember which tab you were on",
+        'Ia={office:!0,defaultView:"office"}',
+        'Ia={office:!0,defaultView:(new URLSearchParams(location.search).get("view")||"office")}',
+    ),
     (
         "keep the loop running for walkers",
         "if(i||!o){Ka(s,e,0);return}",
@@ -1048,7 +1056,20 @@ body.fx-has-side{padding-left:216px}
   function go(id) {
     var u = new URL(location.href);
     if (id) u.searchParams.set("project", id); else u.searchParams.delete("project");
+    // Carry the tab across the reload. The sidebar only exists off the
+    // office, so whatever you were reading, you were not on it.
+    u.searchParams.set("view", current_view());
     location.href = u.toString();
+  }
+
+  /* Which tab is showing, read off the app's own toggle rather than tracked
+     separately — a second record of "where am I" is a second thing to be
+     wrong. */
+  function current_view() {
+    var on = document.querySelector('[aria-pressed="true"], .seg-on, [aria-selected="true"]');
+    var word = (on && on.textContent || "").trim().toLowerCase();
+    if (word === "board" || word === "requirements") return word;
+    return new URLSearchParams(location.search).get("view") || "board";
   }
 
   function render(data) {

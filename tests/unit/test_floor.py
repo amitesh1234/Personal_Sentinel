@@ -736,3 +736,46 @@ def test_each_project_serves_its_own_board(tmp_path: Path, monkeypatch) -> None:
     assert [c["title"] for c in sa["cards"] if c["type"] != "story"] == ["Only in Alpha"]
     assert [c for c in sb["cards"] if c["type"] != "story"] == []
     assert sa["requirements"] and not sb["requirements"]
+
+
+# --- which project the app actually shows -----------------------------------
+def test_the_viewed_project_leads_the_list(tmp_path: Path) -> None:
+    """The app never reads state.project.
+
+    It selects `projects[0].id` and then filters cards by `projectId`. A list
+    led by the factory therefore showed the factory's header and none of the
+    chosen project's tasks, whatever ?project= said — which is exactly what a
+    click on a project in the sidebar did.
+    """
+    from factory import intake, projects
+
+    home = Path(projects.create("Viewed", self_repo=REPO, root=tmp_path)["path"])
+    intake.create_story(home, "Login")
+    intake.add_requirements(home, "login", ["WHEN a THE SYSTEM SHALL b"])
+    intake.create_task(home, "login", "A task", claims=["REQ-001"])
+
+    me = projects.describe(home)
+    other = {"id": "elsewhere", "key": "ELS", "name": "Elsewhere"}
+    snap = floor_state(home, state(home), me, [other, me])
+
+    assert snap["projects"][0]["id"] == me["id"], "the app would show the wrong project"
+    assert {c["projectId"] for c in snap["cards"]} == {me["id"]}, (
+        "cards carry an id the app will filter out"
+    )
+
+
+def test_every_card_belongs_to_the_leading_project(snapshot: dict[str, Any]) -> None:
+    """The invariant behind it: filtering on projects[0] must lose nothing."""
+    lead = snapshot["projects"][0]["id"]
+    for card in snapshot["cards"]:
+        assert card["projectId"] == lead, f"{card['key']} would vanish from the board"
+
+
+def test_the_tab_survives_a_project_switch() -> None:
+    """Switching reloads the page. Booting back to the office cost a click
+    every single time."""
+    html = (REPO / "ui" / "office-app.html").read_text(encoding="utf-8")
+    assert 'defaultView:(new URLSearchParams(location.search).get("view")||"office")' in html
+    src = (REPO / "scripts" / "install-office-app.py").read_text(encoding="utf-8")
+    block = re.search(r'SIDEBAR_JS = """(.*?)"""', src, re.DOTALL).group(1)
+    assert 'searchParams.set("view"' in block, "the switch drops the tab"

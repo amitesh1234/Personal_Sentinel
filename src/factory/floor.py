@@ -420,6 +420,17 @@ def _agents(repo: Path, state: dict[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
+def _viewed_first(
+    projects: list[dict[str, Any]] | None, project: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """Order the list so the project being served leads it."""
+    if not projects:
+        return [project]
+    lead = [p for p in projects if p["id"] == project["id"]]
+    rest = [p for p in projects if p["id"] != project["id"]]
+    return (lead or [project]) + rest
+
+
 def floor_state(repo: Path, state: dict[str, Any],
                 project: dict[str, Any] | None = None,
                 projects: list[dict[str, Any]] | None = None) -> dict[str, Any]:
@@ -452,7 +463,12 @@ def floor_state(repo: Path, state: dict[str, Any],
 
     return {
         "generatedAt": state.get("generated_at"),
-        "projects": projects or [project],
+        # The project being VIEWED must come first. The app never reads
+        # state.project — it selects `projects[0].id` and then filters cards
+        # by `projectId`, so a list led by the factory showed the factory's
+        # header and none of the chosen project's tasks, whatever ?project=
+        # said.
+        "projects": _viewed_first(projects, project),
         "project": project["id"],
         "hosts": [{
             "id": "local",
