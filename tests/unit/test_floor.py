@@ -1119,3 +1119,30 @@ def test_reading_endpoints_need_no_session() -> None:
     # /api/session reports the session; it does not gate on it.
     body = body.replace('{"authed": authed(self.headers.get("Cookie"))}', "")
     assert "authed(" not in body, "a read endpoint checks the session"
+
+
+# --- one board ------------------------------------------------------------
+def test_nothing_links_to_the_old_board() -> None:
+    """Two boards is two places to look and two things to keep in step."""
+    html = (REPO / "ui" / "office-app.html").read_text(encoding="utf-8")
+    assert 'href="/board' not in html, "something still sends you to the second board"
+
+
+def test_the_old_board_redirects_rather_than_serving() -> None:
+    src = (REPO / "src" / "factory" / "api.py").read_text(encoding="utf-8")
+    start = src.index('elif path in ("/board", "/board/")')
+    # +1 so the marker this slice STARTS with is not the one it stops at.
+    board_route = src[start:src.index("elif path in", start + 1)]
+    assert "302" in board_route and "/?view=board" in board_route
+    assert "index.html" not in board_route, "the old board is still being served"
+
+
+def test_retiring_the_board_did_not_delete_a_capability() -> None:
+    """/board could append a requirement to an existing story and the app
+    could not. Retiring it without moving that would have quietly removed it."""
+    html = (REPO / "ui" / "office-app.html").read_text(encoding="utf-8")
+    assert "/api/requirement" in html, "add-requirement was lost with the old board"
+    src = (REPO / "scripts" / "install-office-app.py").read_text(encoding="utf-8")
+    block = re.search(r'ACTIONS_JS = """(.*?)"""', src, re.DOTALL).group(1)
+    assert "function addRequirement" in block
+    assert "if (!authed) return;" in block, "add-requirement is offered without a session"

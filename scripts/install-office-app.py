@@ -557,7 +557,8 @@ PANEL_JS = """<style>
             + (c.nextWhy ? '<br><span class="st nx">' + c.nextWhy + "</span>" : "")
             + "</li>";
         }).join("") + "</ul>"
-      + '<p style="margin:12px 0 0"><a href="/board' + q + '">Open the board \u2192</a></p>';
+      + '<p style="margin:12px 0 0"><a href="/?view=board'
+        + (q ? "&" + q.slice(1) : "") + '">Open the board \u2192</a></p>';
     el.querySelector(".x").onclick = close;
     document.body.appendChild(el);
   }
@@ -638,6 +639,9 @@ ACTIONS_JS = """<style>
 .fx-act button[disabled]{opacity:.5;cursor:default}
 .fx-act .msg{margin:8px 0 0;color:#9a9aa2;font-size:12px}
 .fx-act .msg.bad{color:#ff8f7a}
+.fx-act .row input{padding:7px 9px;border-radius:7px;border:1px solid #ffffff24;
+  background:#0f0f11;color:#f5f5f7;font:inherit;font-size:12.5px}
+.fx-act code{font:11.5px ui-monospace,Menlo,monospace;color:#ffce80}
 .fx-act textarea{width:100%;margin-top:8px;min-height:74px;padding:8px;border-radius:7px;
   border:1px solid #ffffff24;background:#0f0f11;color:#f5f5f7;font:inherit;font-size:12.5px}
 .fx-thread{margin:14px 0 0;padding:13px 14px;border:1px solid #ffffff1f;border-radius:10px;
@@ -754,6 +758,7 @@ ACTIONS_JS = """<style>
     box.innerHTML = "<h5>Tasks in this story</h5>"
       + (kids.length ? "" : '<div class="msg">No tasks yet.</div>');
     drawer.appendChild(box);
+    addRequirement(drawer, s);
 
     kids.forEach(function (c) {
       var card = document.createElement("div");
@@ -795,6 +800,49 @@ ACTIONS_JS = """<style>
   }
 
   function s0() { return window.__factoryState || {}; }
+
+  /* Appending a requirement to a story that already exists. It was the one
+     thing the old plain board could do and this app could not, so retiring
+     that board without moving it here would have quietly deleted a
+     capability. It belongs on the story anyway — you are looking at the thing
+     you are adding to. */
+  function addRequirement(drawer, s) {
+    if (!authed) return;
+    var box = document.createElement("div");
+    box.className = "fx-act";
+    box.innerHTML = "<h5>Add a requirement</h5>"
+      + '<div class="msg">Appended to <code>requirements/' + (s.slug || s.title)
+      + '.md</code>. Adding is safe; editing one the worker has already read is not.</div>'
+      + '<div class="row" style="margin-top:9px">'
+      + '<input class="rid" placeholder="REQ-011" style="width:96px">'
+      + '<input class="rwhen" placeholder="a reset link is requested" style="flex:1">'
+      + "</div>"
+      + '<textarea class="rshall" placeholder="email a single-use token"></textarea>'
+      + '<div class="row" style="margin-top:8px"><button class="go radd">Append</button></div>'
+      + '<div class="msg out"></div>';
+    drawer.appendChild(box);
+
+    var out = box.querySelector(".out");
+    box.querySelector(".radd").onclick = function (e) {
+      var b = e.target;
+      var id = box.querySelector(".rid").value.trim().toUpperCase();
+      var when = box.querySelector(".rwhen").value.trim();
+      var shall = box.querySelector(".rshall").value.trim();
+      if (!id || !shall) { out.textContent = "a requirement needs an id and a behaviour"; return; }
+      b.disabled = true; out.textContent = "writing\u2026";
+      post("/api/requirement", {
+        story: s.slug || "",
+        req_id: id,
+        text: "WHEN " + (when || "<trigger>") + " THE SYSTEM SHALL " + shall,
+      }).then(function (j) {
+        out.textContent = "wrote " + j.wrote;
+        box.querySelector(".rid").value = "";
+        box.querySelector(".rwhen").value = "";
+        box.querySelector(".rshall").value = "";
+      }).catch(function (err) { out.textContent = String(err.message); })
+        .then(function () { b.disabled = false; });
+    };
+  }
 
   /* One line you can read without opening it: how many hand-offs, how many
      were arguments, and where it stands. */
@@ -849,7 +897,13 @@ ACTIONS_JS = """<style>
       var link = [].slice.call(document.querySelectorAll(".card-key, .req-row-link code"))
         .filter(function (el) { return el.textContent.trim() === parent.key; })[0];
       if (link) { link.click(); return; }
-      location.href = "/board" + location.search + "#" + parent.key;
+      // Stay in the app. There is one board — the Board tab — so switch to
+      // it and ask the next load to open this story, rather than sending you
+      // to a second board that shows the same data a different way.
+      var u = new URL(location.href);
+      u.searchParams.set("view", "board");
+      u.searchParams.set("open", parent.key);
+      location.href = u.toString();
     };
     drawer.appendChild(up);
   }
@@ -1038,8 +1092,24 @@ ACTIONS_JS = """<style>
     build(drawer, key);
   }
 
-  new MutationObserver(scan).observe(document.documentElement, {childList: true, subtree: true});
-  setInterval(scan, 1000);
+  /* ?open=<KEY> — click that card once the board has drawn it, then drop the
+     parameter so a refresh does not keep reopening it. */
+  var wanted = new URLSearchParams(location.search).get("open");
+  function autoOpen() {
+    if (!wanted) return;
+    var el = [].slice.call(document.querySelectorAll(".card-key, .req-row-link code"))
+      .filter(function (n) { return n.textContent.trim() === wanted; })[0];
+    if (!el) return;
+    wanted = null;
+    var u = new URL(location.href);
+    u.searchParams.delete("open");
+    history.replaceState(null, "", u);
+    el.click();
+  }
+
+  new MutationObserver(function () { scan(); autoOpen(); })
+    .observe(document.documentElement, {childList: true, subtree: true});
+  setInterval(function () { scan(); autoOpen(); }, 1000);
 })();
 </script>
 """

@@ -636,7 +636,17 @@ class _Handler(BaseHTTPRequestHandler):
         elif path in ("/gaps", "/gaps/"):
             rel = "gaps.html"
         elif path in ("/board", "/board/"):
-            rel = "index.html"
+            # One board. /board was a second view of the same data, from
+            # before the app's own Board tab could act on anything — two
+            # boards is two places to look and two things to keep in step.
+            # Redirected rather than deleted: links to it exist in the wild.
+            query = urlparse(self.path).query
+            self.send_response(302)
+            self.send_header(
+                "Location", "/?view=board" + ("&" + query if query else ""))
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         elif path in ("/new", "/new/"):
             rel = "new.html"
         else:
