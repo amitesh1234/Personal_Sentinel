@@ -243,7 +243,12 @@ requirement nobody checked.</div>`;
     const p = await (await fetch("/api/projects", { cache: "no-store" })).json();
     const here = (p.projects || []).find((x) => x.id === PROJECT)
       || (p.projects || []).find((x) => x.self);
-    if (here) $("#where").textContent = `${here.key} · ${here.name}`;
+    if (here) {
+      $("#where").innerHTML = `writing into <b>${here.key} · ${here.name}</b>`;
+      // Loud, because the cost of getting it wrong is a story in the wrong
+      // repo that looks like it vanished.
+      $("#where").style.color = "var(--amber)";
+    }
   } catch { $("#where").textContent = ""; }
   reqBlock();
   taskBlock();

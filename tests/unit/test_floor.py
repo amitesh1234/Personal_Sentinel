@@ -884,3 +884,20 @@ def test_every_write_lands_in_the_selected_project(tmp_path: Path, monkeypatch) 
     assert not (factory / "docs" / "project-brief.md").is_file()
     assert not list((factory / "review").glob("*.md"))
     assert not list((factory / "answers").glob("*.md"))
+
+
+def test_the_new_story_link_carries_the_project() -> None:
+    """Without it, /new writes to whichever project is the default.
+
+    A story typed while looking at one project then lands in another and
+    reads as though it vanished — which is what happened to the first real
+    spec written through this UI.
+    """
+    src = (REPO / "scripts" / "install-office-app.py").read_text(encoding="utf-8")
+    block = re.search(r'AUTH_JS = """(.*?)"""', src, re.DOTALL).group(1)
+    assert "href=\"/new' + location.search" in block, "the link drops the project"
+
+
+def test_the_authoring_page_says_where_it_writes() -> None:
+    page = (REPO / "ui" / "new.html").read_text(encoding="utf-8")
+    assert "writing into" in page, "the page does not name its target project"
