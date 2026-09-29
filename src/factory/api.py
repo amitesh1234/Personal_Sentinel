@@ -26,6 +26,7 @@ from factory.board import (
     ASSIGN_PREFIX,
     DEFAULT_DB_PATH,
     MalformedFrontmatter,
+    _live_review,
     board,
 )
 from factory.floor import floor_state
@@ -906,7 +907,11 @@ def thread(repo: Path, card: str) -> list[dict[str, Any]]:
     reasoning for it.
     """
     num = "".join(ch for ch in str(card) if ch.isdigit()).zfill(4)
-    path = repo / "review" / f"{num}.md"
+    # The live copy, which is in the worker's worktree while the task is in
+    # flight. Reading the repo's copy showed one hand-off for a task that had
+    # already been through a full review and a defect — the same blind spot
+    # the board had, in a third place.
+    path = _live_review(repo, num)
     if not path.is_file():
         return []
 

@@ -428,6 +428,30 @@ window.__factoryState = /*__FACTORY_STATE__*/null;
 .fx-ent .detail{margin-top:5px;padding-left:10px;border-left:2px solid #ffffff1f;
   color:#9a9aa2;white-space:pre-wrap;font-size:12px}
 .fx-thread .empty{color:#9a9aa2;font-size:12.5px}
+.fx-story{padding:0;border:0;background:none}
+.fx-story h5{margin:16px 0 10px}
+.fx-sub{border:1px solid #ffffff1c;border-radius:12px;background:#ffffff08;margin-bottom:9px;
+  overflow:hidden;transition:border-color .12s}
+.fx-sub.open{border-color:#ffffff33;background:#ffffff0d}
+.fx-sub-top{display:flex;align-items:center;gap:10px;width:100%;padding:13px 15px 4px;
+  background:none;border:0;cursor:pointer;text-align:left;color:inherit;font:inherit}
+.fx-sub-key{font:11px ui-monospace,Menlo,monospace;color:#ffce80;letter-spacing:.02em}
+.fx-sub-title{flex:1;font-size:14px;font-weight:500;letter-spacing:-.01em;color:#f5f5f7}
+.fx-sub-state{font:10.5px ui-monospace,Menlo,monospace;padding:3px 7px;border-radius:6px;
+  border:1px solid #ffffff24;color:#9a9aa2}
+.fx-sub-chev{color:#6a6a72;font-size:16px;transition:transform .15s}
+.fx-sub.open .fx-sub-chev{transform:rotate(90deg)}
+.fx-sub-line{padding:0 15px 13px 15px;font-size:12.5px;color:#9a9aa2;line-height:1.45}
+.fx-sub-body{padding:2px 15px 14px;border-top:1px solid #ffffff14;margin-top:2px}
+.fx-step{padding:11px 0;border-bottom:1px solid #ffffff0f}
+.fx-step:last-child{border-bottom:0}
+.fx-step-who{font-size:12.5px;font-weight:600;color:#e4e4ea;display:flex;gap:8px;align-items:baseline}
+.fx-step-out{font:10.5px ui-monospace,Menlo,monospace;font-weight:400;color:#9a9aa2}
+.fx-step-out.defect{color:#ff8f7a} .fx-step-out.ready{color:#8fe0a4}
+.fx-step-out.asked{color:#7ab8ff} .fx-step-out.scope{color:#ffce80}
+.fx-step-e{margin-top:6px;font-size:12.5px;color:#c9c9d1;line-height:1.5}
+.fx-step-d{margin-top:4px;padding-left:10px;border-left:2px solid #ffffff1c;color:#9a9aa2;
+  white-space:pre-wrap;font-size:12px}
 .fx-flow{display:flex;flex-wrap:wrap;align-items:center;gap:4px;margin:0 0 12px}
 .fx-hop{display:flex;flex-direction:column;gap:2px;align-items:flex-start;padding:6px 9px;
   border-radius:9px;border:1px solid #ffffff24;background:#0f0f11;cursor:pointer;
@@ -482,9 +506,99 @@ window.__factoryState = /*__FACTORY_STATE__*/null;
     });
   }
 
+  /* A story's drawer: one card per subtask, each saying what HAPPENED to it
+     rather than what it is. The chain data already exists per task; this rolls
+     each one up to a line you can scan, and opens to the detail.
+
+     Fetched when the story is opened, not on the 2.5s poll — a thread per
+     subtask every two and a half seconds is a lot of work to render something
+     nobody is reading. */
+  function story(drawer, s) {
+    var kids = (window.__factoryState.cards || []).filter(function (c) {
+      return c.parent === s.id && c.type !== "story";
+    });
+    var box = document.createElement("div");
+    box.className = "fx-act fx-story";
+    box.dataset.key = s.key;
+    box.innerHTML = "<h5>Tasks in this story</h5>"
+      + (kids.length ? "" : '<div class="msg">No tasks yet.</div>');
+    drawer.appendChild(box);
+
+    kids.forEach(function (c) {
+      var card = document.createElement("div");
+      card.className = "fx-sub";
+      card.innerHTML =
+        '<button class="fx-sub-top" type="button">'
+        + '<span class="fx-sub-key">' + c.key + "</span>"
+        + '<span class="fx-sub-title">' + c.title + "</span>"
+        + '<span class="fx-sub-state s-' + c.status + '">' + c.status + "</span>"
+        + '<span class="fx-sub-chev">›</span>'
+        + "</button>"
+        + '<div class="fx-sub-line">reading…</div>'
+        + '<div class="fx-sub-body" hidden></div>';
+      box.appendChild(card);
+
+      var num = String(c.id).padStart(4, "0");
+      var q = "?card=" + num
+        + (s0().project ? "&project=" + encodeURIComponent(s0().project) : "");
+
+      fetch("/api/thread" + q, {cache: "no-store"})
+        .then(function (r) { return r.json(); })
+        .then(function (j) {
+          var hops = (j && j.hops) || [];
+          var rows = (j && j.entries) || [];
+          card.querySelector(".fx-sub-line").textContent = summarise(hops, c);
+          card.querySelector(".fx-sub-body").innerHTML = detail(hops, rows);
+        })
+        .catch(function () {
+          card.querySelector(".fx-sub-line").textContent = "no activity recorded";
+        });
+
+      var top = card.querySelector(".fx-sub-top");
+      top.onclick = function () {
+        var body = card.querySelector(".fx-sub-body");
+        body.hidden = !body.hidden;
+        card.classList.toggle("open", !body.hidden);
+      };
+    });
+  }
+
+  function s0() { return window.__factoryState || {}; }
+
+  /* One line you can read without opening it: how many hand-offs, how many
+     were arguments, and where it stands. */
+  function summarise(hops, c) {
+    if (!hops.length) return "Not started.";
+    var defects = hops.filter(function (h) { return h.outcome === "defect"; }).length;
+    var asked = hops.filter(function (h) { return h.outcome === "asked"; }).length;
+    var ready = hops.some(function (h) { return h.outcome === "ready"; });
+    var bits = [hops.length + (hops.length === 1 ? " hand-off" : " hand-offs")];
+    if (asked) bits.push(asked + (asked === 1 ? " question" : " questions"));
+    if (defects) bits.push(defects + (defects === 1 ? " defect" : " defects"));
+    bits.push(ready ? "passed review" : "with " + (hops[hops.length - 1].label || "someone"));
+    return bits.join(" · ");
+  }
+
+  function detail(hops, rows) {
+    if (!hops.length) return '<div class="msg">Nothing recorded yet.</div>';
+    return hops.map(function (h) {
+      return '<div class="fx-step"><div class="fx-step-who">' + h.label
+        + '<span class="fx-step-out ' + h.outcome + '">'
+        + (h.outcomeLabel || "·") + "</span></div>"
+        + h.entries.map(function (e) {
+            return '<div class="fx-step-e"><span class="k ' + e.kind + '">'
+              + e.kind + "</span>" + (e.text ? " " + e.text : "")
+              + (e.detail ? '<div class="fx-step-d">' + e.detail + "</div>" : "")
+              + "</div>";
+          }).join("")
+        + "</div>";
+    }).join("");
+  }
+
   function build(drawer, key) {
     var t = task(key);
-    if (!t || t.type === "story") return;
+    if (t && t.type === "story") { story(drawer, t); return; }
+    if (!t) return;
     var box = document.createElement("div");
     box.className = "fx-act";
     box.dataset.key = key;
