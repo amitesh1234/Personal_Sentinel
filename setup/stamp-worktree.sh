@@ -80,8 +80,26 @@ fi
 
 # .card-reqs is the ONE per-card input. The worker cannot edit it: gate 8
 # guards it, and the oracle hard-fails when it is empty or missing.
+#
+# It has to be COMMITTED, not merely written. Gate 8 diffs the worktree
+# against the story branch, and .card-reqs is product-owned — so a stamp that
+# leaves it as a pending modification hands the worker a repo where gate 8 can
+# never go green and which the worker is forbidden to fix. The first real
+# agent run stopped on exactly that and asked, which is the correct behaviour
+# and also the reason this comment exists.
+#
+# Committed on the STORY branch, before the diff base is taken: putting it on
+# the feature branch would still show as a change against the story.
 printf '%s\n' "$REQS" > "$WT/.card-reqs"
-echo "  ok   .card-reqs = $REQS"
+git -C "$WT" add .card-reqs
+if ! git -C "$WT" diff --cached --quiet .card-reqs; then
+  git -C "$WT" -c user.name=product -c user.email=product@factory \
+      commit -q -m "$ID: claims $REQS" -- .card-reqs
+  git -C "$REPO" branch -f "$PARENT" "$BRANCH"
+  echo "  ok   .card-reqs = $REQS (committed, $PARENT moved to it)"
+else
+  echo "  ok   .card-reqs = $REQS (already current)"
+fi
 
 # A card's acceptance tests are written BEFORE its code, so they fail until
 # the card lands. Keeping them on main would leave main red for the whole life

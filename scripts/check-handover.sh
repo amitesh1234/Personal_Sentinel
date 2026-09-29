@@ -358,8 +358,19 @@ for r in $FM_REQS; do
 done
 
 # --- H8: every REQ names an acceptance test that is actually on disk -------
+#
+# Skipped in the worker phase, for the same reason gate 6 is: QA writes the
+# acceptance tests and the worker is forbidden to. Leaving it on made
+# `while ! ./checks.sh` unsatisfiable for the first task of any story — the
+# worker could not pass, so run.sh never reached qa.sh, so the tests were
+# never written. The first agent run found that deadlock and asked about it.
 REQSAT="$(sec_body "$DOC" "Requirements satisfied" | strip_noise | fold_entries)"
-for r in $CARD_REQS; do
+H8_REQS="$CARD_REQS"
+if [ "${FACTORY_PHASE:-}" = worker ]; then
+  echo "  skip H8  worker phase — QA writes the acceptance tests"
+  H8_REQS=""
+fi
+for r in $H8_REQS; do
   line="$(printf '%s\n' "$REQSAT" | grep -F -- "$r" | head -n 1)"
   if [ -z "$line" ]; then
     err H8 "'## Requirements satisfied' has no line for $r"

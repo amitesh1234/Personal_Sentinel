@@ -52,14 +52,52 @@ fi
 # The oracle first, as a baseline. If it is red there is nothing to verify —
 # the worker is not finished, and QA reviewing unfinished work wastes a round
 # and teaches the worker that review is a place to get free debugging.
-if ! ./checks.sh >>"$LOG" 2>&1; then
-  echo "$ID: checks.sh is red — not ready for review" >&2
+#
+# The WORKER's gates, not the full set. Gate 6 and H8 demand acceptance tests
+# that QA has not written yet, because writing them is the first thing QA does.
+# Checking them here asks the worker to have done QA's job before QA starts,
+# and the loop deadlocks: QA will not review until the oracle is green, and
+# the oracle cannot go green until QA reviews. The first real run hit exactly
+# this, one round after the worker predicted it.
+#
+# The full oracle still runs, in run.sh, after the verdict — which is the
+# point at which every gate can actually be satisfied.
+if ! FACTORY_PHASE=worker ./checks.sh >>"$LOG" 2>&1; then
+  echo "$ID: the worker's own gates are red — not ready for review" >&2
   exit 2
 fi
 
 echo "── review cycle $((cycles + 1))/$MAX_REVIEW_CYCLES for $ID ──"
 
-out=$(timeout "$MAX_SECONDS" claude -p "$(cat .agents/roles/qa.md)
+# QA's own permissions. The worker's settings allow Write(src/**),
+# tests/unit/, knowledge/, logs/tasks/ and STATUS.md — and nothing else, which
+# is correct for the worker and fatal for QA: its two outputs are review/ and
+# tests/acceptance/, both absent from that list. The first real review spent
+# 101k tokens analysing the branch and had nowhere to put a single line of it.
+#
+# Written beside the log rather than into the role's home, so it is obvious
+# which run it belongs to and it cannot outlive the task.
+QA_SETTINGS="$(dirname "$LOG")/qa-settings.json"
+cat > "$QA_SETTINGS" <<'JSON'
+{
+  "permissions": {
+    "allow": [
+      "Read", "Glob", "Grep", "TodoWrite",
+      "Edit(review/**)", "Write(review/**)", "MultiEdit(review/**)",
+      "Edit(tests/acceptance/**)", "Write(tests/acceptance/**)",
+      "MultiEdit(tests/acceptance/**)",
+      "Bash(./checks.sh)", "Bash(pytest:*)", "Bash(python3:*)", "Bash(python:*)",
+      "Bash(git status:*)", "Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)"
+    ],
+    "deny": [
+      "Edit(src/**)", "Write(src/**)", "MultiEdit(src/**)",
+      "Edit(tests/unit/**)", "Write(tests/unit/**)", "MultiEdit(tests/unit/**)"
+    ]
+  }
+}
+JSON
+
+out=$(timeout "$MAX_SECONDS" claude -p --settings "$QA_SETTINGS" "$(cat .agents/roles/qa.md)
 
 Card: $ID
 Requirements claimed: $REQS

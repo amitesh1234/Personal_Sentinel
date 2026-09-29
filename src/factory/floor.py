@@ -20,7 +20,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from factory.board import ALIASES
+from factory.board import ALIASES, _git_common_dir
 from factory.intake import parse_requirements
 
 __all__ = ["acceptance_file", "criteria", "floor_state"]
@@ -390,44 +390,173 @@ def _attention(state: dict[str, Any], cards: list[dict[str, Any]],
     return out
 
 
-def _agents(repo: Path, state: dict[str, Any]) -> list[dict[str, Any]]:
-    """Sessions that are actually running — read from the loop's own logs.
+#: Which script means which desk. A session belongs to whoever is RUNNING it,
+#: not to whoever the task is assigned to — while QA reviews, the task is
+#: still assigned to the worker, and lighting the worker's desk would be the
+#: office naming the wrong person.
+RUNNER_ROLE = {"ralph.sh": "work", "qa.sh": "qa-exec"}
 
-    A desk with work assigned is not the same as a session in flight. Only a
-    live console log means something is running right now, so only that is
-    reported: the office must never show activity the factory is not doing.
+
+def _worktrees(repo: Path) -> list[Path]:
+    """Every checkout sharing this repo's history.
+
+    The loop does not run in the repo — it runs in a worktree under the
+    worker's own home, because neither user can `git checkout` in the shared
+    tree. So the logs are there, not here.
+
+    Read from the ref store rather than by running `git worktree list`:
+    `<git-dir>/worktrees/<name>/gitdir` holds the path of that checkout's
+    `.git`, and its parent is the checkout. No subprocess, same answer.
     """
-    out = []
-    for c in state.get("crew", []):
-        if not c.get("live"):
+    out = [repo]
+    git_dir = _git_common_dir(repo)
+    if git_dir is None:
+        return out
+    base = git_dir / "worktrees"
+    if not base.is_dir():
+        return out
+    for entry in sorted(base.iterdir()):
+        pointer = entry / "gitdir"
+        try:
+            path = Path(pointer.read_text(encoding="utf-8").strip()).parent
+            # The worktree lives in the worker's home, which the server may
+            # not be allowed to read. That is a reason to see no session, not
+            # a reason to fail the whole board — a page that dies on a
+            # permission error is worse than one that says nothing is running.
+            if path.is_dir():
+                out.append(path)
+        except OSError:
             continue
-        for t in c.get("tasks", []):
-            n = _num(t.get("id"))
-            log = repo / ".ralph" / f"CARD-{t.get('id')}.console"
-            if not log.is_file():
+    return out
+
+
+def _running_sessions() -> list[tuple[str, str]]:
+    """``(role, task-id)`` for every loop actually executing right now.
+
+    Read from /proc rather than inferred from a log's mtime. The first
+    version called a session live if its log had been touched in the last two
+    minutes — but the loop writes at round boundaries, not continuously, so a
+    review three hundred seconds into real work looked stopped. A process
+    either exists or it does not; there is nothing to tune.
+    """
+    out: list[tuple[str, str]] = []
+    proc = Path("/proc")
+    if not proc.is_dir():
+        return out
+    for entry in proc.iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            argv = (entry / "cmdline").read_bytes().split(b"\0")
+        except OSError:
+            continue
+        parts = [a.decode("utf-8", "replace") for a in argv if a]
+        if not parts:
+            continue
+        # The task id is the argument AFTER the script, not any four-digit
+        # token on the line: `timeout 1800 ./qa.sh 0001` also contains 1800.
+        for i, part in enumerate(parts):
+            name = next((n for n in RUNNER_ROLE if part.endswith(n)), None)
+            if name is None:
                 continue
-            text = log.read_text(encoding="utf-8", errors="replace")
-            rounds = re.findall(r"round (\d+)/", text)
-            peaks = re.findall(r"peak context (\d+)", text)
-            started = datetime.fromtimestamp(log.stat().st_mtime, tz=timezone.utc)
-            out.append({
-                "window": f"card-{n}", "role": c["id"], "model": c.get("model", ""),
-                "department": c.get("department", "tech"), "host": "local",
-                "card": n, "displayState": DISPLAY.get(str(t.get("status")), "working"),
-                "iteration": int(rounds[-1]) if rounds else 0,
-                "tokens": int(peaks[-1]) if peaks else 0,
-                "tokenCap": 400000,
-                "startedAt": started.isoformat(timespec="seconds"),
-                "activity": t.get("title", ""),
-                "lastLine": (text.strip().splitlines() or [""])[-1][:200],
-            })
+            task = next(
+                (a for a in parts[i + 1:] if a.strip("CARD-").isdigit()), None
+            )
+            if task:
+                out.append((RUNNER_ROLE[name], task.replace("CARD-", "").zfill(4)))
+            break
+    # sudo, the wrapping shell and the script itself all carry the same
+    # command line, so one session matches three times.
+    return sorted(set(out))
+
+
+def _session_log(repo: Path, task_id: str) -> Path | None:
+    """The live log for a task, wherever the loop happens to be running.
+
+    Both halves of this were wrong and neither could ever have matched: it
+    looked for `CARD-<id>.console` when ralph.sh writes `<id>.log`, and it
+    looked in the repo when the loop runs in a worktree. `agents` was
+    therefore always empty, which read as "nothing is running" and was
+    reported as such — including by me, as a truthful empty. It was not.
+    """
+    num = str(task_id)
+    names = (f"{num}.log", f"qa-{num}.log", f"CARD-{num}.console", f"CARD-{num}.log")
+    newest: Path | None = None
+    for tree in _worktrees(repo):
+        for name in names:
+            candidate = tree / ".ralph" / name
+            try:
+                if not candidate.is_file():
+                    continue
+                if newest is None or candidate.stat().st_mtime > newest.stat().st_mtime:
+                    newest = candidate
+            except OSError:
+                continue
+    return newest
+
+
+def _agents(repo: Path, state: dict[str, Any]) -> list[dict[str, Any]]:
+    """Sessions actually executing, one entry each.
+
+    Built from the running processes rather than from the board. A task
+    assigned to the worker is being reviewed by QA for part of its life, and
+    lighting the worker's desk through that would name the wrong person — the
+    office should show who is at the keyboard, not who owns the ticket.
+    """
+    tasks = {
+        str(t.get("id")): (t, c)
+        for c in state.get("crew", [])
+        for t in c.get("tasks", [])
+    }
+    out = []
+    for role, task_id in _running_sessions():
+        entry = tasks.get(task_id)
+        task = entry[0] if entry else {}
+        desk = next(
+            (c for c in state.get("crew", []) if c.get("id") == role),
+            entry[1] if entry else {},
+        )
+        log = _session_log(repo, task_id)
+        text = ""
+        if log is not None:
+            try:
+                text = log.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                text = ""
+        rounds = re.findall(r"round (\d+)/", text)
+        peaks = re.findall(r"peak context (\d+)", text)
+        started = (
+            datetime.fromtimestamp(log.stat().st_mtime, tz=timezone.utc)
+            if log is not None
+            else datetime.now(timezone.utc)
+        )
+        out.append({
+            "window": f"{role}-{task_id}",
+            "role": role,
+            "model": desk.get("model", ""),
+            "department": desk.get("department", "tech"),
+            "host": "local",
+            "card": _num(task_id),
+            "displayState": "verifying" if role == "qa-exec" else "working",
+            "iteration": int(rounds[-1]) if rounds else 1,
+            "tokens": int(peaks[-1]) if peaks else 0,
+            "tokenCap": 400000,
+            "startedAt": started.isoformat(timespec="seconds"),
+            "activity": task.get("title", "") or f"task {task_id}",
+            "lastLine": (text.strip().splitlines() or [""])[-1][:200],
+        })
     return out
 
 
 def _viewed_first(
     projects: list[dict[str, Any]] | None, project: dict[str, Any]
 ) -> list[dict[str, Any]]:
-    """Order the list so the project being served leads it."""
+    """Order the list so the project being served leads it.
+
+    The app selects `projects[0].id` and filters cards by it; it never reads
+    `state.project`. A list led by the factory therefore showed the factory
+    whatever ?project= said.
+    """
     if not projects:
         return [project]
     lead = [p for p in projects if p["id"] == project["id"]]
