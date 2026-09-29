@@ -619,17 +619,19 @@ def _live_review(repo: Path, number: str) -> Path:
     The worktree's copy wins while the task is in flight; the repo's is what
     remains once it merges.
     """
-    best = repo / "review" / f"{number}.md"
-    newest = -1.0
+    # The project's copy wins outright. The journal lives there now — qa.sh
+    # and run.sh resolve it through the shared git dir — so a copy inside a
+    # worktree is a historical artefact of the days when it did not, and
+    # picking whichever was touched most recently is how the board came to
+    # show a thread with QA's entire review missing.
+    here = repo / "review" / f"{number}.md"
+    if here.is_file():
+        return here
     for tree in worktrees(repo):
         candidate = tree / "review" / f"{number}.md"
-        try:
-            stamp = candidate.stat().st_mtime
-        except OSError:
-            continue
-        if stamp > newest:
-            newest, best = stamp, candidate
-    return best
+        if candidate.is_file():
+            return candidate
+    return here
 
 
 def _has_landed(review: Path) -> bool:

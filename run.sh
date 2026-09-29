@@ -28,7 +28,8 @@ cd "$ROOT" || exit 1
 
 ID="${1:?usage: run.sh <card-id>}"
 NUM="${ID#CARD-}"
-REVIEW="review/$NUM.md"
+COMMON="$(git rev-parse --git-common-dir 2>/dev/null || echo .git)"
+REVIEW="$(cd "$(dirname "$COMMON")" && pwd)/review/$NUM.md"
 DB="${FACTORY_DB:-.board/board.db}"
 
 py() { PYTHONPATH=src python3 -c "$@"; }

@@ -27,7 +27,22 @@ cd "$ROOT" || exit 1
 
 ID="${1:?usage: qa.sh <card-id>}"
 NUM="${ID#CARD-}"
-REVIEW="review/$NUM.md"
+# The journal belongs to the PROJECT, not to the branch.
+#
+# A worktree is a separate checkout, so `review/$NUM.md` there is a different
+# file from the project's. Writing QA's review into the worktree while the
+# merge note went to the project left two divergent journals for one task, and
+# the board — which reads the project — showed a thread with QA's entire
+# review missing.
+#
+# It is a conversation about the work, not part of the deliverable: the
+# durable record that travels with the branch is logs/tasks/. So it lives in
+# one place, found via the shared git dir, which is the main repo whichever
+# checkout we are standing in.
+COMMON="$(git rev-parse --git-common-dir 2>/dev/null || echo .git)"
+PROJECT_ROOT="$(cd "$(dirname "$COMMON")" && pwd)"
+REVIEW="$PROJECT_ROOT/review/$NUM.md"
+mkdir -p "$PROJECT_ROOT/review"
 LOG=".ralph/qa-$NUM.log"
 mkdir -p review .ralph
 
@@ -68,6 +83,12 @@ if ! FACTORY_PHASE=worker ./checks.sh >>"$LOG" 2>&1; then
 fi
 
 echo "── review cycle $((cycles + 1))/$MAX_REVIEW_CYCLES for $ID ──"
+
+# QA records its own arrival. run.sh journals the hand-off when it drives the
+# loop, but the chain a person reads should be right however the phase was
+# started — and one missing [ASSIGN] files QA's findings under the worker,
+# which names the wrong desk for every defect it raises.
+printf '[ASSIGN] qa-exec cycle=%s :: reviewing the branch\n' "$cycles" >> "$REVIEW"
 
 # QA's own permissions. The worker's settings allow Write(src/**),
 # tests/unit/, knowledge/, logs/tasks/ and STATUS.md — and nothing else, which
@@ -136,13 +157,15 @@ echo "  review $((cycles + 1)): peak context ${used} tokens"
 # a merge would have dropped all thirteen of them silently. And the authorship
 # is what lets gate 8 tell a test QA wrote from one the worker wrote, which is
 # the whole point of the worker not being allowed to write them.
-if ! git diff --quiet -- review tests/acceptance 2>/dev/null ||
-   [ -n "$(git ls-files --others --exclude-standard -- review tests/acceptance)" ]; then
-  git add -- review tests/acceptance
+# The acceptance tests ARE part of the branch and must be committed, as QA —
+# gate 8 tells QA's work from the worker's by that authorship. The review is
+# not: it lives in the project, outside any branch.
+if ! git diff --quiet -- tests/acceptance 2>/dev/null ||
+   [ -n "$(git ls-files --others --exclude-standard -- tests/acceptance)" ]; then
+  git add -- tests/acceptance
   git -c user.name=qa -c user.email=qa@factory \
-      commit -q -m "$ID: acceptance tests and review (cycle $((cycles + 1)))" \
-      -- review tests/acceptance || true
-  echo "  committed QA's review and acceptance tests"
+      commit -q -m "$ID: acceptance tests (cycle $((cycles + 1)))" -- tests/acceptance || true
+  echo "  committed QA's acceptance tests"
 fi
 verdict="$(grep -E '^\[(DEFECT|SCOPE|READY)' "$REVIEW" | tail -1)"
 
