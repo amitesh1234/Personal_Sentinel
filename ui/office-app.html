@@ -641,8 +641,15 @@ window.__factoryState = /*__FACTORY_STATE__*/null;
     box.dataset.key = key;
 
     if (!authed) {
-      box.innerHTML = '<h5>Actions</h5><div class="msg">Sign in, bottom right, to act on this task.</div>';
+      // Reading is open to everyone — that is the whole of UI phase 1. Only
+      // the buttons need a session, so only the buttons wait for one; the
+      // early return here hid the entire activity chain from anyone signed
+      // out, which is the part most worth looking at.
+      box.innerHTML = '<h5>Actions</h5><div class="msg">'
+        + "Sign in, bottom right, to act on this task. The history below is "
+        + "open to everyone.</div>";
       drawer.appendChild(box);
+      thread(drawer, t);
       return;
     }
 

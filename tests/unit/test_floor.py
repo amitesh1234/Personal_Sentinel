@@ -1094,3 +1094,28 @@ def test_the_drawer_offers_a_way_up_to_the_story() -> None:
     """A subtask is a piece of something; the drawer showed no way back."""
     html = (REPO / "ui" / "office-app.html").read_text(encoding="utf-8")
     assert "fx-up" in html, "no breadcrumb from a subtask to its story"
+
+
+def test_the_activity_chain_is_readable_without_a_session() -> None:
+    """UI phase 1: everyone can see everything; only writing needs a session.
+
+    The signed-out branch returned before rendering the thread, so the one
+    thing most worth looking at — who held the task and what they found — was
+    the one thing hidden from anyone not logged in.
+    """
+    src = (REPO / "scripts" / "install-office-app.py").read_text(encoding="utf-8")
+    block = re.search(r'ACTIONS_JS = """(.*?)"""', src, re.DOTALL).group(1)
+    signed_out = block[block.index("if (!authed) {"):]
+    signed_out = signed_out[:signed_out.index("\n    }")]
+    assert "thread(drawer, t)" in signed_out, "the chain is hidden when signed out"
+
+
+def test_reading_endpoints_need_no_session() -> None:
+    """The GET side of the API must not be behind the cookie."""
+    src = (REPO / "src" / "factory" / "api.py").read_text(encoding="utf-8")
+    # The handler's do_GET only — the slice must stop before authed()'s own
+    # definition further down the file, which is not a check on anything.
+    body = src[src.index("    def do_GET"):src.index("class _Server")]
+    # /api/session reports the session; it does not gate on it.
+    body = body.replace('{"authed": authed(self.headers.get("Cookie"))}', "")
+    assert "authed(" not in body, "a read endpoint checks the session"
