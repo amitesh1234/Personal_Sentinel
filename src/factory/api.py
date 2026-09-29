@@ -21,7 +21,13 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
-from factory.board import ALIASES, ASSIGN_PREFIX, DEFAULT_DB_PATH, board
+from factory.board import (
+    ALIASES,
+    ASSIGN_PREFIX,
+    DEFAULT_DB_PATH,
+    MalformedFrontmatter,
+    board,
+)
 from factory.floor import floor_state
 from factory.intake import add_requirements, create_story, create_task
 
@@ -313,6 +319,73 @@ def crew(board_state: dict[str, Any], repo: Path) -> list[dict[str, Any]]:
     return out
 
 
+def crew_everywhere(projects: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """One office for the whole factory.
+
+    A desk belongs to a person, not to a board. If the tech worker has one
+    task here and four next door, they are carrying five — and the office
+    should say so on every page, because the thing you look at the office to
+    learn is *how the people are doing*, which does not change when you switch
+    which board you are reading.
+
+    The metrics are merged the way the state machine treats them, not summed
+    blindly: `queue` adds up because work adds up, but `cycles` and `rounds`
+    take the worst across projects — a desk with one task arguing for the
+    third time is a desk in trouble, however calm its other four are. That is
+    the same precedence-not-average rule `_desk_state` applies within a
+    project, carried one level up.
+    """
+    merged: dict[str, dict[str, Any]] = {}
+    for proj in projects:
+        repo = Path(proj["path"])
+        try:
+            desks = crew(state(repo, repo / DEFAULT_DB_PATH), repo)
+        except (OSError, ValueError, MalformedFrontmatter):
+            continue  # one unreadable project must not empty the whole office
+        for desk in desks:
+            seen = merged.get(desk["id"])
+            if seen is None:
+                merged[desk["id"]] = {
+                    **desk,
+                    "tasks": [dict(t, project=proj["id"]) for t in desk["tasks"]],
+                }
+                continue
+            m, n = seen["metrics"], desk["metrics"]
+            seen["metrics"] = {
+                "queue": m["queue"] + n["queue"],
+                "cycles": max(m["cycles"], n["cycles"]),
+                "rounds": max(m["rounds"], n["rounds"]),
+                "questions": m["questions"] + n["questions"],
+                "errors": m["errors"] + n["errors"],
+            }
+            seen["tasks"] += [dict(t, project=proj["id"]) for t in desk["tasks"]]
+            seen["count"] = len(seen["tasks"])
+            seen["blocked"] = seen["metrics"]["errors"]
+
+    for desk in merged.values():
+        if not desk.get("live"):
+            continue
+        desk["state"], desk["load"] = _state_from(desk["metrics"])
+    return [merged[c["id"]] for c in CREW if c["id"] in merged]
+
+
+def _state_from(m: dict[str, int]) -> tuple[str, float]:
+    """The precedence in docs/OFFICE-STATES.md, applied to merged numbers."""
+    if m["errors"]:
+        return "broken", 1.0
+    if m["questions"]:
+        return "waiting", 0.75
+    if (
+        m["cycles"] >= ARGUING_CYCLES
+        or m["rounds"] >= STRUGGLING_ROUNDS
+        or m["queue"] > COMFORTABLE_QUEUE
+    ):
+        return "stressed", min(1.0, 0.5 + m["queue"] / 10)
+    if m["queue"]:
+        return "working", min(0.5, m["queue"] / 10)
+    return "ready", 0.0
+
+
 class _Handler(BaseHTTPRequestHandler):
     """Read-only. There is no POST, PUT or DELETE, deliberately."""
 
@@ -519,8 +592,11 @@ class _Handler(BaseHTTPRequestHandler):
         if path == "/api/state":
             try:
                 repo, proj, found = self._project()
+                floor: dict[str, Any] = state(repo)
+                # The BOARD is this project. The OFFICE is everyone, everywhere.
+                floor["crew"] = crew_everywhere(found)
                 body = json.dumps(
-                    floor_state(repo, state(repo), proj, found), indent=2).encode()
+                    floor_state(repo, floor, proj, found), indent=2).encode()
             except Exception as exc:  # noqa: BLE001
                 self._send(500, json.dumps({"error": str(exc)}).encode(), "application/json")
                 return
@@ -577,7 +653,12 @@ class _Handler(BaseHTTPRequestHandler):
         if STATE_PLACEHOLDER in body:
             try:
                 repo, proj, found = self._project()
-                snapshot = json.dumps(floor_state(repo, state(repo), proj, found))
+                # The same office as every poll that follows, or the first
+                # paint shows a per-project floor and corrects itself a
+                # second later.
+                first: dict[str, Any] = state(repo)
+                first["crew"] = crew_everywhere(found)
+                snapshot = json.dumps(floor_state(repo, first, proj, found))
             except Exception as exc:  # noqa: BLE001
                 # Hand the page an explicit error rather than the placeholder.
                 # `null` would make the app fall back to its own mock, which is

@@ -961,3 +961,59 @@ def test_a_returned_task_says_which_cycle_it_is_on(tmp_path: Path) -> None:
 
     first = _next_step("working", 0, 3)
     assert "cycle" not in first["nextWhy"], "a first pass must not claim an argument"
+
+
+# --- one office, many boards ----------------------------------------------
+def test_the_office_is_the_same_from_every_board(tmp_path: Path, monkeypatch) -> None:
+    """A desk belongs to a person, not to a board.
+
+    If the tech worker has one task here and four next door, they are carrying
+    five — and the office must say so on every page, because what you look at
+    the office to learn is how the people are doing, and that does not change
+    when you switch which board you are reading.
+    """
+    from factory import intake, projects
+    from factory.api import crew_everywhere
+
+    root = tmp_path / "root"
+    a = Path(projects.create("Alpha", self_repo=REPO, root=root)["path"])
+    b = Path(projects.create("Bravo", self_repo=REPO, root=root)["path"])
+    for repo, n in ((a, 2), (b, 3)):
+        intake.create_story(repo, "Login")
+        intake.add_requirements(repo, "login", ["WHEN a THE SYSTEM SHALL b"])
+        for i in range(n):
+            intake.create_task(repo, "login", f"Task {i}", claims=["REQ-001"])
+
+    found = projects.discover(None, root)
+    desks = crew_everywhere(found)
+    work = next(d for d in desks if d["id"] == "work")
+    assert work["count"] == 5, "the office counted one board instead of the person"
+    assert work["metrics"]["queue"] == 5
+
+
+def test_a_worst_case_travels_across_projects(tmp_path: Path, monkeypatch) -> None:
+    """Precedence, not average — one level up.
+
+    A desk with one task arguing for the third time is a desk in trouble,
+    however calm its other four are. queue adds up; cycles and rounds take the
+    worst.
+    """
+    from factory.api import _state_from
+
+    calm = {"queue": 1, "cycles": 0, "rounds": 0, "questions": 0, "errors": 0}
+    assert _state_from(calm)[0] == "working"
+    arguing = {**calm, "cycles": 2}
+    assert _state_from(arguing)[0] == "stressed"
+    asked = {**calm, "questions": 1}
+    assert _state_from(asked)[0] == "waiting"
+    broken = {**calm, "questions": 1, "errors": 1}
+    assert _state_from(broken)[0] == "broken", "errors must outrank a question"
+
+
+def test_one_unreadable_project_does_not_empty_the_office(tmp_path: Path) -> None:
+    from factory.api import crew_everywhere
+
+    ghost = [{"id": "gone", "key": "GON", "name": "Gone", "path": str(tmp_path / "nope")}]
+    assert crew_everywhere(ghost) == [] or all(
+        d["count"] == 0 for d in crew_everywhere(ghost)
+    )
