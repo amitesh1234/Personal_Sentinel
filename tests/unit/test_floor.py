@@ -901,3 +901,36 @@ def test_the_new_story_link_carries_the_project() -> None:
 def test_the_authoring_page_says_where_it_writes() -> None:
     page = (REPO / "ui" / "new.html").read_text(encoding="utf-8")
     assert "writing into" in page, "the page does not name its target project"
+
+
+# --- pressing Start twice -------------------------------------------------
+def test_a_queued_task_stops_offering_start(tmp_path: Path) -> None:
+    """Status derived from "is there a branch?" alone read `draft` after the
+    press, so the board offered Start again and the button looked broken."""
+    from factory import intake, projects
+    from factory.api import request_start
+
+    home = Path(projects.create("Queued", self_repo=REPO, root=tmp_path)["path"])
+    intake.create_story(home, "Login")
+    intake.add_requirements(home, "login", ["WHEN a THE SYSTEM SHALL b"])
+    intake.create_task(home, "login", "A task", claims=["REQ-001"])
+
+    before = floor_state(home, state(home))
+    card = next(c for c in before["cards"] if c["type"] != "story")
+    assert card["status"] == "draft" and card["nextAction"] == "start"
+
+    request_start(home, "0001")
+    after = floor_state(home, state(home))
+    card = next(c for c in after["cards"] if c["type"] != "story")
+    assert card["status"] == "submitted", "queued still reads as draft"
+    assert card["nextAction"] is None, "Start is offered on a task already queued"
+    assert "Queued" in card["nextWhy"]
+
+
+def test_every_write_from_the_drawer_carries_the_project() -> None:
+    """One call site that forgets is invisible: the write succeeds, lands in
+    the default project, and the board you are looking at never changes."""
+    src = (REPO / "scripts" / "install-office-app.py").read_text(encoding="utf-8")
+    block = re.search(r'ACTIONS_JS = """(.*?)"""', src, re.DOTALL).group(1)
+    assert "var q = location.search;" in block, "post() drops the project"
+    assert 'url += q' in block

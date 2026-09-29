@@ -463,7 +463,14 @@ window.__factoryState = /*__FACTORY_STATE__*/null;
     return s.cards.filter(function (c) { return c.key === key; })[0] || null;
   }
 
+  /* Every write carries the project. Appended HERE rather than at each call
+     site, because the one call that forgets is invisible: the write succeeds,
+     lands in whichever project is the default, and the board you are looking
+     at simply never changes. That is exactly how Start appeared to do
+     nothing. */
   function post(url, body) {
+    var q = location.search;
+    if (q && url.indexOf("?") === -1) url += q;
     return fetch(url, {
       method: "POST", headers: {"Content-Type": "application/json"},
       body: JSON.stringify(body),

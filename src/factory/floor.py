@@ -38,6 +38,7 @@ PROJECT = {"id": "factory", "key": "FAC", "name": "Factory"}
 #: is `undefined.lamp` and a blank office.
 DISPLAY = {
     "draft": "idle",
+    "queued": "idle",
     "working": "working",
     "defect": "working",
     "review": "verifying",
@@ -48,6 +49,7 @@ DISPLAY = {
 #: -> the app's issue status vocabulary.
 ISSUE_STATUS = {
     "draft": "draft",
+    "queued": "submitted",
     "working": "working",
     "defect": "working",
     "review": "review",
@@ -91,7 +93,7 @@ MOOD_COLOUR = {
 #: started is offering a move the factory will not honour.
 NEXT_ACTION = {
     "draft": ("start", "Start", "Nothing has begun. This queues it for the worker."),
-    "submitted": ("start", "Start", "Approved and waiting. This queues it."),
+    "submitted": (None, None, "Queued. The orchestrator picks it up; nothing for you until it does."),
     "working": (None, None, "The worker has it. Nothing for you until it stops or asks."),
     "review": (None, None, "With QA. It comes back to you as [READY] or [DEFECT]."),
     "stopped": ("answer", "Answer", "Stopped and waiting on you."),

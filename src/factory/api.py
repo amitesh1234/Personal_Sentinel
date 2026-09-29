@@ -44,6 +44,7 @@ __all__ = ["ANDON", "serve", "state"]
 #: stops being read.
 ANDON: dict[str, str] = {
     "draft": "off",
+    "queued": "off",
     "working": "green",
     "defect": "amber",
     "review": "amber",
@@ -54,6 +55,7 @@ ANDON: dict[str, str] = {
 #: Which department owns a card at each status, for colour and grouping.
 DEPARTMENT: dict[str, str] = {
     "draft": "product",
+    "queued": "delivery",
     "working": "delivery",
     "defect": "delivery",
     "review": "qa",

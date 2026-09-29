@@ -58,6 +58,12 @@ ALIASES: dict[str, str] = {
 
 ASSIGN_PREFIX = "[ASSIGN]"
 
+#: What the Start button appends after the assignment, and the only way to
+#: tell "somebody asked for this" from "nobody has touched it". Without it a
+#: queued task is indistinguishable from a draft, so the board offers Start
+#: again and pressing it a second time appears to do nothing.
+START_NOTE = "start requested from the board"
+
 __all__ = [
     "ASSIGN_PREFIX",
     "DEFAULT_DB_PATH",
@@ -482,7 +488,9 @@ def _scan_tasks(repo: Path) -> list[dict[str, Any]]:
         _require(frontmatter, ("task", "story", "title"), path)
 
         number = _card_number(frontmatter["task"])
-        cycles, verdict = _review_state(repo / "review" / f"{number}.md")
+        review_path = repo / "review" / f"{number}.md"
+        cycles, verdict = _review_state(review_path)
+        requested = _start_requested(review_path)
         log = _task_log(repo, number)
         branch = f"feature/CARD-{number}"
         on_a_branch = branch in branches
@@ -493,6 +501,7 @@ def _scan_tasks(repo: Path) -> list[dict[str, Any]]:
             verdict=verdict,
             on_a_branch=on_a_branch,
             max_cycles=max_cycles,
+            requested=requested,
         )
         rows.append(
             {
@@ -559,6 +568,19 @@ def _review_state(path: Path) -> tuple[int, str | None]:
 # --- derivation -------------------------------------------------------------
 
 
+def _start_requested(review: Path) -> bool:
+    """Has a human asked for this task to start?
+
+    Derived like everything else here: the Start button appends the note to
+    the journal, and its presence IS the queue. A separate queue file would be
+    a second place to look and a second thing to go stale.
+    """
+    try:
+        return START_NOTE in review.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+
+
 def _derive_status(
     *,
     log_status: str,
@@ -566,6 +588,7 @@ def _derive_status(
     verdict: str | None,
     on_a_branch: bool,
     max_cycles: int,
+    requested: bool = False,
 ) -> str:
     """Derive a task's status from observable state, in strict precedence.
 
@@ -585,6 +608,10 @@ def _derive_status(
             return "defect"
     if on_a_branch:
         return "working"
+    # Asked for, but nothing has started it. Distinct from draft, because
+    # offering Start on a task already queued is how a button looks broken.
+    if requested:
+        return "queued"
     return "draft"
 
 
