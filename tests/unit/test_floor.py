@@ -1146,3 +1146,32 @@ def test_retiring_the_board_did_not_delete_a_capability() -> None:
     block = re.search(r'ACTIONS_JS = """(.*?)"""', src, re.DOTALL).group(1)
     assert "function addRequirement" in block
     assert "if (!authed) return;" in block, "add-requirement is offered without a session"
+
+
+# --- who is it waiting on -------------------------------------------------
+def test_a_task_waits_on_whoever_owns_its_next_move() -> None:
+    """The stored assignee names the desk that does the work. That is the
+    wrong answer whenever the next move is the human's."""
+    from factory.floor import ASSIGNEE, _owner
+    for status in ("draft", "blocked", "landed", "merged"):
+        assert _owner(status, "work") == ASSIGNEE["human"], status
+    for status, desk in (("working", "work"), ("review", "qa-exec"), ("defect", "work")):
+        assert _owner(status, desk) == ASSIGNEE[desk], status
+
+
+def test_a_queued_task_is_not_parked_on_the_human() -> None:
+    """Queued waits on the dispatcher, which needs nothing from you. Putting
+    it on your list makes the list stop being read."""
+    from factory.floor import ASSIGNEE, _owner
+    assert _owner("queued", "work") == ASSIGNEE["work"]
+    assert _owner("queued", "work") != ASSIGNEE["human"]
+
+
+def test_every_human_action_lands_the_task_on_the_human() -> None:
+    """The two lists cannot drift: a button only a human has, on a card
+    assigned to an agent, is a card nobody believes they own."""
+    from factory.floor import ASSIGNEE, NEXT_ACTION, _owner
+    acted = [s for s, (a, _, _) in NEXT_ACTION.items() if a]
+    assert acted, "no human action left to check"
+    for status in acted:
+        assert _owner(status, "work") == ASSIGNEE["human"], status

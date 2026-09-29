@@ -112,7 +112,7 @@ NEXT_ACTION = {
 }
 
 #: assignee id -> how the app names the desk.
-ASSIGNEE = {
+ASSIGNEE: dict[str, dict[str, Any]] = {
     "work": {"kind": "agent", "label": "Tech worker", "role": "work"},
     "qa-exec": {"kind": "agent", "label": "QA worker", "role": "qa-exec"},
     "human": {"kind": "human", "label": "You", "role": None},
@@ -303,6 +303,25 @@ def _next_step(status: str, cycles: int, cap: int) -> dict[str, Any]:
     return {"nextAction": action, "nextLabel": label, "nextWhy": why}
 
 
+def _owner(status: str, desk: str) -> dict[str, Any] | None:
+    """Who a task is waiting on — derived from the next move, not stored.
+
+    The task file carries an `assignee:` naming the desk that does the work,
+    and that is the wrong answer whenever the next move is yours. A merged
+    task read "Tech worker · working" while the only thing left to do was
+    your merge, and a task nobody has started reads the same way while the
+    only button on it is your Start.
+
+    So: if the one legal action belongs to a human, the task is the human's.
+    NEXT_ACTION is already the list of human actions — nothing else has a
+    button — so this asks it rather than keeping a second list in step.
+    """
+    action, _, _ = NEXT_ACTION.get(status, (None, None, ""))
+    if action or status in ("landed", "merged"):
+        return ASSIGNEE["human"]
+    return ASSIGNEE.get(desk)
+
+
 def _card_acceptance(card: dict[str, Any], reqs_tested: dict[str, bool]) -> list[dict[str, Any]]:
     """One line per claimed REQ-ID: does its acceptance test pass?
 
@@ -353,7 +372,7 @@ def _cards(state: dict[str, Any], project: dict[str, Any]) -> list[dict[str, Any
                     {"work": "tech", "qa-exec": "qa"}.get(_desk(t), "tech")),
                 "tier": t.get("tier") or 1, "reqIds": t.get("claims") or [],
                 "dependsOn": t.get("depends_on") or [],
-                "assignee": ASSIGNEE.get(_desk(t)),
+                "assignee": _owner(str(t.get("status")), _desk(t)),
                 "displayState": DISPLAY.get(str(t.get("status")), "idle"),
                 "reviewCycles": t.get("review_cycles") or 0,
                 "iterations": t.get("review_cycles") or 0,
