@@ -129,6 +129,21 @@ used=$(jq -e '[ (.usage.iterations // [ .usage ])[]
 echo "  review $((cycles + 1)): peak context ${used} tokens"
 
 [ -s "$REVIEW" ] || { notify failed "QA produced no review for $ID"; exit 1; }
+
+# QA commits its own work, as itself. Two reasons, and the second is the one
+# that bit: the acceptance tests were written to the working tree and never
+# committed, so the oracle passed by reading files the branch did not carry —
+# a merge would have dropped all thirteen of them silently. And the authorship
+# is what lets gate 8 tell a test QA wrote from one the worker wrote, which is
+# the whole point of the worker not being allowed to write them.
+if ! git diff --quiet -- review tests/acceptance 2>/dev/null ||
+   [ -n "$(git ls-files --others --exclude-standard -- review tests/acceptance)" ]; then
+  git add -- review tests/acceptance
+  git -c user.name=qa -c user.email=qa@factory \
+      commit -q -m "$ID: acceptance tests and review (cycle $((cycles + 1)))" \
+      -- review tests/acceptance || true
+  echo "  committed QA's review and acceptance tests"
+fi
 verdict="$(grep -E '^\[(DEFECT|SCOPE|READY)' "$REVIEW" | tail -1)"
 
 case "$verdict" in

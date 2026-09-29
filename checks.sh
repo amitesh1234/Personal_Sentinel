@@ -180,13 +180,45 @@ else
     forbidden="$forbidden
 $(cat scripts/qa-owned.txt)"
   fi
+  # A QA-owned path in the worker's diff is only a violation if the WORKER
+  # put it there. Once QA has reviewed, its tests and its verdict are in the
+  # diff for good — so a flat ban made the worker phase unsatisfiable from
+  # cycle two onward, with the only routes to green being to delete QA's
+  # review or edit this gate. The first real run found that in one round.
+  #
+  # Authorship answers it exactly: QA commits as `qa`, the worker as
+  # `delivery`. A QA path last touched by QA and clean in the working tree is
+  # QA's work sitting where it belongs. Anything else is the worker reaching
+  # into it, which is what this gate exists to stop.
+  qa_paths=""
+  [ "${FACTORY_PHASE:-}" = worker ] && [ -f scripts/qa-owned.txt ] &&
+    qa_paths="$(cat scripts/qa-owned.txt)"
+
+  is_qa_work() {   # is_qa_work <path>
+    local p="$1" own
+    while IFS= read -r own; do
+      [ -n "$own" ] || continue
+      case "$p" in "$own"*) ;; *) continue;; esac
+      # Touched in the working tree? Then it is not a committed QA artefact.
+      git diff --quiet -- "$p" 2>/dev/null || return 1
+      git diff --quiet --cached -- "$p" 2>/dev/null || return 1
+      [ "$(git log -1 --format=%an -- "$p" 2>/dev/null)" = qa ] && return 0
+      return 1
+    done <<< "$qa_paths"
+    return 1
+  }
+
   viol=""
   while IFS= read -r owned; do
     [ -n "$owned" ] || continue
     case "$owned" in \#*) continue;; esac
     while IFS= read -r f; do
       [ -n "$f" ] || continue
-      case "$f" in "$owned"*) viol="$viol  $f (owned: $owned)"$'\n';; esac
+      case "$f" in
+        "$owned"*)
+          is_qa_work "$f" && continue
+          viol="$viol  $f (owned: $owned)"$'\n' ;;
+      esac
     done <<< "$changed"
   done <<< "$forbidden"
   if [ -n "$viol" ]; then
