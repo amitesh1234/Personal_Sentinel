@@ -92,6 +92,20 @@ prev_head=$(git rev-parse HEAD 2>/dev/null || echo none)
 # write — see the note on it in checks.sh. The full oracle runs at task exit.
 export FACTORY_PHASE=worker
 
+# Record that the worker has the task, in the project's journal. run.sh writes
+# this when it drives the loop, but the chain a person reads has to be right
+# however the phase was started — and without it a task that came BACK from a
+# defect shows no return hop at all, so the board reads as though QA sent it
+# back to nobody.
+_COMMON="$(git rev-parse --git-common-dir 2>/dev/null || echo .git)"
+_JOURNAL="$(cd "$(dirname "$_COMMON")" && pwd)/review/${ID#CARD-}.md"
+mkdir -p "$(dirname "$_JOURNAL")"
+if [ "$(grep -c '^\[ASSIGN\] work' "$_JOURNAL" 2>/dev/null || echo 0)" -eq 0 ] ||
+   [ "$(tail -n 20 "$_JOURNAL" 2>/dev/null | grep -c '^\[ASSIGN\] work')" -eq 0 ]; then
+  printf '[ASSIGN] work cycle=%s :: implementing\n' \
+         "$(grep -c '^\[DEFECT' "$_JOURNAL" 2>/dev/null || echo 0)" >> "$_JOURNAL"
+fi
+
 while ! ./checks.sh >>"$LOG" 2>&1; do
 
   # B9 — status-lint runs BEFORE the round, not after. Without it nothing

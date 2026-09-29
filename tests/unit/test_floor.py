@@ -1058,3 +1058,39 @@ def test_landed_outranks_an_open_argument(tmp_path: Path) -> None:
         log_status="", review_cycles=2, verdict="[DEFECT:P1] x",
         on_a_branch=True, max_cycles=3, landed=True,
     ) == "landed"
+
+
+def test_a_story_keeps_its_id_between_processes() -> None:
+    """The app keys every card on a number and every subtask on its parent's.
+
+    It used `hash()`, which Python randomises per process — so every restart
+    of the server renamed every story and repointed every child. RAG-922
+    became RAG-644 between two restarts of the same server.
+    """
+    import subprocess
+    import sys
+
+    code = (
+        "import sys; sys.path.insert(0, 'src');"
+        "from factory.floor import _story_id; print(_story_id('document-store'))"
+    )
+    seen = {
+        subprocess.run([sys.executable, "-c", code], cwd=REPO,
+                       capture_output=True, text=True, check=True).stdout.strip()
+        for _ in range(3)
+    }
+    assert len(seen) == 1, f"a story's id moved between processes: {seen}"
+
+
+def test_a_story_id_cannot_collide_with_a_task_number() -> None:
+    """Task numbers are four digits; story ids must stay out of that range."""
+    from factory.floor import _story_id
+
+    for slug in ("a", "document-store", "z" * 60, "chunker", "login"):
+        assert 100 <= _story_id(slug) <= 999
+
+
+def test_the_drawer_offers_a_way_up_to_the_story() -> None:
+    """A subtask is a piece of something; the drawer showed no way back."""
+    html = (REPO / "ui" / "office-app.html").read_text(encoding="utf-8")
+    assert "fx-up" in html, "no breadcrumb from a subtask to its story"

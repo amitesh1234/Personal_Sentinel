@@ -400,6 +400,14 @@ window.__factoryState = /*__FACTORY_STATE__*/null;
   background:#ffffff08;font:13px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
 .fx-act h5{margin:0 0 9px;font-size:11px;letter-spacing:.06em;text-transform:uppercase;
   color:#9a9aa2;font-weight:600}
+.fx-up{display:flex;align-items:center;gap:8px;margin:14px 0 0;padding:11px 14px;
+  border:1px solid #ffffff1c;border-radius:11px;background:#ffffff08;cursor:pointer;
+  width:100%;text-align:left;color:inherit;font:inherit}
+.fx-up:hover{background:#ffffff0f;border-color:#ffffff33}
+.fx-up .arr{color:#9a9aa2;font-size:15px}
+.fx-up .lbl{font-size:10.5px;letter-spacing:.06em;text-transform:uppercase;color:#9a9aa2}
+.fx-up .nm{font-size:14px;font-weight:500;letter-spacing:-.01em}
+.fx-up .cnt{margin-left:auto;font:11px ui-monospace,Menlo,monospace;color:#9a9aa2}
 .fx-act .row{display:flex;gap:7px;align-items:center;flex-wrap:wrap}
 .fx-act select,.fx-act button{font:inherit;font-size:12.5px;padding:6px 10px;border-radius:7px;
   border:1px solid #ffffff24;background:#161618;color:#f5f5f7;cursor:pointer}
@@ -595,10 +603,39 @@ window.__factoryState = /*__FACTORY_STATE__*/null;
     }).join("");
   }
 
+  /* Up to the story. A subtask is a piece of something, and the drawer showed
+     no way back to the whole — you had to remember which story it belonged to
+     and find it on the board again. */
+  function upToStory(drawer, t) {
+    var cards = (window.__factoryState || {}).cards || [];
+    var parent = cards.filter(function (c) { return c.id === t.parent; })[0];
+    if (!parent) return;
+    var sibs = cards.filter(function (c) {
+      return c.parent === parent.id && c.type !== "story";
+    }).length;
+    var up = document.createElement("button");
+    up.type = "button";
+    up.className = "fx-up";
+    up.innerHTML = '<span class="arr">‹</span><span>'
+      + '<span class="lbl">Story</span><br><span class="nm">' + parent.title + "</span></span>"
+      + '<span class="cnt">' + sibs + " task" + (sibs === 1 ? "" : "s") + "</span>";
+    up.onclick = function () {
+      // The app opens a card by clicking its row on the board; the drawer has
+      // no public way in. Closing and clicking the story's row is the honest
+      // route rather than reaching into React's state.
+      var link = [].slice.call(document.querySelectorAll(".card-key, .req-row-link code"))
+        .filter(function (el) { return el.textContent.trim() === parent.key; })[0];
+      if (link) { link.click(); return; }
+      location.href = "/board" + location.search + "#" + parent.key;
+    };
+    drawer.appendChild(up);
+  }
+
   function build(drawer, key) {
     var t = task(key);
     if (t && t.type === "story") { story(drawer, t); return; }
     if (!t) return;
+    upToStory(drawer, t);
     var box = document.createElement("div");
     box.className = "fx-act";
     box.dataset.key = key;

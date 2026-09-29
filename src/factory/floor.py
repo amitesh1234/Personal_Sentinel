@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import re
 import time
+import zlib
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -176,6 +177,21 @@ def _desk(task: dict[str, Any]) -> str:
     return ALIASES.get(who, who)
 
 
+def _story_id(slug: str) -> int:
+    """A stable number for a story, from its slug.
+
+    The app keys every card on a numeric id and every subtask on its parent's,
+    so this number IS the link between them. It used `hash()` — which Python
+    randomises per process — so every restart of the server renamed every
+    story and repointed every child. RAG-922 became RAG-644 between two
+    restarts of this one.
+
+    crc32 is deterministic across processes and machines. The range stays
+    100-999 so a story id can never collide with a four-digit task number.
+    """
+    return zlib.crc32(slug.encode()) % 900 + 100
+
+
 def _num(task_id: str) -> int:
     digits = "".join(ch for ch in str(task_id) if ch.isdigit())
     return int(digits) if digits else 0
@@ -310,7 +326,7 @@ def _cards(state: dict[str, Any], project: dict[str, Any]) -> list[dict[str, Any
     """Stories and tasks as the app's flat issue list."""
     out: list[dict[str, Any]] = []
     for story in state.get("stories", []):
-        sid = abs(hash(story["slug"])) % 900 + 100
+        sid = _story_id(story["slug"])
         out.append({
             "id": sid, "key": f"{project['key']}-{sid}", "projectId": project["id"],
             "type": "story", "parent": None, "title": story.get("title") or story["slug"],
