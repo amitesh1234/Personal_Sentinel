@@ -288,3 +288,26 @@ def test_a_board_survives_an_unwritable_index(tmp_path: Path) -> None:
         assert got["stories"][0]["tasks"], "tasks vanished with the cache"
     finally:
         os.chmod(db.parent, 0o755)
+
+
+def test_a_scaffolded_project_carries_the_machine(tmp_path: Path) -> None:
+    """checks.sh is byte-identical in every repo and factory.conf is not —
+    that is the whole design, and nothing actually copied it.
+
+    A scaffolded project had the directories and none of the scripts, so the
+    first thing run.sh did in a new project was fail to exist.
+    """
+    home = Path(projects.create("Machined", self_repo=REPO, root=tmp_path)["path"])
+    for f in ("checks.sh", "ralph.sh", "qa.sh", "run.sh"):
+        assert (home / f).is_file(), f"{f} did not ship with the project"
+        assert (home / f).stat().st_mode & 0o111, f"{f} is not executable"
+    for f in ("scripts/lib.sh", "scripts/product-owned.txt", "scripts/qa-owned.txt",
+              "lib/notify.sh", ".agents/roles/work.md", ".agents/roles/qa.md",
+              "setup/stamp-worktree.sh"):
+        assert (home / f).is_file(), f"{f} did not ship with the project"
+
+
+def test_the_shipped_oracle_is_byte_identical(tmp_path: Path) -> None:
+    """One oracle, many projects. A copy that drifts is a second oracle."""
+    home = Path(projects.create("Identical", self_repo=REPO, root=tmp_path)["path"])
+    assert (home / "checks.sh").read_bytes() == (REPO / "checks.sh").read_bytes()

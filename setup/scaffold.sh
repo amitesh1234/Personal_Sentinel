@@ -102,6 +102,37 @@ SOFT_TOKENS=350000
 MAX_REVIEW_CYCLES=3
 CONF
 
+# --- the machine ------------------------------------------------------
+# checks.sh is byte-identical in every repo and factory.conf is not; that is
+# the whole design, and until now nothing actually copied it. A scaffolded
+# project had the directories and none of the scripts, so the first thing
+# run.sh did in a new project was fail to exist.
+#
+# Copied from THIS factory — the one the script was invoked from — because a
+# project must carry its own machine. A project that reached back into
+# another repo to find checks.sh would break the moment that repo moved, and
+# would make "the oracle ran" mean "some oracle, somewhere, ran".
+FACTORY="$(cd "$(dirname "$0")/.." && pwd)"
+if [ "$FACTORY" != "$(pwd)" ]; then
+  for f in checks.sh ralph.sh qa.sh run.sh; do
+    [ -f "$FACTORY/$f" ] && install -m 0755 "$FACTORY/$f" "./$f"
+  done
+  for f in "$FACTORY"/scripts/*.sh "$FACTORY"/scripts/*.txt; do
+    [ -f "$f" ] || continue
+    case "$f" in *.sh) install -m 0755 "$f" "scripts/$(basename "$f")" ;;
+                 *)    install -m 0644 "$f" "scripts/$(basename "$f")" ;;
+    esac
+  done
+  for f in "$FACTORY"/lib/*.sh "$FACTORY"/hooks/* "$FACTORY"/.agents/roles/*.md; do
+    [ -f "$f" ] || continue
+    d="${f#"$FACTORY"/}"
+    mkdir -p "$(dirname "$d")"
+    install -m 0755 "$f" "$d"
+  done
+  install -m 0755 "$FACTORY/setup/stamp-worktree.sh" setup/stamp-worktree.sh
+  echo "  installed the machine from $FACTORY"
+fi
+
 # --- ownership source of truth ----------------------------------------
 # ONE list. setup/10-ownership.sh chowns from it; gate 8 builds its
 # forbidden-path regex from it. They cannot drift because there is one list.
