@@ -64,6 +64,14 @@ ASSIGN_PREFIX = "[ASSIGN]"
 #: again and pressing it a second time appears to do nothing.
 START_NOTE = "start requested from the board"
 
+#: Written by merge-task.sh when a task lands on its story branch. The board
+#: reads the repo's checked-out branch — `main` — so it cannot see a merge
+#: into `story/…` by looking at files: every file on main is unchanged and the
+#: feature branch still exists. Journaling it is how a decision with no
+#: observable trace becomes visible, the same argument the assignment journal
+#: makes.
+MERGED_PREFIX = "[MERGED]"
+
 __all__ = [
     "ASSIGN_PREFIX",
     "DEFAULT_DB_PATH",
@@ -496,6 +504,7 @@ def _scan_tasks(repo: Path) -> list[dict[str, Any]]:
         review_path = _live_review(repo, number)
         cycles, verdict = _review_state(review_path)
         requested = _start_requested(review_path)
+        landed = _has_landed(review_path)
         log = _task_log(repo, number)
         branch = f"feature/CARD-{number}"
         on_a_branch = branch in branches
@@ -507,6 +516,7 @@ def _scan_tasks(repo: Path) -> list[dict[str, Any]]:
             on_a_branch=on_a_branch,
             max_cycles=max_cycles,
             requested=requested,
+            landed=landed,
         )
         rows.append(
             {
@@ -622,6 +632,17 @@ def _live_review(repo: Path, number: str) -> Path:
     return best
 
 
+def _has_landed(review: Path) -> bool:
+    """Has this task been merged into its story branch?"""
+    try:
+        return any(
+            line.startswith(MERGED_PREFIX)
+            for line in review.read_text(encoding="utf-8", errors="replace").splitlines()
+        )
+    except OSError:
+        return False
+
+
 def _start_requested(review: Path) -> bool:
     """Has a human asked for this task to start?
 
@@ -643,6 +664,7 @@ def _derive_status(
     on_a_branch: bool,
     max_cycles: int,
     requested: bool = False,
+    landed: bool = False,
 ) -> str:
     """Derive a task's status from observable state, in strict precedence.
 
@@ -653,6 +675,11 @@ def _derive_status(
     """
     if log_status == "merged":
         return "merged"
+    # Landed on its story branch, waiting on the human to take the story to
+    # main. Ranked above the cycle cap and the verdicts because it is later
+    # than all of them: the argument is over.
+    if landed:
+        return "landed"
     if review_cycles >= max_cycles:
         return "blocked"
     if verdict is not None:

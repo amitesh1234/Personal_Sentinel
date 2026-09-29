@@ -39,6 +39,7 @@ PROJECT = {"id": "factory", "key": "FAC", "name": "Factory"}
 DISPLAY = {
     "draft": "idle",
     "queued": "idle",
+    "landed": "idle",
     "working": "working",
     "defect": "working",
     "review": "verifying",
@@ -53,6 +54,7 @@ ISSUE_STATUS = {
     "working": "working",
     "defect": "working",
     "review": "review",
+    "landed": "review",
     "blocked": "stopped",
     "merged": "completed",
 }
@@ -102,6 +104,8 @@ NEXT_ACTION = {
     "working": (None, None, "The worker has it. Nothing for you until it stops or asks."),
     "defect": (None, None, "QA sent it back. Back with the worker."),
     "review": (None, None, "With QA. It comes back to you as [READY] or [DEFECT]."),
+    "landed": (None, None,
+               "Merged into its story branch. Waiting on you to take the story to main."),
     "blocked": ("answer", "Answer", "Stopped and waiting on you."),
     "merged": (None, None, "Merged."),
 }

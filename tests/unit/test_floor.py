@@ -1017,3 +1017,44 @@ def test_one_unreadable_project_does_not_empty_the_office(tmp_path: Path) -> Non
     assert crew_everywhere(ghost) == [] or all(
         d["count"] == 0 for d in crew_everywhere(ghost)
     )
+
+
+def test_a_task_waiting_on_you_sits_on_your_desk(tmp_path: Path) -> None:
+    """Merged into its story, it is yours — not the worker's.
+
+    A merge into `story/…` leaves no observable trace on the checked-out
+    branch: every file on main is unchanged and the feature branch still
+    exists. So the task kept reading `working` on the worker's desk while the
+    worker had nothing left to do with it.
+    """
+    from factory import intake, projects
+    from factory.board import MERGED_PREFIX
+
+    home = Path(projects.create("Landed", self_repo=REPO, root=tmp_path)["path"])
+    intake.create_story(home, "Login")
+    intake.add_requirements(home, "login", ["WHEN a THE SYSTEM SHALL b"])
+    intake.create_task(home, "login", "A task", claims=["REQ-001"])
+
+    (home / "review").mkdir(exist_ok=True)
+    (home / "review" / "0001.md").write_text(
+        "[ASSIGN] work cycle=0 :: start requested from the board\n"
+        "[ASSIGN] human :: merged by the tech lead; awaiting the human merge to main\n"
+        f"{MERGED_PREFIX} story/login\n",
+        encoding="utf-8",
+    )
+    snap = floor_state(home, state(home))
+    card = next(c for c in snap["cards"] if c["type"] != "story")
+    assert card["status"] == "review"
+    assert card["assignee"]["kind"] == "human", "still on the worker's desk"
+    assert "Waiting on you" in card["nextWhy"]
+    assert card["id"] in {a["card"] for a in snap["attention"]}
+
+
+def test_landed_outranks_an_open_argument(tmp_path: Path) -> None:
+    """The merge is later than any verdict — the argument is over."""
+    from factory.board import _derive_status
+
+    assert _derive_status(
+        log_status="", review_cycles=2, verdict="[DEFECT:P1] x",
+        on_a_branch=True, max_cycles=3, landed=True,
+    ) == "landed"
