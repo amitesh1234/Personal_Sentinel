@@ -105,7 +105,20 @@ pytest "$ACCEPT_DIR" -q "${DESELECT[@]+"${DESELECT[@]}"}" || fail "acceptance te
 #    A quarantined test does NOT count as coverage: gate 5 skipped it, so the
 #    requirement has zero executed verification and "covered" would be a lie.
 # ---------------------------------------------------------------------------
+# FACTORY_PHASE=worker skips this gate, and ONLY this gate.
+#
+# The tech worker cannot write tests/acceptance/ — QA does, during the pair's
+# loop. If coverage were checked inside `while ! ./checks.sh`, the worker
+# would burn every iteration failing a gate it is forbidden to satisfy.
+#
+# This changes when the WORKER stops looping. It never changes what counts as
+# mergeable: run.sh runs this script with no phase at task exit, and that run
+# is the one that decides.
 step "6  REQ-ID coverage"
+if [ "${FACTORY_PHASE:-}" = worker ]; then
+  echo "  skip worker phase — QA writes the acceptance tests; checked at task exit"
+  CARD_REQS=""
+fi
 for r in $CARD_REQS; do
   # --include restricts the search to real test sources. Without it a stale
   # __pycache__/*.pyc from a since-deleted test satisfies the gate, and a
@@ -150,6 +163,23 @@ else
   # the agent only commits once the oracle passes — which it cannot do until
   # the gate sees the work.
   changed="$( { git diff --name-only "$BASE"; git diff --name-only --cached "$BASE"; } | sort -u )"
+  # Two lists, because the answer depends on who is asking.
+  #
+  # The WORKER may touch neither product's paths nor QA's: tests/acceptance/
+  # and review/ are the test it is graded by and the verdict on it, and the
+  # cheapest route to green is editing one of them. This is the only window in
+  # which the worker could do that, so it is the only phase where QA's paths
+  # are forbidden.
+  #
+  # At TASK EXIT the diff legitimately contains QA's work — it wrote the
+  # acceptance tests and its own review — so only product's paths are
+  # forbidden. Nothing here ever lets the worker write them; it changes which
+  # of the two lists applies to the diff being judged.
+  forbidden="$(cat scripts/product-owned.txt)"
+  if [ "${FACTORY_PHASE:-}" = worker ] && [ -f scripts/qa-owned.txt ]; then
+    forbidden="$forbidden
+$(cat scripts/qa-owned.txt)"
+  fi
   viol=""
   while IFS= read -r owned; do
     [ -n "$owned" ] || continue
@@ -158,7 +188,7 @@ else
       [ -n "$f" ] || continue
       case "$f" in "$owned"*) viol="$viol  $f (owned: $owned)"$'\n';; esac
     done <<< "$changed"
-  done < scripts/product-owned.txt
+  done <<< "$forbidden"
   if [ -n "$viol" ]; then
     echo "FAIL: this task modified paths it does not own:" >&2
     printf '%s' "$viol" >&2

@@ -4,7 +4,7 @@ title: The project layer
 description: A project is a directory with a factory.conf; discovery reads the disk, never a registry.
 tags: [projects, board, api, phase-2]
 resource: src/factory/projects.py
-timestamp: 2026-09-24T12:41:08+00:00
+timestamp: 2026-09-29T05:59:30+00:00
 ---
 
 # The project layer

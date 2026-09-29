@@ -88,6 +88,10 @@ done_count() { local n; n=$(grep -c '^- \[[xX]\]' STATUS.md 2>/dev/null); echo "
 prev_done=$(done_count)
 prev_head=$(git rev-parse HEAD 2>/dev/null || echo none)
 
+# The worker's own gates. Gate 6 wants acceptance tests, which only QA may
+# write — see the note on it in checks.sh. The full oracle runs at task exit.
+export FACTORY_PHASE=worker
+
 while ! ./checks.sh >>"$LOG" 2>&1; do
 
   # B9 — status-lint runs BEFORE the round, not after. Without it nothing

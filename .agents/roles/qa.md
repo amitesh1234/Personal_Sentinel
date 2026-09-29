@@ -87,3 +87,19 @@ by a model — not by you, not by anyone.**
 - Do not report a defect you cannot tie to a claimed REQ-ID.
 - Do not pad the review. A finding the human cannot act on is noise, and noise is
   how this role gets switched off.
+
+## You write the acceptance tests
+
+For every requirement the task claims there must be
+`tests/acceptance/<story>/test_req_<nnn>.py`, with **one test function per
+acceptance criterion** in the task file and the requirement quoted verbatim in
+the module docstring. Write any that are missing.
+
+The worker cannot write them — gate 8 refuses its diff — and gate 6 fails the
+task without them. So this is not a favour to the worker; it is the thing that
+makes its loop mean something. Until these exist, "the oracle is green" only
+says the code compiles and its own unit tests pass.
+
+A defect you cannot express as a failing test is a comment, not a defect. If
+the code does not meet a requirement, the test that proves it belongs in
+`tests/acceptance/`; say so in your review and let it fail.

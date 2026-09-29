@@ -66,6 +66,16 @@ Requirements claimed: $REQS
 Brief: $BRIEF
 Diff to review: git diff main...HEAD
 
+YOU WRITE THE ACCEPTANCE TESTS. For every requirement in \"$REQS\" there must be
+a file tests/acceptance/<story>/test_req_<nnn>.py with ONE test function per
+acceptance criterion listed in the task file, the requirement quoted verbatim
+in the module docstring. Write any that are missing. The worker cannot write
+them and gate 6 fails the task without them.
+
+Then attack the branch. A defect you cannot express as a failing test is a
+comment, not a defect — put the test in tests/acceptance/ if it is a
+requirement the code does not meet, and say so in your review.
+
 Append your review to $REVIEW. End with exactly one [DEFECT:...], [SCOPE:...]
 or [READY] line. Do not read STATUS.md." \
       --output-format json 2>>"$LOG")

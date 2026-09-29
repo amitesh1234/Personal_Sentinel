@@ -1,6 +1,5 @@
 requirements/
 tasks/
-tests/acceptance/
 logs/product/
 docs/
 scripts/

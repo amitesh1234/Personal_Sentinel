@@ -128,9 +128,9 @@ CAPABILITIES: dict[str, dict[str, list[str]]] = {
                    "Merge"],
     },
     "qa-exec": {
-        "can": ["Runs the branch and tries to break it", "Comments [DEFECT] or [READY]",
-                "Closes a card"],
-        "cannot": ["Write anything on disk", "Fix what it finds", "Merge"],
+        "can": ["Writes the acceptance tests", "Runs the branch and tries to break it",
+                "Comments [DEFECT] or [READY]", "Closes a card"],
+        "cannot": ["Write src/", "Fix what it finds", "Merge"],
     },
     "spec": {
         "can": ["Writes requirements/ and tasks/", "Writes acceptance tests",
@@ -138,13 +138,15 @@ CAPABILITIES: dict[str, dict[str, list[str]]] = {
         "cannot": ["Write src/", "Run the loop", "Merge"],
     },
     "techlead": {
-        "can": ["Splits a story into cards", "Reviews a pull request",
-                "Merges a card into its story branch"],
-        "cannot": ["Write src/", "Merge to main"],
+        "can": ["Breaks a story into tasks",
+                "Defines each task's requirements and criteria",
+                "Merges a task into its story branch"],
+        "cannot": ["Write src/", "Do a worker's task", "Merge to main"],
     },
     "qa-design": {
-        "can": ["Writes the acceptance tests", "Sets the review bar"],
-        "cannot": ["Read src/ before writing tests", "Advance any card"],
+        "can": ["Defines story acceptance criteria", "Checks nothing is untested",
+                "Sets the review bar"],
+        "cannot": ["Write code", "Do a worker's task", "Advance any card"],
     },
 }
 

@@ -67,7 +67,16 @@ $(grep -E '^\[(DEFECT|READY|SCOPE)' "$REVIEW" | tail -4)"
   hand_to qa "$cycle" "verifying (cycle $((cycle + 1)))"
   ./qa.sh "$ID"; rc=$?
   case "$rc" in
-    0) hand_to human "$cycle" "verified by QA, ready for your review and merge"
+    0)
+       # The task exit gate: the FULL oracle, with no phase set, so gate 6
+       # checks the acceptance tests QA has just written. The pair decides it
+       # is done; this decides whether it is mergeable, and the two are not
+       # the same question.
+       if ! ./checks.sh; then
+         notify failed "$ID: QA said [READY] but the oracle refuses the task"
+         echo "$ID: [READY] from QA, but checks.sh fails — not mergeable"; exit 1
+       fi
+       hand_to human "$cycle" "verified by QA, ready for your review and merge"
        echo "$ID: [READY] — yours"; exit 0 ;;
     3) echo "$ID: defect found, returning to the worker"; continue ;;
     2) echo "$ID: QA found the oracle red — the worker is not finished"; exit 1 ;;
