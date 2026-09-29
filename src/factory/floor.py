@@ -91,14 +91,19 @@ MOOD_COLOUR = {
 #: choice: the hand-offs belong to run.sh, which is the only thing that
 #: decides who acts next. A dropdown offering QA a task the worker has not
 #: started is offering a move the factory will not honour.
+#: Keyed on the FACTORY's status, not the app's. The app has no word for
+#: `defect`, so it renders one as `working` — and a task on its second
+#: argument with QA then looks identical to one nobody has reviewed. The
+#: distinction matters because three cycles is when it escalates to you, so
+#: the explanation is written from the status that still knows the difference.
 NEXT_ACTION = {
     "draft": ("start", "Start", "Nothing has begun. This queues it for the worker."),
-    "submitted": (None, None, "Queued. The orchestrator picks it up; nothing for you until it does."),
+    "queued": (None, None, "Queued. The orchestrator picks it up; nothing for you until it does."),
     "working": (None, None, "The worker has it. Nothing for you until it stops or asks."),
+    "defect": (None, None, "QA sent it back. Back with the worker."),
     "review": (None, None, "With QA. It comes back to you as [READY] or [DEFECT]."),
-    "stopped": ("answer", "Answer", "Stopped and waiting on you."),
-    "failed": ("answer", "Answer", "It stopped. Read the thread, then answer."),
-    "completed": (None, None, "Merged."),
+    "blocked": ("answer", "Answer", "Stopped and waiting on you."),
+    "merged": (None, None, "Merged."),
 }
 
 #: assignee id -> how the app names the desk.
@@ -265,6 +270,19 @@ def _requirements(repo: Path, cards: list[dict[str, Any]]) -> list[dict[str, Any
     return out
 
 
+def _next_step(status: str, cycles: int, cap: int) -> dict[str, Any]:
+    """The one legal move, and why — with the escalation clock made visible.
+
+    A task sent back by QA is still `working` to the app. Saying which cycle
+    it is on is the only place the count of arguments-so-far appears at all,
+    and it is the number that decides when this lands on a human.
+    """
+    action, label, why = NEXT_ACTION.get(status, (None, None, ""))
+    if status == "defect" and cycles:
+        why = f"QA sent it back — cycle {cycles} of {cap}. At {cap} it comes to you."
+    return {"nextAction": action, "nextLabel": label, "nextWhy": why}
+
+
 def _card_acceptance(card: dict[str, Any], reqs_tested: dict[str, bool]) -> list[dict[str, Any]]:
     """One line per claimed REQ-ID: does its acceptance test pass?
 
@@ -331,9 +349,8 @@ def _cards(state: dict[str, Any], project: dict[str, Any]) -> list[dict[str, Any
                 "ageMinutes": _age_minutes(t.get("path")),
                 "url": f"#{project['key']}-{n}",
                 # The single legal move from here, decided on the server.
-                "nextAction": NEXT_ACTION.get(status, (None, None, ""))[0],
-                "nextLabel": NEXT_ACTION.get(status, (None, None, ""))[1],
-                "nextWhy": NEXT_ACTION.get(status, (None, None, ""))[2],
+                **_next_step(str(t.get("status")), int(t.get("review_cycles") or 0),
+                             int(state.get("max_review_cycles") or 3)),
             })
     return out
 

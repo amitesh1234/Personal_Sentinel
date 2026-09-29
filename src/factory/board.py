@@ -296,9 +296,14 @@ def _stale(repo: Path, db_path: Path) -> bool:
     candidates: list[Path] = [
         *(repo / "tasks").glob("*/*.md"),
         *(repo / "requirements").glob("*.md"),
-        *(repo / "review").glob("*.md"),
         *(repo / "logs" / "tasks").glob("*.md"),
     ]
+    # Reviews from EVERY checkout, not just this one. A task in flight has its
+    # review written in the worker's worktree, so watching only the repo's copy
+    # left the index certain it was current while the verdict it reports had
+    # already changed — a board stuck at `working` through an entire review.
+    for tree in worktrees(repo):
+        candidates.extend((tree / "review").glob("*.md"))
     if git_dir is not None:
         # Branch existence decides a task's status, so the ref store is an
         # input like any other.
@@ -488,7 +493,7 @@ def _scan_tasks(repo: Path) -> list[dict[str, Any]]:
         _require(frontmatter, ("task", "story", "title"), path)
 
         number = _card_number(frontmatter["task"])
-        review_path = repo / "review" / f"{number}.md"
+        review_path = _live_review(repo, number)
         cycles, verdict = _review_state(review_path)
         requested = _start_requested(review_path)
         log = _task_log(repo, number)
@@ -568,6 +573,55 @@ def _review_state(path: Path) -> tuple[int, str | None]:
 # --- derivation -------------------------------------------------------------
 
 
+def worktrees(repo: Path) -> list[Path]:
+    """Every checkout sharing this repo's history, the repo itself first.
+
+    The loop runs in a worktree under the worker's own home, so a task in
+    flight writes its review THERE. Reading only the repo's copy meant the
+    board never saw a verdict until the branch merged — a task sat at
+    `working` through its entire review, including after QA had failed it.
+
+    Read from the ref store rather than by running `git worktree list`:
+    `<git-dir>/worktrees/<name>/gitdir` holds each checkout's `.git` path.
+    """
+    out = [repo]
+    git_dir = _git_common_dir(repo)
+    if git_dir is None:
+        return out
+    base = git_dir / "worktrees"
+    try:
+        entries = sorted(base.iterdir()) if base.is_dir() else []
+    except OSError:
+        return out
+    for entry in entries:
+        try:
+            path = Path((entry / "gitdir").read_text(encoding="utf-8").strip()).parent
+            if path.is_dir():
+                out.append(path)
+        except OSError:
+            continue
+    return out
+
+
+def _live_review(repo: Path, number: str) -> Path:
+    """The newest copy of a task's review thread, wherever it is being written.
+
+    The worktree's copy wins while the task is in flight; the repo's is what
+    remains once it merges.
+    """
+    best = repo / "review" / f"{number}.md"
+    newest = -1.0
+    for tree in worktrees(repo):
+        candidate = tree / "review" / f"{number}.md"
+        try:
+            stamp = candidate.stat().st_mtime
+        except OSError:
+            continue
+        if stamp > newest:
+            newest, best = stamp, candidate
+    return best
+
+
 def _start_requested(review: Path) -> bool:
     """Has a human asked for this task to start?
 
@@ -623,7 +677,10 @@ def _journaled_assignee(repo: Path, number: str) -> str | None:
     what the thread reads like to a human, which is the point of journaling
     it rather than keeping a field somewhere.
     """
-    review = repo / "review" / f"{number}.md"
+    # Same as the status: the live copy is in the worktree while the task is
+    # in flight, so an assignment QA or the orchestrator made mid-task would
+    # otherwise be invisible until merge.
+    review = _live_review(repo, number)
     if not review.is_file():
         return None
     try:

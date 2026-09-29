@@ -506,7 +506,10 @@ def test_the_face_is_dom_never_painted() -> None:
 def test_every_status_says_what_may_happen_next(snapshot: dict[str, Any]) -> None:
     """A status with no entry silently offers nothing and explains nothing."""
     from factory.floor import ISSUE_STATUS, NEXT_ACTION
-    for status in set(ISSUE_STATUS.values()):
+    # Keyed on the FACTORY's statuses now, not the app's. The app has no word
+    # for `defect` and renders one as `working`, which made a task on its
+    # second argument with QA indistinguishable from one nobody had reviewed.
+    for status in set(ISSUE_STATUS):
         assert status in NEXT_ACTION, f"no next action defined for {status!r}"
     for card in snapshot["cards"]:
         if card["type"] == "story":
@@ -941,3 +944,20 @@ def test_every_write_from_the_drawer_carries_the_project() -> None:
     block = re.search(r'ACTIONS_JS = """(.*?)"""', src, re.DOTALL).group(1)
     assert "var q = location.search;" in block, "post() drops the project"
     assert 'url += q' in block
+
+
+def test_a_returned_task_says_which_cycle_it_is_on(tmp_path: Path) -> None:
+    """Three cycles is when it escalates to a human, and the app cannot show it.
+
+    `defect` maps to `working` in the app's vocabulary, so the count of
+    arguments so far appears nowhere else on the screen.
+    """
+    from factory.floor import _next_step
+
+    step = _next_step("defect", 2, 3)
+    assert step["nextAction"] is None
+    assert "cycle 2 of 3" in step["nextWhy"]
+    assert "comes to you" in step["nextWhy"]
+
+    first = _next_step("working", 0, 3)
+    assert "cycle" not in first["nextWhy"], "a first pass must not claim an argument"
