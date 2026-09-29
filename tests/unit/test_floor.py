@@ -714,11 +714,18 @@ def test_switching_project_is_only_the_url() -> None:
         assert sink not in block, f"the sidebar remembers the project in {sink}"
 
 
-def test_the_sidebar_is_hidden_on_the_office() -> None:
-    """The office is a picture of a floor; a nav down its side crops it."""
+def test_the_sidebar_is_reachable_from_every_view() -> None:
+    """The office is the page you land on.
+
+    Hiding the switcher there meant arriving at whichever project is the
+    default — the factory, usually empty — with three idle desks and no way
+    to reach the project doing the work except by editing the URL.
+    """
     src = (REPO / "scripts" / "install-office-app.py").read_text(encoding="utf-8")
     block = re.search(r'SIDEBAR_JS = """(.*?)"""', src, re.DOTALL).group(1)
-    assert "pixel-scene" in block, "the sidebar does not know when it is on the office"
+    assert "function office() { return false; }" in block, (
+        "the sidebar hides itself on some view"
+    )
 
 
 def test_each_project_serves_its_own_board(tmp_path: Path, monkeypatch) -> None:

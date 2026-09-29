@@ -88,15 +88,16 @@ state.body.children = [];
 fired();
 check("sidebar comes back after being detached", sidebarPresent());
 
-// 4. Switch to the office: it should get out of the way.
+// 4. The office is the page you land on, so the switcher must survive it —
+//    otherwise you arrive at the default project with no way to leave it.
 state.scene = true;
 fired();
-check("sidebar removes itself on the office", !sidebarPresent());
+check("sidebar stays on the office", sidebarPresent());
 
-// 5. Back to the board: it returns.
+// 5. And back.
 state.scene = false;
 fired();
-check("sidebar returns when leaving the office", sidebarPresent());
+check("sidebar stays when leaving the office", sidebarPresent());
 
 let bad = 0;
 for (const [name, ok] of results) {
