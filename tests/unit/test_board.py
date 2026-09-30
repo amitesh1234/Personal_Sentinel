@@ -700,3 +700,24 @@ def test_the_stamper_normalises_a_bare_number() -> None:
         "the stamper uses the id verbatim, so a bare number makes a branch "
         "board.py will never find"
     )
+
+
+def test_a_scope_finding_stops_with_a_human_not_the_worker() -> None:
+    """qa.sh routes [SCOPE] to a human: there is nothing for the worker to do
+    with "no task owns this wiring". The card fell through to `working`, so
+    the board said the worker had it while the attention list — reading the
+    same journal — called it P1 input-required."""
+    from factory.board import _derive_status
+    got = _derive_status(
+        log_status="open", review_cycles=1, verdict="[SCOPE:P1:REQ-002] who owns this?",
+        on_a_branch=True, max_cycles=3,
+    )
+    assert got == "blocked", got
+
+
+def test_a_defect_still_goes_back_to_the_worker() -> None:
+    from factory.board import _derive_status
+    assert _derive_status(
+        log_status="open", review_cycles=1, verdict="[DEFECT:P1:REQ-002] wrong",
+        on_a_branch=True, max_cycles=3,
+    ) == "defect"

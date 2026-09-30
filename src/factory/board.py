@@ -687,6 +687,14 @@ def _derive_status(
     if verdict is not None:
         if verdict.startswith(_READY_PREFIX):
             return "review"
+        # A scope finding is a question about the requirement, and qa.sh routes
+        # it to a human rather than back to the worker — there is nothing for
+        # the worker to do with "no card owns this wiring". Without this the
+        # card fell through to `working` and the board said the worker had it
+        # while the attention list, reading the same journal, called it P1
+        # input-required. Two answers from one file is worse than either.
+        if verdict.startswith(_SCOPE_PREFIX):
+            return "blocked"
         if verdict.startswith(_DEFECT_PREFIX):
             return "defect"
     if on_a_branch:
