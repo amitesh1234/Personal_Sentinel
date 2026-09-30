@@ -83,3 +83,35 @@ def test_extraction_still_covers_a_verdict_with_no_ask(tmp_path: Path) -> None:
     )
     rows = thread(tmp_path, "0003")
     assert rows[0]["ask"].startswith("Wire it or do not."), rows[0]["ask"]
+
+
+# --- which part of the floor a card is on ---------------------------------
+def test_a_department_is_one_the_app_knows() -> None:
+    """This said 'delivery' for three statuses, which is a Unix user. floor.py
+    translated it and /api/board served it raw, so the same card was in two
+    departments depending which endpoint you asked."""
+    from factory.api import DEPARTMENT, ROLE_DEPARTMENT
+    known = {"product", "tech", "qa"}
+    assert set(DEPARTMENT.values()) <= known, DEPARTMENT
+    assert set(ROLE_DEPARTMENT.values()) <= known, ROLE_DEPARTMENT
+
+
+def test_a_card_waiting_on_a_human_stays_with_the_desk_that_sent_it_up() -> None:
+    """blocked and landed mean a human holds it, and the human is not a
+    department. Mapping both to product put a task QA had just reviewed in
+    product's column — not where the work is, nor who last touched it."""
+    from factory.api import _department
+    assert _department("blocked", "qa-exec") == "qa"
+    assert _department("landed", "work") == "tech"
+
+
+def test_an_unknown_desk_falls_back_rather_than_inventing_a_department() -> None:
+    from factory.api import _department
+    assert _department("blocked", "") == "product"
+    assert _department("landed", "human") == "product"
+
+
+def test_a_status_that_knows_its_department_still_wins() -> None:
+    from factory.api import _department
+    assert _department("review", "work") == "qa", "status beats the stale assignee"
+    assert _department("working", "qa-exec") == "tech"

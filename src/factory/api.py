@@ -59,16 +59,41 @@ ANDON: dict[str, str] = {
     "merged": "off",
 }
 
-#: Which department owns a card at each status, for colour and grouping.
+#: Which department a card sits in at each status, for colour and grouping.
+#:
+#: Only the three the app knows. This said "delivery" for three statuses, which
+#: is a Unix user and not a department at all — floor.py quietly translated it
+#: and /api/board served the untranslated word, so the same card was in two
+#: departments depending on which endpoint you asked.
 DEPARTMENT: dict[str, str] = {
     "draft": "product",
-    "queued": "delivery",
-    "working": "delivery",
-    "defect": "delivery",
+    "queued": "tech",
+    "working": "tech",
+    "defect": "tech",
     "review": "qa",
-    "blocked": "product",
     "merged": "product",
 }
+
+#: Where a desk sits. Used when the status alone cannot say.
+ROLE_DEPARTMENT: dict[str, str] = {"work": "tech", "qa-exec": "qa", "spec": "product"}
+
+
+def _department(status: str, assignee: str) -> str:
+    """Which part of the floor a card is on.
+
+    `blocked` and `landed` mean a human holds it, and the human is not a
+    department — the app knows product, tech and qa and nothing else. Mapping
+    them both to "product" put a task QA had just reviewed and sent up in
+    product's column, which is not where the work is or who last touched it.
+
+    So when the status cannot say, the last desk to hold the card does. That is
+    the hand-off a person is actually following: QA raised the question, so the
+    card stays QA's until someone moves it.
+    """
+    known = DEPARTMENT.get(status)
+    if known:
+        return known
+    return ROLE_DEPARTMENT.get(assignee, "product")
 
 
 def _pressure(task: dict[str, Any], max_cycles: int) -> float:
@@ -112,7 +137,7 @@ def state(repo: Path | None = None, db_path: Path | None = None) -> dict[str, An
             task["assignee"] = ALIASES.get(str(task.get("assignee")), task.get("assignee"))
             status = str(task.get("status") or "draft")
             task["andon"] = ANDON.get(status, "off")
-            task["department"] = DEPARTMENT.get(status, "product")
+            task["department"] = _department(status, str(task.get("assignee") or ""))
             task["pressure"] = _pressure(task, max_cycles)
             counts[status] = counts.get(status, 0) + 1
 
