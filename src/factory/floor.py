@@ -341,6 +341,22 @@ def _card_acceptance(card: dict[str, Any], reqs_tested: dict[str, bool]) -> list
     return out
 
 
+def _task_progress(project: dict[str, Any], task: dict[str, Any]) -> dict[str, Any] | None:
+    """Round progress for one task, or None when there is nothing honest to say.
+
+    `path` is absent whenever a project dict is built from something other than
+    a real checkout, so it is asked for rather than assumed — a KeyError here
+    would take down the whole board to decorate one card.
+    """
+    if str(task.get("status")) not in IN_FLIGHT:
+        return None
+    where = project.get("path")
+    if not where:
+        return None
+    repo = Path(where)
+    return _progress(repo, str(task.get("id")), _max_iter(repo))
+
+
 def _cards(state: dict[str, Any], project: dict[str, Any]) -> list[dict[str, Any]]:
     """Stories and tasks as the app's flat issue list."""
     out: list[dict[str, Any]] = []
@@ -387,6 +403,9 @@ def _cards(state: dict[str, Any], project: dict[str, Any]) -> list[dict[str, Any
                 "lastSignal": None,
                 "ageMinutes": _age_minutes(t.get("path")),
                 "url": f"#{project['key']}-{n}",
+                # Coarse by nature: the loop writes at round boundaries, so
+                # this says which round rather than pretending to a live feed.
+                "progress": _task_progress(project, t),
                 # The single legal move from here, decided on the server.
                 **_next_step(str(t.get("status")), int(t.get("review_cycles") or 0),
                              int(state.get("max_review_cycles") or 3)),
@@ -549,6 +568,88 @@ def _session_log(repo: Path, task_id: str) -> Path | None:
             except OSError:
                 continue
     return newest
+
+
+_ROUND = re.compile(r"round (\d+)(?:\s*/\s*(\d+))?")
+_GATE = re.compile(r"\u2500\u2500\s*(\d+[a-z]?)\s+(.+?)\s*\u2500\u2500")
+_PEAK = re.compile(r"peak context (\d+) tokens \(soft cap (\d+)\)")
+_FAILING = re.compile(r"^FAIL: (.+)$", re.MULTILINE)
+#: The first gate's banner. Every round starts here, so it delimits passes.
+_GATE1 = re.compile(r"\u2500\u2500\s*1\s+build\s*\u2500\u2500")
+
+
+def _max_iter(repo: Path) -> int | None:
+    """``MAX_ITER`` from factory.conf — the loop's round cap.
+
+    Read rather than carried, for the reason board.py reads MAX_REVIEW_CYCLES
+    the same way: the cap is product-owned, and a second copy here would draw
+    "round 3 of 5" while the loop was working to a different number.
+    """
+    conf = repo / "factory.conf"
+    if not conf.is_file():
+        return None
+    for raw in conf.read_text(encoding="utf-8", errors="replace").splitlines():
+        line = raw.strip()
+        if line.startswith("MAX_ITER="):
+            value = line.split("=", 1)[1].split("#", 1)[0].strip().strip("\"'")
+            if value.isdigit():
+                return int(value)
+    return None
+
+
+#: Statuses where a round log describes what is happening rather than what
+#: happened. The log is append-only and outlives the work, so a merged task
+#: went on reporting the gate it failed on three rounds before it went green.
+IN_FLIGHT = frozenset({"queued", "working", "defect", "review"})
+
+
+def _progress(repo: Path, task_id: str, max_rounds: int | None = None) -> dict[str, Any] | None:
+    """How far into the loop a task has got, from the round log.
+
+    The loop writes at round boundaries, not continuously — a nine-minute
+    round produces nothing for eight of those minutes and then everything at
+    once. So this is honestly coarse, and says which round rather than
+    pretending to a live feed. It is still the difference between "the worker
+    has it" and "round 2 of 5, acceptance tests red".
+
+    Derived, never stored: the log is the loop's own output, so this cannot
+    disagree with what actually ran.
+    """
+    log = _session_log(repo, task_id)
+    if log is None:
+        return None
+    try:
+        text = log.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    if not text.strip():
+        return None
+
+    rounds = _ROUND.findall(text)
+    peaks = _PEAK.findall(text)
+    gates = _GATE.findall(text)
+    fails = _FAILING.findall(text)
+
+    # Only failures from the CURRENT pass count. checks.sh restarts at gate 1
+    # every round, so splitting on the last gate-1 banner gives exactly the
+    # most recent run of the oracle. Using the last FAIL anywhere in the file
+    # would have shown a card as failing on a gate it had since fixed — the
+    # log is append-only, so yesterday's red never goes away on its own.
+    last_pass = _GATE1.split(text)[-1]
+    current_fail = _FAILING.findall(last_pass)
+
+    cap = next((int(m) for _, m in reversed(rounds) if m), None)
+    out: dict[str, Any] = {
+        "round": int(rounds[-1][0]) if rounds else None,
+        "maxRounds": cap or max_rounds,
+        "gate": gates[-1][1].strip() if gates else None,
+        "failing": current_fail[-1].strip() if current_fail else None,
+        "lastFailure": fails[-1].strip() if fails else None,
+        "peakTokens": int(peaks[-1][0]) if peaks else None,
+        "softCap": int(peaks[-1][1]) if peaks else None,
+        "at": int(log.stat().st_mtime),
+    }
+    return out if any(v is not None for k, v in out.items() if k != "at") else None
 
 
 def _agents(repo: Path, state: dict[str, Any]) -> list[dict[str, Any]]:

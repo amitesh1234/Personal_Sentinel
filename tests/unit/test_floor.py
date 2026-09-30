@@ -1175,3 +1175,50 @@ def test_every_human_action_lands_the_task_on_the_human() -> None:
     assert acted, "no human action left to check"
     for status in acted:
         assert _owner(status, "work") == ASSIGNEE["human"], status
+
+
+# --- progress -------------------------------------------------------------
+def test_progress_reports_only_the_current_pass(tmp_path: Path) -> None:
+    """The round log is append-only, so a gate fixed two rounds ago is
+    history. Reading the last FAIL anywhere showed a green card as failing."""
+    from factory.floor import _progress
+    log = tmp_path / ".ralph" / "0007.log"
+    log.parent.mkdir(parents=True)
+    log.write_text(
+        "\u2500\u2500 1  build \u2500\u2500\n"
+        "\u2500\u2500 5  acceptance tests \u2500\u2500\nFAIL: acceptance tests\n"
+        "  round 1: peak context 1000 tokens (soft cap 350000)\n"
+        "\u2500\u2500 1  build \u2500\u2500\n"
+        "\u2500\u2500 8  path guard \u2500\u2500\n"
+        "  round 2: peak context 2000 tokens (soft cap 350000)\n",
+        encoding="utf-8",
+    )
+    got = _progress(tmp_path, "0007", 5)
+    assert got is not None
+    assert got["failing"] is None, "a failure from an earlier round is not state"
+    assert got["lastFailure"] == "acceptance tests", "the history is still available"
+    assert got["round"] == 2 and got["maxRounds"] == 5
+    assert got["peakTokens"] == 2000
+
+
+def test_progress_is_absent_when_there_is_no_log(tmp_path: Path) -> None:
+    from factory.floor import _progress
+    assert _progress(tmp_path, "0009") is None
+
+
+def test_a_finished_task_reports_no_progress() -> None:
+    """The log outlives the work. A merged task went on naming the gate it
+    failed on three rounds before it went green."""
+    from factory.floor import IN_FLIGHT
+    for done in ("landed", "merged", "draft", "blocked"):
+        assert done not in IN_FLIGHT, done
+    for live in ("queued", "working", "defect", "review"):
+        assert live in IN_FLIGHT, live
+
+
+def test_the_round_cap_is_read_from_the_conf_not_carried(tmp_path: Path) -> None:
+    """A second copy would draw 'round 3 of 5' while the loop worked to 8."""
+    from factory.floor import _max_iter
+    assert _max_iter(tmp_path) is None
+    (tmp_path / "factory.conf").write_text("MAX_ITER=8  # a cap\n", encoding="utf-8")
+    assert _max_iter(tmp_path) == 8

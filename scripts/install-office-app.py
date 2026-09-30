@@ -641,6 +641,9 @@ ACTIONS_JS = """<style>
 .fx-act .msg.bad{color:#ff8f7a}
 .fx-act .row input{padding:7px 9px;border-radius:7px;border:1px solid #ffffff24;
   background:#0f0f11;color:#f5f5f7;font:inherit;font-size:12.5px}
+.fx-prog{margin-top:7px;font:11.5px ui-monospace,Menlo,monospace;color:#9a9aa2;
+  padding:5px 8px;border-radius:7px;background:#ffffff0a;border:1px solid #ffffff14}
+.fx-prog.bad{color:#ff8f7a;border-color:#ff8f7a33}
 .fx-act code{font:11.5px ui-monospace,Menlo,monospace;color:#ffce80}
 .fx-act textarea{width:100%;margin-top:8px;min-height:74px;padding:8px;border-radius:7px;
   border:1px solid #ffffff24;background:#0f0f11;color:#f5f5f7;font:inherit;font-size:12.5px}
@@ -801,6 +804,32 @@ ACTIONS_JS = """<style>
 
   function s0() { return window.__factoryState || {}; }
 
+  /* How far into the loop a task has got.
+
+     Deliberately says "round 2 of 5" and not a percentage: the loop writes at
+     round boundaries, so for most of a round there is genuinely nothing new to
+     report, and a bar creeping along would be inventing motion that is not
+     happening. A round number is coarse and true. */
+  function progress(box, t) {
+    var p = t.progress;
+    if (!p) return;
+    var bits = [];
+    if (p.round) bits.push("round " + p.round + (p.maxRounds ? " of " + p.maxRounds : ""));
+    if (p.failing) bits.push("\u2717 " + p.failing);
+    else if (p.gate) bits.push("\u2713 through " + p.gate);
+    if (p.peakTokens && p.softCap) {
+      bits.push(Math.round(p.peakTokens / 1000) + "k / "
+                + Math.round(p.softCap / 1000) + "k context");
+    }
+    if (!bits.length) return;
+    var el = document.createElement("div");
+    el.className = "msg fx-prog" + (p.failing ? " bad" : "");
+    el.textContent = bits.join("  \u00b7  ");
+    el.title = "From the loop's own round log, written at round boundaries — "
+             + "not a live feed.";
+    box.appendChild(el);
+  }
+
   /* Appending a requirement to a story that already exists. It was the one
      thing the old plain board could do and this app could not, so retiring
      that board without moving it here would have quietly deleted a
@@ -944,6 +973,7 @@ ACTIONS_JS = """<style>
           : "")
       + '<div class="msg"></div>';
     box.querySelector(".why").textContent = t.nextWhy || "";
+    progress(box, t);
 
     var msg = box.querySelector(".msg");
     var say = function (text, bad) {
