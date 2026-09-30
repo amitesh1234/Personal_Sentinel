@@ -641,6 +641,16 @@ ACTIONS_JS = """<style>
 .fx-act .msg.bad{color:#ff8f7a}
 .fx-act .row input{padding:7px 9px;border-radius:7px;border:1px solid #ffffff24;
   background:#0f0f11;color:#f5f5f7;font:inherit;font-size:12.5px}
+.fx-ask{display:inline-block;margin:0 0 5px;padding:2px 8px;border-radius:999px;
+  font-size:10.5px;font-weight:600;letter-spacing:.03em;text-transform:uppercase;
+  color:#0f0f11;background:#ffce80}
+.fx-ev{margin-top:6px}
+.fx-ev summary{cursor:pointer;font-size:11.5px;color:#9a9aa2;list-style:none;
+  padding:3px 0;user-select:none}
+.fx-ev summary::before{content:"\25b8 ";font-size:10px}
+.fx-ev[open] summary::before{content:"\25be "}
+.fx-ev summary:hover{color:#f5f5f7}
+.fx-ev .detail{max-height:320px;overflow:auto;white-space:pre-wrap}
 .fx-prog{margin-top:7px;font:11.5px ui-monospace,Menlo,monospace;color:#9a9aa2;
   padding:5px 8px;border-radius:7px;background:#ffffff0a;border:1px solid #ffffff14}
 .fx-prog.bad{color:#ff8f7a;border-color:#ff8f7a33}
@@ -1069,6 +1079,34 @@ ACTIONS_JS = """<style>
           if (authed) commentBox();
         }
 
+        /* Which entry is the question.
+
+           A thread is mostly a record of things that already happened, and
+           exactly one line in it may be waiting on you. Nothing said which:
+           [SCOPE] and [CLARIFY] looked like every other tag, so the one entry
+           that needed an answer read as more history. */
+        function asks(e) {
+          if (e.kind !== "SCOPE" && e.kind !== "CLARIFY") return "";
+          return '<div class="fx-ask">Needs your decision</div>';
+        }
+
+        /* The reasoning behind an entry, folded away.
+
+           QA writes its findings and THEN its verdict, so every line of a
+           hundred-line review attaches to the one [SCOPE] line that closes it.
+           Printed in full it buried the actual question under its own evidence
+           — the thing you have to decide was the one thing you could not find.
+           The verdict stays open; the working-out is one click away. */
+        function evidence(e) {
+          var d = (e.detail || "").trim();
+          if (!d) return "";
+          if (!e.text) return '<div class="detail">' + d + "</div>";
+          var lines = d.split("\\n").length;
+          return '<details class="fx-ev"><summary>working-out \u00b7 '
+               + lines + (lines === 1 ? " line" : " lines")
+               + '</summary><div class="detail">' + d + "</div></details>";
+        }
+
         function body(rows) {
           return (rows.length
               ? rows.map(function (e) {
@@ -1077,8 +1115,9 @@ ACTIONS_JS = """<style>
                     + (e.who ? '<span class="who">' + e.who + "</span>" : "")
                     + (e.meta ? '<span class="who">' + e.meta + "</span>" : "")
                     + "</div>"
+                    + asks(e)
                     + (e.text ? '<div class="body">' + e.text + "</div>" : "")
-                    + (e.detail ? '<div class="detail">' + e.detail + "</div>" : "")
+                    + evidence(e)
                     + "</div>";
                 }).join("")
               : '<div class="empty">Nothing yet. This fills as the task moves.</div>');
