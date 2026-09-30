@@ -102,13 +102,22 @@ chmod 0666 "$REVIEW" 2>/dev/null || true
 #
 # Written beside the log rather than into the role's home, so it is obvious
 # which run it belongs to and it cannot outlive the task.
+#
+# The review path must be allowed ABSOLUTELY as well as relatively. The journal
+# lives in the project, not the worktree, so the prompt hands QA
+# /home/.../projects/<slug>/review/<n>.md — and "Write(review/**)" is relative
+# to the worktree, which that path is not under. QA would have been denied its
+# one output at the moment it had the verdict in hand. The heredoc is unquoted
+# for this line only, so $PROJECT_ROOT expands.
 QA_SETTINGS="$(dirname "$LOG")/qa-settings.json"
-cat > "$QA_SETTINGS" <<'JSON'
+cat > "$QA_SETTINGS" <<JSON
 {
   "permissions": {
     "allow": [
       "Read", "Glob", "Grep", "TodoWrite",
       "Edit(review/**)", "Write(review/**)", "MultiEdit(review/**)",
+      "Edit($PROJECT_ROOT/review/**)", "Write($PROJECT_ROOT/review/**)",
+      "MultiEdit($PROJECT_ROOT/review/**)",
       "Edit(tests/acceptance/**)", "Write(tests/acceptance/**)",
       "MultiEdit(tests/acceptance/**)",
       "Bash(./checks.sh)", "Bash(pytest:*)", "Bash(python3:*)", "Bash(python:*)",

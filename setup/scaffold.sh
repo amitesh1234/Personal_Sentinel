@@ -281,7 +281,14 @@ CARD-0000 · REQ-000
 Nothing in progress.
 MD
 
-[ -f .gitignore ] || printf '__pycache__/\n*.pyc\n.venv/\n.pytest_cache/\n.hardcap\nnode_modules/\n' > .gitignore
+# review/ is deliberately NOT tracked. A task's review is a conversation about
+# the work, not part of it — the record that travels with the branch is
+# logs/tasks/. Tracked, it put QA's verdict in the worker's diff as a dirty
+# QA-owned path, and worker-phase gate 8 refuses those: QA cannot commit from
+# the worker's phase and the worker may not touch review/, so the task could
+# not go green by any route either agent had. The first two real runs both
+# stopped there.
+[ -f .gitignore ] || printf '__pycache__/\n*.pyc\n.venv/\n.pytest_cache/\n.hardcap\nnode_modules/\nreview/\n' > .gitignore
 
 echo
 echo "scaffolded: $TYPE project in $(pwd)"
