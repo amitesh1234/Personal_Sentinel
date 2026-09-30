@@ -98,7 +98,15 @@ $(grep -E '^\[(DEFECT|READY|SCOPE)' "$REVIEW" | tail -4)"
       break
     done
   fi
-  if ! ./ralph.sh "$ID" $RESUME_ARG; then
+  ./ralph.sh "$ID" $RESUME_ARG; _rc=$?
+  if [ "$_rc" -eq 4 ]; then
+    # The worker raised a [CLARIFY]. Not a failure — it is the one thing
+    # this factory exists to make an agent do. It goes on the board the way
+    # QA's [SCOPE] does, rather than dying in a log nobody opens.
+    hand_to human "$cycle" "the worker raised a question"
+    echo "$ID: the worker raised a question — yours to answer"; exit 0
+  fi
+  if [ "$_rc" -ne 0 ]; then
     # ralph.sh has already notified on whichever path it took, and every one
     # of them is a stop. Re-notifying here would double every alert.
     echo "$ID: the worker stopped — see its output above"; exit 1

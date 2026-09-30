@@ -110,6 +110,33 @@ ln -s "$REPO/review" "$WT/review"
 rm -rf "$WT/answers"
 ln -s "$REPO/answers" "$WT/answers"
 
+# The story and the brief, onto the branch.
+#
+# Intake writes requirements/<story>.md and tasks/<story>/<NNNN>-*.md into the
+# project WORKING TREE and cannot commit them: the web server runs as product
+# and .git belongs to delivery, so product has no way to make a commit at all.
+# A worktree materialises only committed content, so the first story added
+# through the UI reached the worker as a task claiming REQ-005 and REQ-006 with
+# no requirement text and no brief — and the worker, correctly, refused to
+# invent them and stopped.
+#
+# So the stamp carries them across. This runs as delivery in a worktree it
+# owns, which is the only actor here that can commit at all. Committed as
+# product, alongside .card-reqs and for the same reason: product-owned files
+# left pending are a gate-8 violation the worker is forbidden to fix.
+for src in "$REPO/requirements/$STORY.md" "$REPO/tasks/$STORY"/"$NUM"-*.md; do
+  [ -f "$src" ] || continue
+  rel="${src#"$REPO"/}"
+  mkdir -p "$WT/$(dirname "$rel")"
+  cp "$src" "$WT/$rel"
+  git -C "$WT" add -- "$rel"
+done
+if ! git -C "$WT" diff --cached --quiet -- requirements tasks 2>/dev/null; then
+  git -C "$WT" -c user.name=product -c user.email=product@factory \
+      commit -q -m "$ID: the story and the brief" -- requirements tasks
+  echo "  ok   carried requirements/$STORY.md and the brief onto $BRANCH"
+fi
+
 printf '%s\n' "$REQS" > "$WT/.card-reqs"
 git -C "$WT" add .card-reqs
 

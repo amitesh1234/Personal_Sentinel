@@ -295,7 +295,21 @@ Read STATUS.md first. Run ./checks.sh. Commit when it passes." \
 
   # [CLARIFY] — stop immediately and put the question itself on the phone.
   q="$(grep -E "$SIGNAL_CLARIFY_RE" STATUS.md 2>/dev/null | head -1)"
-  if [ -n "$q" ]; then notify clarify "$q"; exit 1; fi
+  if [ -n "$q" ]; then
+    # Journal it. notify was the ONLY channel here, and notify is Telegram —
+    # so with no token configured a worker's question existed nowhere but
+    # STATUS.md inside a worktree. It never reached the journal, so the board
+    # had nothing to show and the attention list stayed empty while the loop
+    # sat waiting on a human who was never told. Every QA path journals
+    # through hand_to; this one did not.
+    printf '[CLARIFY] %s\n' "${q#*:}" >> "$_JOURNAL" 2>/dev/null || true
+    printf '[ASSIGN] human cycle=0 :: the worker raised a question\n' >> "$_JOURNAL" 2>/dev/null || true
+    chmod 0666 "$_JOURNAL" 2>/dev/null || true
+    notify clarify "$q"
+    # 4, matching qa.sh's [SCOPE]: a question is not a malfunction, and run.sh
+    # must be able to tell the two apart.
+    exit 4
+  fi
 
   # S4 — an [ASSUME] is a merge blocker, not a stop. Surface it and continue.
   a="$(grep -E "$SIGNAL_ASSUME_RE" STATUS.md 2>/dev/null | head -1)"

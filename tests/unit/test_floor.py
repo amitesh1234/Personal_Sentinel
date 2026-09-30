@@ -1292,3 +1292,57 @@ def test_neither_conversation_is_tracked_by_a_new_project() -> None:
     body = (REPO / "setup" / "scaffold.sh").read_text(encoding="utf-8")
     ignore = body[body.index(".gitignore"):]
     assert "review" in ignore[:400]
+
+
+# --- what the worker is actually handed ------------------------------------
+def test_the_stamp_carries_the_story_and_the_brief_onto_the_branch() -> None:
+    """Intake writes them to the project WORKING TREE and cannot commit: the
+    web server runs as product and .git belongs to delivery, so product cannot
+    make a commit at all. A worktree materialises only committed content, so
+    the first story added through the UI reached the worker as a task claiming
+    two requirements with no requirement text and no brief."""
+    body = (REPO / "setup" / "stamp-worktree.sh").read_text(encoding="utf-8")
+    block = body[body.index("# The story and the brief, onto the branch."):]
+    # to the NEXT statement, not to the first mention of it in a comment
+    block = block[: block.index('printf \'%s\\n\' "$REQS"')]
+    assert '"$REPO/requirements/$STORY.md"' in block, "the requirement is not carried"
+    assert '"$REPO/tasks/$STORY"' in block, "the brief is not carried"
+    assert "commit -q -m" in block, "carried but left uncommitted — a gate-8 violation"
+    assert "user.name=product" in block, "committed as the wrong author"
+
+
+def test_the_brief_is_resolved_before_the_story_branch_is_cut() -> None:
+    """STORY comes from the brief's frontmatter, and the branch is named for
+    it. Reading them the other way round names the branch after nothing."""
+    body = (REPO / "setup" / "stamp-worktree.sh").read_text(encoding="utf-8")
+    assert body.index("BRIEF=") < body.index("STORY=") < body.index('PARENT="story/$STORY"')
+
+
+# --- a question has to reach a person --------------------------------------
+def test_a_worker_question_is_journalled_not_only_notified() -> None:
+    """notify was the ONLY channel here, and notify is Telegram — so with no
+    token the worker's question existed nowhere but STATUS.md inside a
+    worktree. The board had nothing to show and the attention list stayed
+    empty while the loop waited on a human who was never told."""
+    body = (REPO / "ralph.sh").read_text(encoding="utf-8")
+    block = body[body.index('q="$(grep -E "$SIGNAL_CLARIFY_RE"'):]
+    block = block[: block.index("SIGNAL_ASSUME_RE")]
+    assert "_JOURNAL" in block, "a worker [CLARIFY] still only reaches Telegram"
+    assert "[ASSIGN] human" in block, "nothing hands the task to a human"
+    assert "exit 4" in block, "a question exits like a failure"
+
+
+def test_run_sh_treats_a_worker_question_as_a_handoff_not_a_failure() -> None:
+    from_ = (REPO / "run.sh").read_text(encoding="utf-8")
+    block = from_[from_.index('./ralph.sh "$ID" $RESUME_ARG; _rc=$?'):]
+    block = block[: block.index("hand_to qa")]
+    assert '[ "$_rc" -eq 4 ]' in block, "run.sh cannot tell a question from a crash"
+    assert "hand_to human" in block, "the question never reaches the board"
+
+
+def test_a_question_exit_code_means_the_same_thing_in_both_loops() -> None:
+    """qa.sh returns 4 for [SCOPE] and ralph.sh returns 4 for [CLARIFY]. If
+    they ever disagree, run.sh routes one of them as a crash."""
+    for name in ("ralph.sh", "qa.sh"):
+        body = (REPO / name).read_text(encoding="utf-8")
+        assert "exit 4" in body, f"{name} has no question exit"
