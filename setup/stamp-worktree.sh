@@ -92,13 +92,62 @@ fi
 # the feature branch would still show as a change against the story.
 printf '%s\n' "$REQS" > "$WT/.card-reqs"
 git -C "$WT" add .card-reqs
-if ! git -C "$WT" diff --cached --quiet .card-reqs; then
+
+# STATUS.md is this task's memory between rounds, and a worktree cut from the
+# story branch inherits the LAST task's memory instead of starting with none.
+#
+# That is not cosmetic. `card_id()` reads STATUS.md first, so gate 10 bound
+# itself to the previous task: it looked up that task's log, compared THIS
+# task's .card-reqs against that task's req_ids, and failed four ways on a
+# worktree where nobody had done anything yet. The worker would also have
+# opened on a Done list of work it never did and a Remaining list telling it
+# to finish the previous task's loose ends.
+#
+# The CARD- prefix is load-bearing: card_id() greps STATUS.md for CARD-NNNN,
+# and its fallbacks do not save you. A bare `0002` there sends it to the branch
+# name, where `CARD-0002` does not start with a digit and matches nothing, and
+# then to logs/tasks/ — which at that moment holds exactly one file, the
+# PREVIOUS task's log. It reads 0001 and everything downstream is wrong.
+#
+# So the stamp resets it. Same shape scaffold.sh writes, with this task's id
+# and requirements filled in, committed in the same commit as .card-reqs and
+# for the same reason: a pending modification is one the worker inherits as
+# its own uncommitted mess.
+cat > "$WT/STATUS.md" <<MD
+# STATUS.md
+
+### Card
+CARD-$NUM · $REQS
+
+### Done
+
+### Remaining
+- [ ] nothing yet
+
+### Rejected approaches
+<!-- NEVER trimmed. Every entry must name an OBSERVABLE failure: a test name,
+     a file:line, or an error string. "didn't work" fails the lint. -->
+- none
+
+### Assumptions
+- none
+
+### Blocked
+- none
+
+### Next single action
+Nothing in progress.
+MD
+git -C "$WT" add STATUS.md
+
+if ! git -C "$WT" diff --cached --quiet -- .card-reqs STATUS.md; then
   git -C "$WT" -c user.name=product -c user.email=product@factory \
-      commit -q -m "$ID: claims $REQS" -- .card-reqs
+      commit -q -m "$ID: claims $REQS; STATUS.md reset for this task" \
+      -- .card-reqs STATUS.md
   git -C "$REPO" branch -f "$PARENT" "$BRANCH"
-  echo "  ok   .card-reqs = $REQS (committed, $PARENT moved to it)"
+  echo "  ok   .card-reqs = $REQS, STATUS.md reset (committed, $PARENT moved to it)"
 else
-  echo "  ok   .card-reqs = $REQS (already current)"
+  echo "  ok   .card-reqs = $REQS, STATUS.md already current"
 fi
 
 # A card's acceptance tests are written BEFORE its code, so they fail until
