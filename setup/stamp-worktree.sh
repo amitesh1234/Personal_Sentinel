@@ -104,6 +104,12 @@ fi
 rm -rf "$WT/review"
 ln -s "$REPO/review" "$WT/review"
 
+# answers/ for the same reason, and it bit harder: a human's answer written
+# after the worktree was stamped never reached the worker at all, so the loop
+# ran to green on a decision the human had overruled.
+rm -rf "$WT/answers"
+ln -s "$REPO/answers" "$WT/answers"
+
 printf '%s\n' "$REQS" > "$WT/.card-reqs"
 git -C "$WT" add .card-reqs
 

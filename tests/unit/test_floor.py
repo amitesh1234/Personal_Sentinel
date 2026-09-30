@@ -1257,3 +1257,38 @@ def test_a_genuinely_failed_desk_is_still_reported_as_failed() -> None:
     state = {"crew": [{"state": "broken", "tasks": [{"id": "0003", "title": "X"}]}]}
     got = _attention(state, cards, {"key": "RAG"})
     assert got[0]["reason"] == "failed", got[0]
+
+
+# --- a human's answer must reach the worker -------------------------------
+def test_the_loop_resolves_an_answer_against_the_project_not_the_cwd() -> None:
+    """answers/ had been committed, so it travelled with the branch: a freshly
+    stamped worktree restored a two-hour-old answer while the board wrote the
+    real one to the project. The worker read the stale file and committed the
+    exact reading the human had rejected — with every gate green, because no
+    gate can check WHICH question was answered."""
+    for name in ("ralph.sh", "run.sh"):
+        body = (REPO / name).read_text(encoding="utf-8")
+        # The candidate list itself, not the comment above it explaining why.
+        loop = re.search(r"for [ca] in ([^\n]*answers/[^\n]*(?:\\\n[^\n]*)*); do", body)
+        assert loop, f"{name}: no answer-candidate loop found"
+        candidates = [c for c in loop.group(1).replace("\\\n", " ").split() if "answers/" in c]
+        assert candidates, name
+        assert "git rev-parse --git-common-dir" in body, name
+        assert candidates[0].startswith(("\"$root/", "\"$_root/")), (
+            f"{name} tries a cwd-relative answer first: {candidates[0]}"
+        )
+
+
+def test_the_stamper_links_both_conversations_into_the_worktree() -> None:
+    """review/ and answers/ are conversations about the work, not part of it.
+    One file each, reachable by both names."""
+    body = (REPO / "setup" / "stamp-worktree.sh").read_text(encoding="utf-8")
+    for d in ("review", "answers"):
+        assert f'ln -s "$REPO/{d}" "$WT/{d}"' in body, d
+
+
+def test_neither_conversation_is_tracked_by_a_new_project() -> None:
+    """Tracked, they ride the branch and a stamp restores a stale one."""
+    body = (REPO / "setup" / "scaffold.sh").read_text(encoding="utf-8")
+    ignore = body[body.index(".gitignore"):]
+    assert "review" in ignore[:400]

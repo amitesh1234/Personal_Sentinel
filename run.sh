@@ -86,7 +86,12 @@ $(grep -E '^\[(DEFECT|READY|SCOPE)' "$REVIEW" | tail -4)"
   # today and a licence to clear an unanswered question the day that changes.
   RESUME_ARG=""
   if grep -qE '^-?[[:space:]]*\[CLARIFY:' STATUS.md 2>/dev/null; then
-    for a in "answers/$ID.md" "answers/CARD-${ID#CARD-}.md" "answers/${ID#CARD-}.md"; do
+    # The project copy first, for the reason spelled out in ralph.sh: a
+    # relative path here read an answer that had been committed onto the branch
+    # and was two hours out of date.
+    _root="$(cd "$(dirname "$(git rev-parse --git-common-dir 2>/dev/null || echo .git)")" && pwd)"
+    for a in "$_root/answers/CARD-${ID#CARD-}.md" "$_root/answers/${ID#CARD-}.md" \
+             "answers/$ID.md" "answers/CARD-${ID#CARD-}.md" "answers/${ID#CARD-}.md"; do
       [ -f "$a" ] || continue
       RESUME_ARG="--resume"
       echo "  answer found in $a — resuming"

@@ -71,9 +71,23 @@ clarify_line() { grep -nE "$SIGNAL_CLARIFY_RE" STATUS.md 2>/dev/null | head -1; 
 # Both spellings are accepted rather than one declared correct: the file is
 # written by a web server and read by a shell script started three different
 # ways, and a convention that has drifted once will drift again.
+# Resolved against the PROJECT, the way the journal is — never against cwd.
+#
+# These paths were relative, and every loop runs with cwd inside the worktree.
+# answers/ had been committed once, so it travelled with the branch: a freshly
+# stamped worktree restored a two-hour-old answer while the board wrote the
+# real one to the project. The worker read the stale file, was told to widen a
+# file list when the human had said to remove indentation, and committed the
+# exact reading the human had rejected — with every gate green, because the
+# gates cannot check which question was answered.
+#
+# The project copy is authoritative and is listed first. The worktree spellings
+# stay as a fallback for a checkout that predates the symlink.
 answer_file() {
-  local n="${ID#CARD-}" c
-  for c in "answers/$ID.md" "answers/CARD-$n.md" "answers/$n.md"; do
+  local n="${ID#CARD-}" c root
+  root="$(cd "$(dirname "$(git rev-parse --git-common-dir 2>/dev/null || echo .git)")" && pwd)"
+  for c in "$root/answers/CARD-$n.md" "$root/answers/$n.md" "$root/answers/$ID.md" \
+           "answers/$ID.md" "answers/CARD-$n.md" "answers/$n.md"; do
     [ -f "$c" ] && { printf '%s\n' "$c"; return 0; }
   done
   return 1
