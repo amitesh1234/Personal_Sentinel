@@ -421,6 +421,9 @@ window.__factoryState = /*__FACTORY_STATE__*/null;
 .fx-ask{display:inline-block;margin:0 0 5px;padding:2px 8px;border-radius:999px;
   font-size:10.5px;font-weight:600;letter-spacing:.03em;text-transform:uppercase;
   color:#0f0f11;background:#ffce80}
+.fx-done{display:inline-block;margin:0 0 5px;padding:2px 8px;border-radius:999px;
+  font-size:10.5px;font-weight:600;letter-spacing:.03em;text-transform:uppercase;
+  color:#8fe0a4;background:#8fe0a41f;border:1px solid #8fe0a43d}
 .fx-lead{margin:2px 0 4px;font-size:12px;color:#9a9aa2}
 .fx-q{font-size:13px;line-height:1.55;color:#f5f5f7}
 .fx-ev{margin-top:6px}
@@ -914,7 +917,8 @@ window.__factoryState = /*__FACTORY_STATE__*/null;
                     + (e.meta ? '<span class="who">' + e.meta + "</span>" : "")
                     + "</div>"
                     + (e.ask ? decision(e) : (
-                        (e.text ? '<div class="body">' + e.text + "</div>" : "")
+                        (e.settled ? '<div class="fx-done">Answered</div>' : "")
+                        + (e.text ? '<div class="body">' + e.text + "</div>" : "")
                         + evidence(e)))
                     + "</div>";
                 }).join("")

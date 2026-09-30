@@ -972,6 +972,31 @@ def _ask(text: str) -> str:
     return ""
 
 
+def _settle(entries: list[dict[str, Any]]) -> None:
+    """Only the newest unanswered question is still a question.
+
+    A journal keeps every decision ever taken, so a task on its second review
+    carried two [SCOPE]s — and both rendered as "Needs your decision", with the
+    settled one first, because it was written first. The screen asked for a
+    ruling on something already ruled on and hid the live question below it.
+
+    A decision is settled by an [ANSWER] after it, or by a later decision
+    superseding it. Settled ones keep their text and lose their ask: they are
+    the record of what was decided, which is worth reading and is not a
+    question.
+    """
+    open_at: int | None = None
+    for i, e in enumerate(entries):
+        if e["kind"] == "ANSWER":
+            open_at = None                 # everything before it is answered
+        elif e["kind"] in _DECIDES and e.get("ask"):
+            open_at = i                    # a later question supersedes an earlier
+    for i, e in enumerate(entries):
+        if e["kind"] in _DECIDES and i != open_at:
+            e["ask"] = ""
+            e["settled"] = True
+
+
 def thread(repo: Path, card: str) -> list[dict[str, Any]]:
     """The review thread for one task, as entries a person can read.
 
@@ -1030,6 +1055,7 @@ def thread(repo: Path, card: str) -> list[dict[str, Any]]:
             "ask": _ask(said_text) if kind in _DECIDES else "",
         })
         pending = []
+    _settle(entries)
     if pending and entries:
         # Trailing prose with no verdict yet: QA mid-write, or a worker's
         # notes. Attach it to the end rather than dropping it.

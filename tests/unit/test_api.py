@@ -115,3 +115,37 @@ def test_a_status_that_knows_its_department_still_wins() -> None:
     from factory.api import _department
     assert _department("review", "work") == "qa", "status beats the stale assignee"
     assert _department("working", "qa-exec") == "tech"
+
+
+def test_only_the_newest_unanswered_question_is_still_a_question(tmp_path: Path) -> None:
+    """A journal keeps every decision ever taken, so a task on its second
+    review carried two [SCOPE]s — both rendered as 'Needs your decision', with
+    the settled one first because it was written first. The screen asked for a
+    ruling on something already ruled on and hid the live question below it."""
+    from factory.api import thread
+    (tmp_path / "review").mkdir()
+    (tmp_path / "review" / "0002.md").write_text(
+        "[SCOPE:P1:REQ-002] Who owns the wiring? A human must decide which.\n"
+        "[ANSWER] cycle=0 :: human answered; see answers/CARD-0002.md\n"
+        "[SCOPE:P1:REQ-002] Indentation. A human must decide which.\n"
+        "[ASK] Should an indented paragraph keep its indentation?\n",
+        encoding="utf-8",
+    )
+    rows = thread(tmp_path, "0002")
+    scopes = [e for e in rows if e["kind"] == "SCOPE"]
+    assert len(scopes) == 2
+    assert not scopes[0]["ask"] and scopes[0]["settled"], "an answered question is history"
+    assert scopes[0]["text"], "settled, but still worth reading"
+    assert scopes[1]["ask"] == "Should an indented paragraph keep its indentation?"
+
+
+def test_a_later_question_supersedes_an_earlier_unanswered_one(tmp_path: Path) -> None:
+    from factory.api import thread
+    (tmp_path / "review").mkdir()
+    (tmp_path / "review" / "0003.md").write_text(
+        "[SCOPE:P1:REQ-001] First. A human must decide which.\n"
+        "[SCOPE:P1:REQ-001] Second. A human must decide which.\n",
+        encoding="utf-8",
+    )
+    rows = [e for e in thread(tmp_path, "0003") if e["kind"] == "SCOPE"]
+    assert not rows[0]["ask"] and rows[1]["ask"], "the live one is the newest"
