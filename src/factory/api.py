@@ -899,7 +899,7 @@ def write_spec(repo: Path, spec: dict[str, Any]) -> dict[str, Any]:
 NOTE_PREFIX = "[NOTE]"
 
 _SIGNAL = re.compile(
-    r"^\[(?P<kind>ASSIGN|DEFECT|READY|SCOPE|CLARIFY|ASSUME|NOTE|ASK)(?::(?P<meta>[^\]]*))?\]"
+    r"^\[(?P<kind>ASSIGN|ANSWER|DEFECT|READY|SCOPE|CLARIFY|ASSUME|NOTE|ASK)(?::(?P<meta>[^\]]*))?\]"
     r"\s*(?P<body>.*)$"
 )
 

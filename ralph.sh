@@ -53,29 +53,83 @@ notify() {  # never let a broken notifier swallow a task's exit path
 # So: the human answers in answers/<ID>.md (product-owned) and relaunches with
 # --resume. Only --resume clears the line, and only when an answer exists.
 # ---------------------------------------------------------------------------
+# Resolved here, not eighty lines below: the [ANSWER] entry written when a
+# question is cleared needs this path, and an unset one made it append to
+# "" — which `|| true` then swallowed, losing the one record that the human
+# had decided anything.
+_COMMON="$(git rev-parse --git-common-dir 2>/dev/null || echo .git)"
+_JOURNAL="$(cd "$(dirname "$_COMMON")" && pwd)/review/${ID#CARD-}.md"
+mkdir -p "$(dirname "$_JOURNAL")"
+
 clarify_line() { grep -nE "$SIGNAL_CLARIFY_RE" STATUS.md 2>/dev/null | head -1; }
+
+# The board writes answers/CARD-NNNN.md; this script is invoked as `ralph.sh
+# 0002`, so "answers/$ID.md" was answers/0002.md and never matched. The answer
+# was saved and the loop refused to resume with "nobody answered" — pressing
+# Answer was a dead end that reported success.
+#
+# Both spellings are accepted rather than one declared correct: the file is
+# written by a web server and read by a shell script started three different
+# ways, and a convention that has drifted once will drift again.
+answer_file() {
+  local n="${ID#CARD-}" c
+  for c in "answers/$ID.md" "answers/CARD-$n.md" "answers/$n.md"; do
+    [ -f "$c" ] && { printf '%s\n' "$c"; return 0; }
+  done
+  return 1
+}
 
 if [ -n "$(clarify_line)" ]; then
   if [ "$RESUME" != "--resume" ]; then
     echo "A [CLARIFY] is open on this task:" >&2
     clarify_line >&2
-    echo "Answer it in answers/$ID.md, then relaunch with: ./ralph.sh $ID --resume" >&2
+    echo "Answer it in answers/CARD-${ID#CARD-}.md, then: ./ralph.sh $ID --resume" >&2
     exit 1
   fi
-  [ -f "answers/$ID.md" ] || {
-    echo "--resume needs answers/$ID.md. Refusing to clear a question nobody answered." >&2
-    exit 1; }
-  # Fold the answer into Assumptions and drop the question. Idempotent: the
-  # [CLARIFY] line is gone after the first run, so a second --resume is a no-op.
-  ans="$(sed 's/^/  /' "answers/$ID.md")"
-  # A LITERAL awk regex, not a dynamic one: awk reads "\\[" in a -v variable
-  # as a plain "[", which builds the invalid pattern "[CLARIFY:" and kills the
-  # rewrite mid-file. demo/t/s10-ralph.sh asserts this spelling and the grep
-  # one in lib.sh agree on the same fixtures.
-  awk -v a="$ans" '
-    /^-?[[:space:]]*\[CLARIFY:/ { next }
-    /^### Assumptions/ { print; print "- answered (see answers/): "; print a; next }
-    { print }' STATUS.md > STATUS.md.tmp && mv STATUS.md.tmp STATUS.md
+    ANSWER="$(answer_file)" || {
+      echo "--resume needs answers/CARD-${ID#CARD-}.md. Refusing to clear a question nobody answered." >&2
+      exit 1; }
+    # Clear the question. The ANSWER is referenced, never pasted: CLAUDE.md is
+    # explicit that an answer is not an assumption, and pasting it produced an
+    # untagged Assumptions bullet that failed status-lint — the machine handing
+    # the worker a STATUS.md it then had to repair.
+    #
+    # The old rule was `/\[CLARIFY:/ { next }`, which deleted ONE physical line
+    # of a bullet that wraps over twelve: the question vanished and its
+    # reasoning stayed behind as loose prose under ### Blocked, still describing
+    # a problem that had been settled. A continuation is an indented or blank
+    # line; the bullet ends at the next top-level bullet or heading.
+    #
+    # Blocked gets `- none` when its last question goes, because an empty
+    # section fails the schema. And "Next single action" is rewritten, because
+    # "Wait for a human on the [CLARIFY] above" is false the moment there is no
+    # [CLARIFY] above.
+    #
+    # Idempotent: after the first run there is no [CLARIFY] to match, so a
+    # second --resume changes nothing.
+    awk -v ANS="$ANSWER" '
+      /^### / {
+        if (sec == "Blocked" && !bullet) { print "- none"; print "" }
+        sec = substr($0, 5); skip = 0; bullet = 0; print; next
+      }
+      /^-?[[:space:]]*\[CLARIFY:/ { skip = 1; next }
+      skip == 1 {
+        if ($0 ~ /^[[:space:]]*$/) next
+        if ($0 ~ /^[[:space:]]+[^[:space:]]/) next
+        skip = 0
+      }
+      sec == "Next single action" {
+        if (!nsa) { print "Resume the task: the question is answered in " ANS "."; nsa = 1 }
+        next
+      }
+      { if (sec == "Blocked" && $0 ~ /^-[[:space:]]/) bullet = 1; print }
+      END {
+        if (sec == "Blocked" && !bullet) print "- none"
+        if (sec == "Next single action" && !nsa) print "Resume the task: the question is answered in " ANS "."
+      }' STATUS.md > STATUS.md.tmp && mv STATUS.md.tmp STATUS.md
+    # The decision belongs in the thread a person reads, not only in a file.
+    printf '[ANSWER] cycle=0 :: human answered; see %s\n' "$ANSWER" >> "$_JOURNAL" 2>/dev/null || true
+    chmod 0666 "$_JOURNAL" 2>/dev/null || true
   echo "cleared the [CLARIFY]; resuming task $ID"
 fi
 
@@ -97,9 +151,6 @@ export FACTORY_PHASE=worker
 # however the phase was started — and without it a task that came BACK from a
 # defect shows no return hop at all, so the board reads as though QA sent it
 # back to nobody.
-_COMMON="$(git rev-parse --git-common-dir 2>/dev/null || echo .git)"
-_JOURNAL="$(cd "$(dirname "$_COMMON")" && pwd)/review/${ID#CARD-}.md"
-mkdir -p "$(dirname "$_JOURNAL")"
 if [ "$(grep -c '^\[ASSIGN\] work' "$_JOURNAL" 2>/dev/null || echo 0)" -eq 0 ] ||
    [ "$(tail -n 20 "$_JOURNAL" 2>/dev/null | grep -c '^\[ASSIGN\] work')" -eq 0 ]; then
   printf '[ASSIGN] work cycle=%s :: implementing\n' \

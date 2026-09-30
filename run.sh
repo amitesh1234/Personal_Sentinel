@@ -74,7 +74,26 @@ $(grep -E '^\[(DEFECT|READY|SCOPE)' "$REVIEW" | tail -4)"
   fi
 
   hand_to delivery "$cycle" "implementing (cycle $((cycle + 1)))"
-  if ! ./ralph.sh "$ID"; then
+  # An answered question has to be handed back, or answering is a dead end.
+  #
+  # ralph.sh refuses to clear a [CLARIFY] without --resume, and refuses
+  # --resume without an answer on disk — both correct, and between them they
+  # meant a task that stopped to ask could never restart. The board wrote the
+  # answer and nothing read it.
+  #
+  # --resume only when there is something to resume INTO: passing it
+  # unconditionally would hand it to every ordinary round, where it is a no-op
+  # today and a licence to clear an unanswered question the day that changes.
+  RESUME_ARG=""
+  if grep -qE '^-?[[:space:]]*\[CLARIFY:' STATUS.md 2>/dev/null; then
+    for a in "answers/$ID.md" "answers/CARD-${ID#CARD-}.md" "answers/${ID#CARD-}.md"; do
+      [ -f "$a" ] || continue
+      RESUME_ARG="--resume"
+      echo "  answer found in $a — resuming"
+      break
+    done
+  fi
+  if ! ./ralph.sh "$ID" $RESUME_ARG; then
     # ralph.sh has already notified on whichever path it took, and every one
     # of them is a stop. Re-notifying here would double every alert.
     echo "$ID: the worker stopped — see its output above"; exit 1

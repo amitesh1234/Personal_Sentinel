@@ -51,9 +51,36 @@ queued_in() {                       # queued_in <project-dir>
     [ -f "$f" ] || continue
     grep -q 'start requested from the board' "$f" || continue
     num="$(basename "$f" .md)"
-    git -C "$repo" rev-parse --verify -q "feature/CARD-$num" >/dev/null 2>&1 && continue
+    if git -C "$repo" rev-parse --verify -q "feature/CARD-$num" >/dev/null 2>&1; then
+      # It has a branch, so it started. The only reason to pick it up again is
+      # that it stopped to ask something and a human has since answered.
+      #
+      # Without this, answering was a dead end: the board wrote the answer, the
+      # branch already existed, and this loop skipped the task forever. Nothing
+      # in the factory ever read what the human said.
+      answered_since "$repo" "$num" || continue
+    fi
     printf '%s\n' "$num"
   done
+}
+
+# Is there an answer this task has not consumed yet?
+#
+# By mtime against the journal, not by a flag: a flag is a second copy of the
+# truth and drifts. ralph.sh folds the answer into STATUS.md and drops the
+# [CLARIFY], so the question being gone is what makes this stop firing — the
+# answer file can sit there forever afterwards and never restart anything.
+answered_since() {                  # answered_since <project-dir> <num>
+  local repo="$1" num="$2" a wt
+  for a in "$repo/answers/CARD-$num.md" "$repo/answers/$num.md"; do
+    [ -f "$a" ] || continue
+    # The question lives in the worktree's STATUS.md while the task is live.
+    for wt in "$HOME/worktrees/$num" "$repo"; do
+      [ -f "$wt/STATUS.md" ] || continue
+      grep -qE '^-?[[:space:]]*\[CLARIFY:' "$wt/STATUS.md" 2>/dev/null && return 0
+    done
+  done
+  return 1
 }
 
 reqs_for() {                        # reqs_for <project-dir> <num>
