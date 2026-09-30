@@ -32,6 +32,7 @@ than a loud failure.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -119,6 +120,17 @@ _DEFECT_PREFIX = "[DEFECT"
 #: A human's answer, written by the board and by ralph.sh. It settles whatever
 #: question stands above it.
 _ANSWER_PREFIX = "[ANSWER]"
+
+
+def _question_id(verdict: str) -> str:
+    """The same derivation api.question_id() uses, and it must stay the same.
+
+    Not imported from api.py: board.py is read by the loop scripts and must not
+    depend on the web server. Duplicated deliberately, with a test asserting the
+    two agree — the same trade CAPABILITIES makes against the role prompts.
+    """
+    body = verdict.split("]", 1)[-1].strip() or verdict.strip()
+    return "q" + hashlib.sha256(body.encode("utf-8")).hexdigest()[:7]
 _READY_PREFIX = "[READY"
 _SCOPE_PREFIX = "[SCOPE"
 
@@ -581,6 +593,12 @@ def _review_state(path: Path) -> tuple[int, str | None]:
         if _VERDICT.match(line):
             verdict = line
         elif line.startswith(_ANSWER_PREFIX):
+            # An answer names the question it settles. Without the id every
+            # answer cleared every open question, so answering one of two would
+            # have sent the task back to work with the other still unanswered.
+            m = re.search(r"\bq=(q[0-9a-f]+)", line)
+            if m and verdict is not None and _question_id(verdict) != m.group(1):
+                continue          # a different question; this one still stands
             # A question with an answer under it is settled. Clearing the
             # verdict here is what lets the card move: a [SCOPE] is answered by
             # a human and by nobody else, so without this the board derived

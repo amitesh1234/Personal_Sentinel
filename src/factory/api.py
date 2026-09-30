@@ -505,7 +505,12 @@ class _Handler(BaseHTTPRequestHandler):
             repo, _, _ = self._project()
 
             if path == "/api/answer":
-                target = write_answer(repo, str(body.get("card", "")), str(body.get("text", "")))
+                target = write_answer(
+                    repo,
+                    str(body.get("card", "")),
+                    str(body.get("text", "")),
+                    str(body.get("question", "")),
+                )
             elif path == "/api/assign":
                 target = reassign(
                     repo,
@@ -748,6 +753,7 @@ def serve(repo: Path, ui_dir: Path, port: int = 8080) -> None:
 #   - anything touching src/, tests/ or checks.sh.
 # ---------------------------------------------------------------------------
 
+import hashlib
 import hmac
 import secrets
 import time
@@ -755,8 +761,9 @@ from http.cookies import SimpleCookie
 
 TOKEN_PATH = Path.home() / ".config" / "factory" / "ui-token"
 
-#: session id -> expiry. In memory: a restart logs everyone out, which for a
-#: single-operator board is the right trade against persisting credentials.
+#: session id -> expiry. Persisted beside the token, 0600: a restart used to
+#: sign everyone out, and because buttons are drawn only for a session the
+#: symptom was a missing Answer button, not a prompt to log in again.
 _SESSIONS: dict[str, float] = {}
 SESSION_TTL = 12 * 3600
 
@@ -1028,12 +1035,26 @@ def _settle(entries: list[dict[str, Any]]) -> None:
     the record of what was decided, which is worth reading and is not a
     question.
     """
+    answered: set[str] = set()
+    bare = False
+    for e in entries:
+        if e["kind"] != "ANSWER":
+            continue
+        m = re.search(r"\bq=(q[0-9a-f]+)", e.get("text", "") + " " + e.get("meta", ""))
+        if m:
+            answered.add(m.group(1))
+        else:
+            # An [ANSWER] with no id predates question ids. It can only mean
+            # "whatever was open at the time", so it settles everything before
+            # it — the old behaviour, kept so old threads still read right.
+            bare = True
+
     open_at: int | None = None
     for i, e in enumerate(entries):
-        if e["kind"] == "ANSWER":
-            open_at = None                 # everything before it is answered
-        elif e["kind"] in _DECIDES and e.get("ask"):
-            open_at = i                    # a later question supersedes an earlier
+        if e["kind"] == "ANSWER" and bare:
+            open_at = None
+        elif e["kind"] in _DECIDES and e.get("ask") and e.get("id") not in answered:
+            open_at = i
     for i, e in enumerate(entries):
         if e["kind"] in _DECIDES and i != open_at:
             e["ask"] = ""
@@ -1096,6 +1117,9 @@ def thread(repo: Path, card: str) -> list[dict[str, Any]]:
             # for a verdict written before that was asked for, and for a worker
             # [CLARIFY], which has no such convention.
             "ask": _ask(said_text) if kind in _DECIDES else "",
+            # What an answer attaches to. Derived from the question's own text,
+            # so it needs no counter and no store to stay in step.
+            "id": question_id(said_text) if kind in _DECIDES else "",
         })
         pending = []
     _settle(entries)
@@ -1269,9 +1293,36 @@ def request_start(repo: Path, card: str) -> Path:
 ANSWER_PREFIX = "[ANSWER]"
 
 
-def write_answer(repo: Path, card: str, text: str) -> Path:
-    """Answer a [CLARIFY] or a [SCOPE]. Writes the file ralph.sh reads, and the
-    journal line everything else reads."""
+def question_id(verdict: str) -> str:
+    """A stable id for one question, derived from the question itself.
+
+    There is no database here and no counter, so an id has to come from the
+    thing it names. Content-addressed: the same question is the same id in
+    every process, on every machine, and after any rewrite of the file — and
+    two questions that differ by a character are different questions, which is
+    the conservative way round. A counter would need somewhere to live and
+    something to keep it in step; this needs neither.
+
+    Seven hex is 268 million values against a handful of questions per task.
+    """
+    body = verdict.split("]", 1)[-1].strip() or verdict.strip()
+    return "q" + hashlib.sha256(body.encode("utf-8")).hexdigest()[:7]
+
+
+def write_answer(repo: Path, card: str, text: str, question: str = "") -> Path:
+    """Answer one question. Appends; never replaces a previous answer.
+
+    This used `write_text`, so a task's second answer destroyed its first —
+    and the file is the only record of what a human decided. A task can be
+    asked more than once: QA raised a scope question, it was answered, and the
+    next review raised a different one about the same requirement. Both are
+    part of the history and the worker may need either.
+
+    `question` is the id of the question being answered, from question_id().
+    It is what makes an answer belong to a question rather than to a task,
+    which is the whole difference between two open questions being answerable
+    and being confusable.
+    """
     num = "".join(ch for ch in card if ch.isdigit())
     if not num:
         raise ValueError(f"not a card id: {card!r}")
@@ -1280,10 +1331,15 @@ def write_answer(repo: Path, card: str, text: str) -> Path:
     target = repo / "answers" / f"CARD-{num}.md"
     target.parent.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    target.write_text(
-        f"# Answer — CARD-{num}\n\n_Answered via the board, {stamp}._\n\n{text.strip()}\n",
-        encoding="utf-8",
-    )
+
+    head = f"# Answers — CARD-{num}\n"
+    body = target.read_text(encoding="utf-8") if target.is_file() else head
+    if not body.startswith("# Answers"):
+        # An older single-answer file. Keep it; it is somebody's decision.
+        body = head + "\n## Answered earlier\n\n" + body.strip() + "\n"
+    tag = f" · {question}" if question else ""
+    body = (body.rstrip("\n") + f"\n\n## {stamp}{tag}\n\n{text.strip()}\n")
+    target.write_text(body, encoding="utf-8")
 
     # Journal it, or nothing downstream can tell the question was settled.
     #
@@ -1297,7 +1353,8 @@ def write_answer(repo: Path, card: str, text: str) -> Path:
     try:
         journal.parent.mkdir(parents=True, exist_ok=True)
         with journal.open("a", encoding="utf-8") as fh:
-            fh.write(f"{ANSWER_PREFIX} cycle=0 :: human answered; see {target.name}\n")
+            qid = f" q={question}" if question else ""
+            fh.write(f"{ANSWER_PREFIX}{qid} cycle=0 :: human answered; see {target.name}\n")
         _shared(journal)
     except OSError:
         pass          # the answer is on disk; a missing hop is not worth losing it

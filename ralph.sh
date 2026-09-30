@@ -211,11 +211,40 @@ Fix exactly that, then continue with the task.
   # indefinitely: precisely the never-terminating session this design exists
   # to avoid.
   out=$(FACTORY_CARD_ID="$ID" FACTORY_ITER="$i" \
+        # The human's decisions, in the round prompt.
+        #
+        # answers/ was only ever read by the [CLARIFY] resume path, and a re-stamp
+        # resets STATUS.md, so the question was gone and the block never ran. The
+        # answer sat one symlink away, readable and unread, and the worker built
+        # the reading the human had rejected — twice — because the live acceptance
+        # test asserted it and nothing else spoke for the human.
+        #
+        # A decision the human has made outranks a test that contradicts it, and
+        # the worker may not edit tests/acceptance/ — so the only correct move
+        # there is to stop and say so. That is spelled out rather than implied.
+        ANSWERS=""
+        _ANSWER_FILE="$(answer_file 2>/dev/null || true)"
+        if [ -n "$_ANSWER_FILE" ] && [ -s "$_ANSWER_FILE" ]; then
+          ANSWERS="
+        DECISIONS THE HUMAN HAS ALREADY MADE ON THIS TASK ($_ANSWER_FILE):
+        $(cat "$_ANSWER_FILE")
+        
+        These outrank your own reading of the requirement. If an acceptance test
+        asserts the opposite of one of them, do NOT implement the test and do NOT
+        edit it — you may not touch tests/acceptance/. Stop with a [CLARIFY] in
+        STATUS.md naming the test and the decision it contradicts, so QA can
+        change it. Implementing a test you know contradicts the human is the one
+        failure this factory exists to prevent.
+        "
+        fi
+
         timeout "$MAX_SECONDS" claude -p "${LINT_FIX}$(cat .agents/roles/work.md)
 
 Task: $ID
 Requirements claimed: $(cat .card-reqs)
 Your brief: $(find tasks -name "$ID-*.md" -print -quit 2>/dev/null)
+
+  Your brief also: $ANSWERS
 
 Read STATUS.md first. Run ./checks.sh. Commit when it passes." \
         --output-format json 2>>"$LOG")

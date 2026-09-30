@@ -764,3 +764,52 @@ def test_answering_one_round_does_not_forgive_the_rounds_before_it(tmp_path: Pat
     )
     cycles, verdict = _review_state(j)
     assert cycles == 2 and verdict is None
+
+
+def test_the_two_question_id_derivations_agree() -> None:
+    """board.py cannot import api.py — the loop scripts read board and must not
+    depend on the web server — so the derivation is duplicated. If these ever
+    disagree, an answer stops matching the question it answered."""
+    from factory.api import question_id
+    from factory.board import _question_id
+    for v in ("[SCOPE:P1:REQ-002] Who owns the wiring?",
+              "[CLARIFY:P1:REQ-009] Which reading of the spec?",
+              "no bracket at all"):
+        assert question_id(v) == _question_id(v), v
+
+
+def test_answering_one_of_two_questions_leaves_the_other_open(tmp_path: Path) -> None:
+    """Without the id every answer cleared every open question, so answering
+    one would have sent the task back to work with the other unanswered."""
+    from factory.board import _question_id, _review_state
+    open_q = "[SCOPE:P1:REQ-002] The second question, still open."
+    other = "[SCOPE:P1:REQ-002] The first question."
+    j = tmp_path / "0002.md"
+    j.write_text(
+        other + "\n"
+        + open_q + "\n"
+        + f"[ANSWER] q={_question_id(other)} cycle=0 :: human answered\n",
+        encoding="utf-8",
+    )
+    _, verdict = _review_state(j)
+    assert verdict == open_q, "an answer to a different question cleared this one"
+
+
+def test_answering_the_standing_question_settles_it(tmp_path: Path) -> None:
+    from factory.board import _question_id, _review_state
+    q = "[SCOPE:P1:REQ-002] The only question."
+    j = tmp_path / "0003.md"
+    j.write_text(q + "\n" + f"[ANSWER] q={_question_id(q)} cycle=0 :: answered\n",
+                 encoding="utf-8")
+    _, verdict = _review_state(j)
+    assert verdict is None
+
+
+def test_an_answer_with_no_id_still_settles_an_old_thread(tmp_path: Path) -> None:
+    """Threads written before question ids existed must keep reading right."""
+    from factory.board import _review_state
+    j = tmp_path / "0004.md"
+    j.write_text("[SCOPE:P1:REQ-002] Old question.\n[ANSWER] cycle=0 :: answered\n",
+                 encoding="utf-8")
+    _, verdict = _review_state(j)
+    assert verdict is None

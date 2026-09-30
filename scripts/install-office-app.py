@@ -816,7 +816,12 @@ ACTIONS_JS = """<style>
         .then(function (r) { return r.json(); })
         .then(function (j) {
           var open = ((j && j.entries) || []).filter(function (e) { return e.ask; });
-          if (open.length) row.querySelector(".fx-need-q").textContent = open[open.length - 1].ask;
+          if (!open.length) return;
+          var q = open[open.length - 1];
+          row.querySelector(".fx-need-q").textContent = q.ask;
+          // An answer belongs to a question, not to a task. Without this the
+          // server cannot tell which of two open questions was just answered.
+          c.questionId = q.id || "";
         })
         .catch(function () { /* nextWhy stands */ });
 
@@ -856,7 +861,7 @@ ACTIONS_JS = """<style>
       send.onclick = function () {
         if (!ta.value.trim()) { out.textContent = "an empty answer clears nothing"; return; }
         send.disabled = true; out.textContent = "writing\u2026";
-        post("/api/answer", {card: num, text: ta.value})
+        post("/api/answer", {card: num, text: ta.value, question: c.questionId || ""})
           .then(function (j) {
             out.textContent = "wrote " + j.wrote + " \u2014 the loop picks it up";
             ta.remove(); send.remove(); go.remove();
@@ -1117,7 +1122,8 @@ ACTIONS_JS = """<style>
       send.style.marginTop = "8px";
       send.onclick = function () {
         send.disabled = true; say("writing\u2026");
-        post("/api/answer", {card: String(t.id).padStart(4, "0"), text: ta.value})
+        post("/api/answer", {card: String(t.id).padStart(4, "0"), text: ta.value,
+                             question: t.questionId || ""})
           .then(function (j) { say("wrote " + j.wrote); ta.remove(); send.remove(); })
           .catch(function (err) { say(String(err.message), true); send.disabled = false; });
       };
@@ -1147,6 +1153,13 @@ ACTIONS_JS = """<style>
         var rows = (j && j.entries) || [];
         var chain = (j && j.hops) || [];
         var picked = null;
+
+        // Which question the Answer button will answer. A task can have
+        // been asked more than once, and an answer that does not name its
+        // question settles whichever was open last rather than the one you
+        // actually read.
+        var live = rows.filter(function (e) { return e.ask; });
+        t.questionId = live.length ? (live[live.length - 1].id || "") : "";
 
         /* The shape first. Three round trips between the worker and QA is a
            different story from one, and you can see which without reading a
