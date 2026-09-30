@@ -89,6 +89,10 @@ echo "── review cycle $((cycles + 1))/$MAX_REVIEW_CYCLES for $ID ──"
 # started — and one missing [ASSIGN] files QA's findings under the worker,
 # which names the wrong desk for every defect it raises.
 printf '[ASSIGN] qa-exec cycle=%s :: reviewing the branch\n' "$cycles" >> "$REVIEW"
+# Three users write this journal -- this loop and QA as delivery, the web
+# server as product -- and whoever creates it first otherwise locks the rest
+# out. QA died on Permission denied here with its review already written.
+chmod 0666 "$REVIEW" 2>/dev/null || true
 
 # QA's own permissions. The worker's settings allow Write(src/**),
 # tests/unit/, knowledge/, logs/tasks/ and STATUS.md — and nothing else, which

@@ -1060,6 +1060,28 @@ def add_comment(repo: Path, card: str, who: str, text: str) -> Path:
     return path
 
 
+def _shared(path: Path) -> None:
+    """Let the agents append to a journal this process created.
+
+    One task's journal has three writers: this server (as `product`) records a
+    start request, and the worker and QA loops (as `delivery`) record their
+    hand-offs. A file created here is product-owned and 0644, so QA opened the
+    journal, could not append its verdict, and died on `Permission denied`
+    mid-review — with the review itself already done.
+
+    The directory is already 0777, which is the deliberate decision that this
+    is a shared drop; anyone who can create a file here can already replace
+    one. Matching the file to the directory it lives in grants nothing new.
+
+    Best-effort: a journal that exists and cannot be relaxed is still better
+    than no journal, and the caller has already written the line.
+    """
+    try:
+        path.chmod(0o666)
+    except OSError:
+        pass
+
+
 def request_start(repo: Path, card: str) -> Path:
     """Record that a task should be started. It does **not** start it.
 
@@ -1084,6 +1106,7 @@ def request_start(repo: Path, card: str) -> Path:
     if line not in existing:
         with review.open("a", encoding="utf-8") as fh:
             fh.write(line + "\n")
+    _shared(review)
     return review
 
 

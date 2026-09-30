@@ -32,14 +32,29 @@ COMMON="$(git rev-parse --git-common-dir 2>/dev/null || echo .git)"
 REVIEW="$(cd "$(dirname "$COMMON")" && pwd)/review/$NUM.md"
 DB="${FACTORY_DB:-.board/board.db}"
 
-py() { PYTHONPATH=src python3 -c "$@"; }
-
+# Written in shell, against $REVIEW, deliberately.
+#
+# This imported factory.board with PYTHONPATH=src. In the factory's own repo
+# that resolves; in a product repo `src/` is the PRODUCT's source -- src/rag
+# here -- so `factory` is not importable, the import died, and the
+# `2>/dev/null || warn` swallowed it. Every hand-off in every real project was
+# lost, which is exactly the chain the board draws: the task moved from worker
+# to QA and back with nothing recording that it had.
+#
+# The format is a contract with board.py's parser, not a log line. It matches
+# _assign_line(): [ASSIGN] <agent> cycle=<n> :: <reason>
+#
+# 0666 because the journal has three writers -- this loop and QA run as
+# delivery, the web server as product -- and whoever creates the file first
+# otherwise locks the others out. The directory is already 0777, so a file
+# matching it grants nothing the directory did not.
 hand_to() {       # hand_to <agent> <cycle> <reason>
-  py "
-from pathlib import Path
-from factory.board import assign
-assign(Path('.'), Path('$DB'), '$NUM', '$1', '''$3''', cycle=$2)
-" 2>/dev/null || echo "warn: could not record assignment to $1" >&2
+  mkdir -p "$(dirname "$REVIEW")"
+  if printf '[ASSIGN] %s cycle=%s :: %s\n' "$1" "$2" "$3" >> "$REVIEW"; then
+    chmod 0666 "$REVIEW" 2>/dev/null || true
+  else
+    echo "warn: could not record assignment to $1 in $REVIEW" >&2
+  fi
   echo "  → $1: $3"
 }
 

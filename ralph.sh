@@ -104,6 +104,10 @@ if [ "$(grep -c '^\[ASSIGN\] work' "$_JOURNAL" 2>/dev/null || echo 0)" -eq 0 ] |
    [ "$(tail -n 20 "$_JOURNAL" 2>/dev/null | grep -c '^\[ASSIGN\] work')" -eq 0 ]; then
   printf '[ASSIGN] work cycle=%s :: implementing\n' \
          "$(grep -c '^\[DEFECT' "$_JOURNAL" 2>/dev/null || echo 0)" >> "$_JOURNAL"
+# Three users write this journal -- this loop and QA as delivery, the web
+# server as product -- and whoever creates it first otherwise locks the rest
+# out. QA died on Permission denied here with its review already written.
+chmod 0666 "$_JOURNAL" 2>/dev/null || true
 fi
 
 while ! ./checks.sh >>"$LOG" 2>&1; do
@@ -237,10 +241,27 @@ done
 # not ready for review — it is a card that shipped nothing while reporting
 # success. That is the one thing this loop must never do: every exit path
 # notifies and stops, and a silent push failure is a silent exit.
+#
+# A repo with no remote at all is a different case from a push that failed, and
+# conflating them stopped the factory dead: the first task to go green on a
+# local-only project reported failure and never reached QA, with the work sitting
+# complete on its branch. "Delivered" means "on a branch a reviewer can reach",
+# and where there is no remote that branch is the local one — which is exactly
+# what merge-task.sh already merges from.
+#
+# It has to be DECLARED, not inferred, or a project whose remote silently
+# disappears quietly downgrades to local delivery and nobody is told. So an
+# absent remote is still a hard failure unless factory.conf says local.
 if ! git remote get-url origin >/dev/null 2>&1; then
-  notify failed "$ID passed every gate but there is NO REMOTE configured — nothing was delivered. Run setup/30-remote.sh."
-  echo "FAIL: $ID is green but has nowhere to push. Run setup/30-remote.sh." >&2
-  exit 1
+  if [ "${DELIVERY:-remote}" != local ]; then
+    notify failed "$ID passed every gate but there is NO REMOTE configured — nothing was delivered. Run setup/30-remote.sh, or set DELIVERY=\"local\" in factory.conf."
+    echo "FAIL: $ID is green but has nowhere to push. Run setup/30-remote.sh," >&2
+    echo "      or set DELIVERY=\"local\" in factory.conf if this project has no remote." >&2
+    exit 1
+  fi
+  notify pr "task $ID passed ./checks.sh — branch feature/$ID is ready for review (local delivery, no remote)"
+  echo "PASS — task $ID is ready for review on local branch feature/$ID"
+  exit 0
 fi
 if ! git push origin "HEAD:refs/heads/feature/$ID" >>"$LOG" 2>&1; then
   notify failed "$ID passed every gate but the push failed:
