@@ -114,6 +114,13 @@ $(grep -E '^\[(DEFECT|READY|SCOPE)' "$REVIEW" | tail -4)"
        hand_to human "$cycle" "verified by QA, ready for your review and merge"
        echo "$ID: [READY] — yours"; exit 0 ;;
     3) echo "$ID: defect found, returning to the worker"; continue ;;
+    4) # A requirement question. Not a failure — the loop did exactly what
+       # it exists to do, and the answer is not the worker's to invent. It
+       # shared exit 1 with 'QA produced no verdict', which this case does
+       # not match, so a question QA raised correctly came out as 'QA
+       # stopped without a verdict': the system working, reported as broken.
+       hand_to human "$cycle" "QA raised a requirement question"
+       echo "$ID: QA raised a requirement question — yours to answer"; exit 0 ;;
     2) echo "$ID: QA found the oracle red — the worker is not finished"; exit 1 ;;
     *) echo "$ID: QA stopped without a verdict"; exit 1 ;;
   esac

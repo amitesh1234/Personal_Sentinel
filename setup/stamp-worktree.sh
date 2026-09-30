@@ -90,6 +90,20 @@ fi
 #
 # Committed on the STORY branch, before the diff base is taken: putting it on
 # the feature branch would still show as a change against the story.
+# One journal, reachable by both names.
+#
+# It lives in the project so a worktree and its repo cannot keep two accounts
+# of one task. But QA runs IN the worktree and writes `review/<n>.md` the
+# obvious way, so its cycle-2 [READY] landed in the checkout while run.sh read
+# the project copy, found cycle 1's [SCOPE] still last, and escalated a
+# question that had already been answered.
+#
+# A symlink makes both spellings the same file, which is cheaper than teaching
+# every writer which one is real and then relying on it. review/ is gitignored,
+# so nothing in the branch sees it.
+rm -rf "$WT/review"
+ln -s "$REPO/review" "$WT/review"
+
 printf '%s\n' "$REQS" > "$WT/.card-reqs"
 git -C "$WT" add .card-reqs
 

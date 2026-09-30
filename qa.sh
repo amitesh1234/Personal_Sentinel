@@ -206,7 +206,11 @@ $verdict"
     # A requirement question. Terminates at the human, never at the worker.
     notify clarify "$ID: QA found a requirement problem, not a code problem.
 $verdict"
-    echo "$ID: [SCOPE] — assigned to the human"; exit 1 ;;
+    # 4, not 1. One is what this script returns when QA produced no verdict at
+    # all, and run.sh has no branch for it — so a requirement question QA raised
+    # correctly came out as "QA stopped without a verdict", reporting the
+    # system working as the system broken.
+    echo "$ID: [SCOPE] — assigned to the human"; exit 4 ;;
   \[DEFECT*)
     echo "$ID: defect found, back to the worker"
     echo "$verdict"
