@@ -22,6 +22,9 @@ LIB="$(cd "$(dirname "$0")" && pwd)/lib.sh"
 . "$LIB"
 
 KDIR="${1:-knowledge}"
+#: How far ahead of now a timestamp may sit before it is a date, not a skew.
+FRESHNESS_SKEW=${FRESHNESS_SKEW:-300}
+
 rc=0
 checked=0
 
@@ -54,6 +57,27 @@ for doc in "$KDIR"/**/*.md; do
     # Never silently pass an unparseable timestamp — that is how a doc
     # exempts itself from the gate.
     echo "FAIL: $doc has an unparseable timestamp '$ts'" >&2
+    rc=1; continue
+  fi
+
+  # A timestamp in the FUTURE disarms this gate permanently.
+  #
+  # The check below is "not older than the code", which a future date satisfies
+  # trivially — and goes on satisfying through every later edit, so the doc can
+  # drift arbitrarily far from the code it describes and never be caught. A
+  # real agent stamped one 29 minutes ahead and gate 7 passed it.
+  #
+  # The tolerance is a few minutes rather than zero: clocks between a worktree
+  # and a commit are not identical, and a gate that fires on a two-second skew
+  # would be noise. Anything beyond that is not skew, it is a date nobody has
+  # reached yet.
+  now_epoch=$(date -u +%s)
+  if [ "$doc_epoch" -gt "$((now_epoch + FRESHNESS_SKEW))" ]; then
+    echo "FAIL: $doc is timestamped in the future" >&2
+    echo "      doc  timestamp: $ts" >&2
+    echo "      now:            $(date -u -d "@$now_epoch" +%Y-%m-%dT%H:%M:%SZ)" >&2
+    echo "      A future date satisfies the staleness check for as long as it" >&2
+    echo "      stands, which exempts this doc from the gate entirely." >&2
     rc=1; continue
   fi
 
