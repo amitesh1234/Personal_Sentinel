@@ -148,6 +148,17 @@ Then attack the branch. A defect you cannot express as a failing test is a
 comment, not a defect — put the test in tests/acceptance/ if it is a
 requirement the code does not meet, and say so in your review.
 
+DECISIONS THE HUMAN HAS ALREADY MADE ON THIS TASK:
+$( [ -s "$PROJECT_ROOT/answers/CARD-$NUM.md" ] && cat "$PROJECT_ROOT/answers/CARD-$NUM.md" \
+   || echo "(none)" )
+
+These outrank your own reading of the requirement and they outrank YOUR OWN
+EARLIER TESTS. An acceptance test you wrote before a decision was made can now
+assert the opposite of it; that test is wrong and it is yours to fix. If one is
+listed in scripts/quarantine.txt, it was quarantined precisely because it
+contradicts a decision above — rewrite it to assert the decision, and say in
+your review that the quarantine line can be removed.
+
 Append your review to $REVIEW. End with exactly one [DEFECT:...], [SCOPE:...]
 or [READY] line. Do not read STATUS.md.
 
