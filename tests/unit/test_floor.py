@@ -1222,3 +1222,38 @@ def test_the_round_cap_is_read_from_the_conf_not_carried(tmp_path: Path) -> None
     assert _max_iter(tmp_path) is None
     (tmp_path / "factory.conf").write_text("MAX_ITER=8  # a cap\n", encoding="utf-8")
     assert _max_iter(tmp_path) == 8
+
+
+def test_a_task_appears_once_in_the_attention_list() -> None:
+    """Two loops ask different questions — is it on a human's desk, and is a
+    desk stalled — and a task that stopped with a question answers both. A
+    list that repeats itself is one people stop counting."""
+    from factory.floor import _attention
+    cards = [{"id": 2, "key": "RAG-2", "type": "subtask", "status": "stopped",
+              "title": "Chunker", "url": "#RAG-2",
+              "assignee": {"kind": "human", "label": "You", "role": None}}]
+    state = {"crew": [{"state": "broken", "tasks": [{"id": "0002", "title": "Chunker"}]}]}
+    got = _attention(state, cards, {"key": "RAG"})
+    assert len(got) == 1, got
+    assert got[0]["severity"] == "P1", "the entry that says WHY must win"
+
+
+def test_a_task_that_stopped_to_ask_is_not_reported_as_failed() -> None:
+    """`failed` is the desk's word for a stalled session. A task that stopped
+    on purpose to ask something did not fail."""
+    from factory.floor import _attention
+    cards = [{"id": 2, "key": "RAG-2", "type": "subtask", "status": "stopped",
+              "title": "Chunker", "url": "#RAG-2", "assignee": {"kind": "human"}}]
+    state = {"crew": [{"state": "broken", "tasks": [{"id": "0002", "title": "Chunker"}]}]}
+    got = _attention(state, cards, {"key": "RAG"})
+    assert got[0]["reason"] == "input-required", got[0]
+    assert got[0]["tag"] == "CLARIFY"
+
+
+def test_a_genuinely_failed_desk_is_still_reported_as_failed() -> None:
+    from factory.floor import _attention
+    cards = [{"id": 3, "key": "RAG-3", "type": "subtask", "status": "working",
+              "title": "X", "url": "#RAG-3", "assignee": {"kind": "agent"}}]
+    state = {"crew": [{"state": "broken", "tasks": [{"id": "0003", "title": "X"}]}]}
+    got = _attention(state, cards, {"key": "RAG"})
+    assert got[0]["reason"] == "failed", got[0]

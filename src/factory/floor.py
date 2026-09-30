@@ -462,7 +462,27 @@ def _attention(state: dict[str, Any], cards: list[dict[str, Any]],
                 "waitingMinutes": 0,     # the factory does not clock this yet
                 "url": f"#{project['key']}-{n}",
             })
-    return out
+
+    # One entry per task. The two loops above ask different questions — is it
+    # on a human's desk, and is a desk stalled — and a task that stopped with a
+    # question answers both, so RAG-2 was listed twice. A list that repeats
+    # itself is one people stop counting.
+    #
+    # P1 wins: "the factory has stopped" outranks "this is yours", and it is the
+    # entry that says WHY.
+    best: dict[Any, dict[str, Any]] = {}
+    by_card = {c["id"]: c for c in cards}
+    for item in out:
+        # `failed` is the desk's word for a stalled session, and it is wrong for
+        # a task that stopped on purpose to ask something. The task's own status
+        # knows the difference; the desk does not.
+        card = by_card.get(item["card"])
+        if item["reason"] == "failed" and card and card.get("status") == "stopped":
+            item = {**item, "reason": "input-required", "tag": "CLARIFY"}
+        keep = best.get(item["card"])
+        if keep is None or (keep["severity"], keep["reason"]) > (item["severity"], item["reason"]):
+            best[item["card"]] = item
+    return list(best.values())
 
 
 #: Which script means which desk. A session belongs to whoever is RUNNING it,
