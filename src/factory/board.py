@@ -116,6 +116,9 @@ _TASK_FILENAME = re.compile(r"^(\d+)-(.+)$")
 _VERDICT = re.compile(r"^\[(DEFECT|SCOPE|READY)")
 
 _DEFECT_PREFIX = "[DEFECT"
+#: A human's answer, written by the board and by ralph.sh. It settles whatever
+#: question stands above it.
+_ANSWER_PREFIX = "[ANSWER]"
 _READY_PREFIX = "[READY"
 _SCOPE_PREFIX = "[SCOPE"
 
@@ -577,6 +580,19 @@ def _review_state(path: Path) -> tuple[int, str | None]:
             cycles += 1
         if _VERDICT.match(line):
             verdict = line
+        elif line.startswith(_ANSWER_PREFIX):
+            # A question with an answer under it is settled. Clearing the
+            # verdict here is what lets the card move: a [SCOPE] is answered by
+            # a human and by nobody else, so without this the board derived
+            # `blocked` forever from a verdict that had already been answered,
+            # went on offering an Answer button for a question just answered,
+            # and the dispatcher never picked the task up because it saw an
+            # open question too.
+            #
+            # Only the verdict clears. `cycles` counts the whole argument and
+            # is what escalates at the cap; answering one round does not
+            # forgive the rounds before it.
+            verdict = None
     return cycles, verdict
 
 

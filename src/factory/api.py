@@ -1264,8 +1264,14 @@ def request_start(repo: Path, card: str) -> Path:
     return review
 
 
+#: The journal line that settles a question. Written here and by ralph.sh, and
+#: read by board.py to tell an answered verdict from an open one.
+ANSWER_PREFIX = "[ANSWER]"
+
+
 def write_answer(repo: Path, card: str, text: str) -> Path:
-    """Answer a [CLARIFY]. Writes the file ralph.sh --resume already reads."""
+    """Answer a [CLARIFY] or a [SCOPE]. Writes the file ralph.sh reads, and the
+    journal line everything else reads."""
     num = "".join(ch for ch in card if ch.isdigit())
     if not num:
         raise ValueError(f"not a card id: {card!r}")
@@ -1278,6 +1284,23 @@ def write_answer(repo: Path, card: str, text: str) -> Path:
         f"# Answer — CARD-{num}\n\n_Answered via the board, {stamp}._\n\n{text.strip()}\n",
         encoding="utf-8",
     )
+
+    # Journal it, or nothing downstream can tell the question was settled.
+    #
+    # ralph.sh writes this when it clears a worker's [CLARIFY]. A QA [SCOPE] has
+    # no such moment: it is answered here and nowhere else. Without a line in
+    # the journal the board kept deriving `blocked` from a verdict that was
+    # already answered, so the card went on offering an Answer button for a
+    # question the human had just answered, and the dispatcher never picked it
+    # up because it, too, saw an open question.
+    journal = repo / "review" / f"{num.zfill(4)}.md"
+    try:
+        journal.parent.mkdir(parents=True, exist_ok=True)
+        with journal.open("a", encoding="utf-8") as fh:
+            fh.write(f"{ANSWER_PREFIX} cycle=0 :: human answered; see {target.name}\n")
+        _shared(journal)
+    except OSError:
+        pass          # the answer is on disk; a missing hop is not worth losing it
     return target
 
 

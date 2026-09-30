@@ -71,14 +71,27 @@ queued_in() {                       # queued_in <project-dir>
 # [CLARIFY], so the question being gone is what makes this stop firing — the
 # answer file can sit there forever afterwards and never restart anything.
 answered_since() {                  # answered_since <project-dir> <num>
-  local repo="$1" num="$2" a wt
+  local repo="$1" num="$2" a wt last
   for a in "$repo/answers/CARD-$num.md" "$repo/answers/$num.md"; do
     [ -f "$a" ] || continue
-    # The question lives in the worktree's STATUS.md while the task is live.
+
+    # A worker's question lives in STATUS.md.
     for wt in "$HOME/worktrees/$num" "$repo"; do
       [ -f "$wt/STATUS.md" ] || continue
       grep -qE '^-?[[:space:]]*\[CLARIFY:' "$wt/STATUS.md" 2>/dev/null && return 0
     done
+
+    # QA's lives in the journal, and this only looked for the worker's — so an
+    # answered [SCOPE] sat forever: the human answered, and the one loop that
+    # could act on it was watching the wrong file.
+    #
+    # The last decision line in the journal decides. [ANSWER] under it means a
+    # human has ruled and the task should move; a verdict under that means the
+    # agents have moved since and this answer is spent. Self-limiting: the next
+    # round writes a new verdict and this stops firing.
+    [ -f "$repo/review/$num.md" ] || continue
+    last="$(grep -oE '^\[(SCOPE|CLARIFY|DEFECT|READY|ANSWER)' "$repo/review/$num.md" | tail -1)"
+    [ "$last" = "[ANSWER" ] && return 0
   done
   return 1
 }

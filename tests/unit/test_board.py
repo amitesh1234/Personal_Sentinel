@@ -721,3 +721,46 @@ def test_a_defect_still_goes_back_to_the_worker() -> None:
         log_status="open", review_cycles=1, verdict="[DEFECT:P1:REQ-002] wrong",
         on_a_branch=True, max_cycles=3,
     ) == "defect"
+
+
+def test_an_answer_settles_the_question_above_it(tmp_path: Path) -> None:
+    """A [SCOPE] is answered by a human and by nobody else. Without this the
+    board derived `blocked` forever from a verdict already answered, went on
+    offering an Answer button for a question just answered, and the dispatcher
+    never picked the task up because it saw an open question too."""
+    from factory.board import _review_state
+    j = tmp_path / "0002.md"
+    j.write_text(
+        "[SCOPE:P1:REQ-002] Which reading?\n"
+        "[ANSWER] cycle=0 :: human answered; see CARD-0002.md\n",
+        encoding="utf-8",
+    )
+    _, verdict = _review_state(j)
+    assert verdict is None, "the question is settled"
+
+
+def test_a_verdict_after_an_answer_stands(tmp_path: Path) -> None:
+    """The agents have moved since; that answer is spent."""
+    from factory.board import _review_state
+    j = tmp_path / "0003.md"
+    j.write_text(
+        "[SCOPE:P1:REQ-002] Which reading?\n"
+        "[ANSWER] cycle=0 :: human answered\n"
+        "[SCOPE:P1:REQ-002] A new one, about indentation.\n",
+        encoding="utf-8",
+    )
+    _, verdict = _review_state(j)
+    assert verdict is not None and verdict.startswith("[SCOPE")
+
+
+def test_answering_one_round_does_not_forgive_the_rounds_before_it(tmp_path: Path) -> None:
+    """cycles counts the whole argument and is what escalates at the cap."""
+    from factory.board import _review_state
+    j = tmp_path / "0004.md"
+    j.write_text(
+        "[DEFECT:P1:REQ-001] one\n[DEFECT:P1:REQ-001] two\n"
+        "[SCOPE:P1:REQ-001] which?\n[ANSWER] cycle=0 :: answered\n",
+        encoding="utf-8",
+    )
+    cycles, verdict = _review_state(j)
+    assert cycles == 2 and verdict is None
