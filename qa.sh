@@ -42,9 +42,25 @@ NUM="${ID#CARD-}"
 COMMON="$(git rev-parse --git-common-dir 2>/dev/null || echo .git)"
 PROJECT_ROOT="$(cd "$(dirname "$COMMON")" && pwd)"
 REVIEW="$PROJECT_ROOT/review/$NUM.md"
+
 mkdir -p "$PROJECT_ROOT/review"
 LOG=".ralph/qa-$NUM.log"
 mkdir -p review .ralph
+
+# Where QA is told to WRITE. Inside the worktree, deliberately.
+#
+# $REVIEW resolves outside the working directory — review/ is a symlink into
+# the project — and Claude Code refuses a write outside its working directory
+# whatever the allowlist says. QA verified a card, wrote both acceptance test
+# files, reached [READY], and then could not record it: Write, Edit and two
+# Bash routes were all denied. The harness read the journal, found no verdict,
+# and reported "QA stopped without a verdict" — a clean pass turned into rc 1,
+# with the conclusion sitting in a transcript nobody reads.
+#
+# So the agent writes where it is allowed and the shell moves it where it
+# belongs. The shell is delivery and has no permission layer over it.
+DRAFT="$(dirname "$LOG")/review-$NUM.md"
+: > "$DRAFT"
 
 notify() { ./lib/notify.sh "$ID" "$1" "${2:-}" || echo "warn: notify failed ($1)" >&2; }
 
@@ -116,6 +132,7 @@ cat > "$QA_SETTINGS" <<JSON
     "allow": [
       "Read", "Glob", "Grep", "TodoWrite",
       "Edit(review/**)", "Write(review/**)", "MultiEdit(review/**)",
+      "Edit(.ralph/**)", "Write(.ralph/**)", "MultiEdit(.ralph/**)",
       "Edit($PROJECT_ROOT/review/**)", "Write($PROJECT_ROOT/review/**)",
       "MultiEdit($PROJECT_ROOT/review/**)",
       "Edit(tests/acceptance/**)", "Write(tests/acceptance/**)",
@@ -159,8 +176,14 @@ listed in scripts/quarantine.txt, it was quarantined precisely because it
 contradicts a decision above — rewrite it to assert the decision, and say in
 your review that the quarantine line can be removed.
 
-Append your review to $REVIEW. End with exactly one [DEFECT:...], [SCOPE:...]
-or [READY] line. Do not read STATUS.md.
+The thread so far, which you cannot read from disk — it lives outside this
+worktree:
+$( [ -s "$REVIEW" ] && cat "$REVIEW" || echo "(this is the first review)" )
+
+Write your review to $DRAFT. That file, not the journal: the journal is outside
+this worktree and a write there will be refused. The loop appends your draft to
+the journal when you finish. End with exactly one [DEFECT:...], [SCOPE:...] or
+[READY] line. Do not read STATUS.md.
 
 A [SCOPE] or a [DEFECT] that needs a human goes on a screen the person reading
 it did not write the code for. So end that line with one more line:
@@ -206,6 +229,15 @@ if ! git diff --quiet -- tests/acceptance 2>/dev/null ||
       commit -q -m "$ID: acceptance tests (cycle $((cycles + 1)))" -- tests/acceptance || true
   echo "  committed QA's acceptance tests"
 fi
+# The draft into the journal, before anything reads a verdict from it.
+if [ -s "$DRAFT" ]; then
+  { printf '\n'; cat "$DRAFT"; } >> "$REVIEW"
+  chmod 0666 "$REVIEW" 2>/dev/null || true
+  echo "  folded QA's review into $REVIEW"
+else
+  echo "  warn: QA wrote no review draft at $DRAFT" >&2
+fi
+
 verdict="$(grep -E '^\[(DEFECT|SCOPE|READY)' "$REVIEW" | tail -1)"
 
 case "$verdict" in

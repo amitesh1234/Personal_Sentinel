@@ -1346,3 +1346,43 @@ def test_a_question_exit_code_means_the_same_thing_in_both_loops() -> None:
     for name in ("ralph.sh", "qa.sh"):
         body = (REPO / name).read_text(encoding="utf-8")
         assert "exit 4" in body, f"{name} has no question exit"
+
+
+# --- an agent can only write where it is standing --------------------------
+def test_qa_is_told_to_write_inside_its_own_worktree() -> None:
+    """The journal lives in the project and review/ is a symlink out of the
+    worktree. Claude Code refuses a write outside its working directory
+    whatever the allowlist says — so QA verified a card, wrote both acceptance
+    files, reached [READY], and could not record it. Write, Edit and two Bash
+    routes were all denied, the harness found no verdict, and a clean pass came
+    out as 'QA stopped without a verdict'."""
+    body = (REPO / "qa.sh").read_text(encoding="utf-8")
+    prompt = body[body.index("Write your review to"):]
+    prompt = prompt[: prompt.index("[READY] line")]
+    assert "$DRAFT" in prompt, "QA is still pointed at a path outside its worktree"
+    assert "$REVIEW" not in prompt, "the prompt still names the journal as the write target"
+
+
+def test_the_draft_is_folded_into_the_journal_before_the_verdict_is_read() -> None:
+    """Otherwise the agent writes somewhere real and the harness still reads an
+    empty journal."""
+    body = (REPO / "qa.sh").read_text(encoding="utf-8")
+    fold = body.index('cat "$DRAFT"; } >> "$REVIEW"')
+    read = body.index("""verdict="$(grep -E '^\\[(DEFECT|SCOPE|READY)'""")
+    assert fold < read, "the verdict is read before the draft is folded in"
+
+
+def test_qa_may_write_the_draft_it_is_asked_for() -> None:
+    """The allowlist covered review/ and tests/acceptance/ and not the place
+    the draft actually goes."""
+    body = (REPO / "qa.sh").read_text(encoding="utf-8")
+    block = body[body.index('cat > "$QA_SETTINGS"'):]
+    # to the heredoc TERMINATOR, not to the JSON in its opener
+    block = block[: block.index("\nJSON\n")]
+    assert '"Write(.ralph/**)"' in block, "QA cannot write its own draft"
+
+
+def test_qa_is_handed_the_thread_it_can_no_longer_read() -> None:
+    """Reading the journal is the same cross-boundary problem as writing it."""
+    body = (REPO / "qa.sh").read_text(encoding="utf-8")
+    assert "The thread so far, which you cannot read from disk" in body
