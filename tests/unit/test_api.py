@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 
 # --- the question, not the evidence ---------------------------------------
 def test_the_ask_is_the_question_not_the_file_paths() -> None:
@@ -47,3 +49,37 @@ def test_only_the_kinds_that_wait_carry_an_ask() -> None:
     assert _DECIDES == {"SCOPE", "CLARIFY"}
     for noise in ("ASSIGN", "DEFECT", "READY", "ASSUME", "NOTE"):
         assert noise not in _DECIDES
+
+
+def test_qas_own_plain_question_beats_the_extraction(tmp_path: Path) -> None:
+    """Extraction reads prose written for an engineer. When QA states the
+    choice plainly itself, that is the question and nothing is inferred."""
+    from factory.api import thread
+    (tmp_path / "review").mkdir()
+    (tmp_path / "review" / "0002.md").write_text(
+        "[SCOPE:P1:REQ-002] `DocumentStore(path)` defaults to `_one_chunk` "
+        "(`src/rag/store.py:92`). A human must decide which.\n"
+        "[ASK] Should storing a document split it automatically, "
+        "or only when the caller asks?\n",
+        encoding="utf-8",
+    )
+    rows = thread(tmp_path, "0002")
+    assert len(rows) == 1, "the [ASK] stands as a second thing to answer"
+    assert rows[0]["kind"] == "SCOPE"
+    assert rows[0]["ask"] == (
+        "Should storing a document split it automatically, "
+        "or only when the caller asks?"
+    )
+    assert "store.py:92" in rows[0]["text"], "the technical finding is still kept"
+
+
+def test_extraction_still_covers_a_verdict_with_no_ask(tmp_path: Path) -> None:
+    """Worker [CLARIFY]s have no such convention, and older reviews predate it."""
+    from factory.api import thread
+    (tmp_path / "review").mkdir()
+    (tmp_path / "review" / "0003.md").write_text(
+        "[SCOPE:P1:REQ-009] Wire it or do not. A human must decide which.\n",
+        encoding="utf-8",
+    )
+    rows = thread(tmp_path, "0003")
+    assert rows[0]["ask"].startswith("Wire it or do not."), rows[0]["ask"]

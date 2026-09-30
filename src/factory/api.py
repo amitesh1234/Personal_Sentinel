@@ -899,7 +899,7 @@ def write_spec(repo: Path, spec: dict[str, Any]) -> dict[str, Any]:
 NOTE_PREFIX = "[NOTE]"
 
 _SIGNAL = re.compile(
-    r"^\[(?P<kind>ASSIGN|DEFECT|READY|SCOPE|CLARIFY|ASSUME|NOTE)(?::(?P<meta>[^\]]*))?\]"
+    r"^\[(?P<kind>ASSIGN|DEFECT|READY|SCOPE|CLARIFY|ASSUME|NOTE|ASK)(?::(?P<meta>[^\]]*))?\]"
     r"\s*(?P<body>.*)$"
 )
 
@@ -981,13 +981,27 @@ def thread(repo: Path, card: str) -> list[dict[str, Any]]:
         body = (m.group("body") or "").strip()
         who, _, said = body.partition("::")
         said_text = said.strip() or body.strip()
+        # QA is asked to close a human-facing verdict with a plain-language
+        # [ASK]. When it does, that IS the question and nothing has to be
+        # inferred from prose written for an engineer. It attaches to the
+        # verdict above it rather than standing alone as an entry — on its own
+        # it reads as a second, unexplained thing to answer.
+        if kind == "ASK":
+            for prev in reversed(entries):
+                if prev["kind"] in _DECIDES:
+                    prev["ask"] = said_text
+                    break
+            continue
         entries.append({
             "kind": kind,
             "meta": (m.group("meta") or "").strip(),
             "who": who.strip() or None,
             "text": said_text,
             "detail": "\n".join(pending).strip(),
-            # Only where someone is actually waiting on an answer.
+            # Only where someone is actually waiting on an answer. QA's own
+            # [ASK] overwrites this when it follows; extraction is the fallback
+            # for a verdict written before that was asked for, and for a worker
+            # [CLARIFY], which has no such convention.
             "ask": _ask(said_text) if kind in _DECIDES else "",
         })
         pending = []

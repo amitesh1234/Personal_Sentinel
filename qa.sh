@@ -149,7 +149,22 @@ comment, not a defect — put the test in tests/acceptance/ if it is a
 requirement the code does not meet, and say so in your review.
 
 Append your review to $REVIEW. End with exactly one [DEFECT:...], [SCOPE:...]
-or [READY] line. Do not read STATUS.md." \
+or [READY] line. Do not read STATUS.md.
+
+A [SCOPE] or a [DEFECT] that needs a human goes on a screen the person reading
+it did not write the code for. So end that line with one more line:
+
+  [ASK] <the choice, in one sentence, no file paths, no line numbers, no
+        identifiers a non-engineer would have to look up>
+
+State the options as things a person can choose between, not as the technical
+condition that produced them. \"Should storing a document split it
+automatically, or only when the caller asks for it?\" is an [ASK]. \"REQ-002
+says the configured size but the story defines no configuration surface\" is
+the finding above it, not the question. Everything technical stays in the
+review, which is one click away and still read.
+
+Write no [ASK] after [READY] — nobody is being asked anything." \
       --output-format json 2>>"$LOG")
 rc=$?
 
