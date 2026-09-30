@@ -904,6 +904,49 @@ _SIGNAL = re.compile(
 )
 
 
+#: Kinds that stop and wait for a person. Nothing else in a thread does.
+_DECIDES = frozenset({"SCOPE", "CLARIFY"})
+
+#: A sentence that hands the choice over. Matched to find where the evidence
+#: stops and the question starts — not to understand it.
+_HANDOVER = re.compile(
+    r"a human must|human has to|must decide|a human may|needs? a (?:human|decision)"
+    r"|please (?:decide|choose)|who (?:owns|decides)|\?\s*$",
+    re.IGNORECASE,
+)
+
+_SENTENCE = re.compile(r"(?<=[.?!])\s+")
+
+
+def _ask(text: str) -> str:
+    """The question inside a verdict, in the words it was asked in.
+
+    A [SCOPE] is written evidence-first: six hundred characters of file paths,
+    line numbers and character counts, and then, last, the actual choice. On
+    screen that put the one thing a person has to answer at the bottom of the
+    one thing they could not read.
+
+    So this finds where the argument ends and the question begins, and returns
+    it VERBATIM. It never paraphrases: a summary of a requirement question that
+    is subtly wrong is worse than no summary, because it is the wrong question
+    answered confidently. If nothing here matches, the caller shows the whole
+    thing rather than guessing.
+    """
+    parts = [s.strip() for s in _SENTENCE.split(text.strip()) if s.strip()]
+    if not parts:
+        return ""
+    for i in range(len(parts) - 1, -1, -1):
+        if not _HANDOVER.search(parts[i]):
+            continue
+        ask = parts[i:]
+        # "A human must decide which." on its own names no options. Reach back
+        # for the sentence that lists them.
+        if i and len(" ".join(ask)) < 90:
+            ask = parts[i - 1:]
+        return " ".join(ask)
+    return ""
+
+
 def thread(repo: Path, card: str) -> list[dict[str, Any]]:
     """The review thread for one task, as entries a person can read.
 
@@ -937,12 +980,15 @@ def thread(repo: Path, card: str) -> list[dict[str, Any]]:
         kind = m.group("kind")
         body = (m.group("body") or "").strip()
         who, _, said = body.partition("::")
+        said_text = said.strip() or body.strip()
         entries.append({
             "kind": kind,
             "meta": (m.group("meta") or "").strip(),
             "who": who.strip() or None,
-            "text": (said.strip() or body.strip()),
+            "text": said_text,
             "detail": "\n".join(pending).strip(),
+            # Only where someone is actually waiting on an answer.
+            "ask": _ask(said_text) if kind in _DECIDES else "",
         })
         pending = []
     if pending and entries:

@@ -421,6 +421,8 @@ window.__factoryState = /*__FACTORY_STATE__*/null;
 .fx-ask{display:inline-block;margin:0 0 5px;padding:2px 8px;border-radius:999px;
   font-size:10.5px;font-weight:600;letter-spacing:.03em;text-transform:uppercase;
   color:#0f0f11;background:#ffce80}
+.fx-lead{margin:2px 0 4px;font-size:12px;color:#9a9aa2}
+.fx-q{font-size:13px;line-height:1.55;color:#f5f5f7}
 .fx-ev{margin-top:6px}
 .fx-ev summary{cursor:pointer;font-size:11.5px;color:#9a9aa2;list-style:none;
   padding:3px 0;user-select:none}
@@ -856,15 +858,34 @@ window.__factoryState = /*__FACTORY_STATE__*/null;
           if (authed) commentBox();
         }
 
-        /* Which entry is the question.
+        /* The one entry that is waiting on you.
 
-           A thread is mostly a record of things that already happened, and
-           exactly one line in it may be waiting on you. Nothing said which:
-           [SCOPE] and [CLARIFY] looked like every other tag, so the one entry
-           that needed an answer read as more history. */
-        function asks(e) {
-          if (e.kind !== "SCOPE" && e.kind !== "CLARIFY") return "";
-          return '<div class="fx-ask">Needs your decision</div>';
+           A thread is mostly a record of things that already happened, and at
+           most one line in it needs an answer. That line was rendered like
+           every other: six hundred characters of file paths and line numbers,
+           with the actual choice in the last sentence, under eighty-six lines
+           of working-out. The question was the hardest thing on the screen to
+           find.
+
+           So a decision leads with what is being asked, in the words it was
+           asked in, and everything technical goes behind Details. `ask` is
+           extracted server-side and never paraphrased — see _ask() in api.py.
+
+           `on` names the requirement rather than the task: a scope question is
+           always about what the requirement does not settle. */
+        function decision(e) {
+          var on = (e.meta || "").split(":").filter(function (x) {
+            return /^REQ-/i.test(x);
+          })[0];
+          return '<div class="fx-ask">Needs your decision</div>'
+            + '<div class="fx-lead">'
+            + (on ? on + " does not settle this. Your call:" : "Your call:")
+            + "</div>"
+            + '<div class="body fx-q">' + e.ask + "</div>"
+            + '<details class="fx-ev"><summary>Details</summary>'
+            + (e.text ? '<div class="detail">' + e.text + "</div>" : "")
+            + (e.detail ? '<div class="detail">' + e.detail + "</div>" : "")
+            + "</details>";
         }
 
         /* The reasoning behind an entry, folded away.
@@ -892,9 +913,9 @@ window.__factoryState = /*__FACTORY_STATE__*/null;
                     + (e.who ? '<span class="who">' + e.who + "</span>" : "")
                     + (e.meta ? '<span class="who">' + e.meta + "</span>" : "")
                     + "</div>"
-                    + asks(e)
-                    + (e.text ? '<div class="body">' + e.text + "</div>" : "")
-                    + evidence(e)
+                    + (e.ask ? decision(e) : (
+                        (e.text ? '<div class="body">' + e.text + "</div>" : "")
+                        + evidence(e)))
                     + "</div>";
                 }).join("")
               : '<div class="empty">Nothing yet. This fills as the task moves.</div>');
