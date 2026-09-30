@@ -224,7 +224,27 @@ echo "  review $((cycles + 1)): peak context ${used} tokens"
 # not: it lives in the project, outside any branch.
 if ! git diff --quiet -- tests/acceptance 2>/dev/null ||
    [ -n "$(git ls-files --others --exclude-standard -- tests/acceptance)" ]; then
-  git add -- tests/acceptance
+  # Stage what an acceptance test IS, and nothing else.
+  #
+  # A blanket `git add -- tests/acceptance` swept a scratch file onto the
+  # branch. QA had created it to run a probe, disclosed it in its review, and
+  # said plainly that it should be deleted — and could not: `rm` is denied to
+  # this session, and Write cannot unlink. So the agent knew the right action,
+  # the permission layer refused it, and the shell had no compensating step.
+  # That is the same shape as QA being unable to write its verdict.
+  #
+  # Anything else QA leaves behind simply stays untracked, which never reaches
+  # the branch. It is reported rather than deleted: a file this loop did not
+  # expect is worth a human seeing, not silently removing.
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    case "$(basename "$f")" in
+      test_*.py|conftest.py) git add -- "$f" ;;
+      *) echo "  left uncommitted, not an acceptance test: $f" >&2 ;;
+    esac
+  done <<EOF
+$(git ls-files --modified --others --exclude-standard -- tests/acceptance)
+EOF
   git -c user.name=qa -c user.email=qa@factory \
       commit -q -m "$ID: acceptance tests (cycle $((cycles + 1)))" -- tests/acceptance || true
   echo "  committed QA's acceptance tests"
