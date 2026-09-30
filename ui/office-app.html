@@ -421,6 +421,13 @@ window.__factoryState = /*__FACTORY_STATE__*/null;
 .fx-ask{display:inline-block;margin:0 0 5px;padding:2px 8px;border-radius:999px;
   font-size:10.5px;font-weight:600;letter-spacing:.03em;text-transform:uppercase;
   color:#0f0f11;background:#ffce80}
+.fx-needs{border-color:#ffce8047;background:linear-gradient(180deg,#ffce800f,transparent)}
+.fx-need{padding:10px 0;border-top:1px solid #ffffff14}
+.fx-need:first-of-type{border-top:0;padding-top:4px}
+.fx-need-hd{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.fx-need-tag{margin-left:auto;padding:2px 8px;border-radius:999px;font-size:10.5px;
+  font-weight:600;text-transform:uppercase;letter-spacing:.03em;color:#0f0f11;background:#ffce80}
+.fx-need-q{margin-top:6px;font-size:13px;line-height:1.55;color:#f5f5f7}
 .fx-done{display:inline-block;margin:0 0 5px;padding:2px 8px;border-radius:999px;
   font-size:10.5px;font-weight:600;letter-spacing:.03em;text-transform:uppercase;
   color:#8fe0a4;background:#8fe0a41f;border:1px solid #8fe0a43d}
@@ -543,6 +550,100 @@ window.__factoryState = /*__FACTORY_STATE__*/null;
      Fetched when the story is opened, not on the 2.5s poll — a thread per
      subtask every two and a half seconds is a lot of work to render something
      nobody is reading. */
+  /* Everything in this story that is waiting on you, at the top, answerable
+     here.
+
+     A story's questions were one drawer down each: you opened the story, read
+     a list of tasks, guessed which had stopped, opened it, and only then found
+     what it wanted. With three open questions that is three round trips to
+     learn there were three. The tasks and their logs are still below — this is
+     the short version that can also act.
+
+     The question text lives in each task's thread, not in the board state, so
+     one fetch per task that is actually waiting. Tasks nobody is waiting on
+     cost nothing. */
+  function needsYou(drawer, s, kids) {
+    var mine = kids.filter(function (c) { return c.nextAction; });
+    if (!mine.length) return;
+
+    var box = document.createElement("div");
+    box.className = "fx-act fx-needs";
+    box.innerHTML = "<h5>Needs you · " + mine.length + " of " + kids.length
+      + (kids.length === 1 ? " task" : " tasks") + "</h5>"
+      + (authed ? "" : '<div class="msg">Sign in, bottom right, to answer here.</div>');
+    drawer.insertBefore(box, drawer.firstChild);
+
+    mine.forEach(function (c) {
+      var num = String(c.id).padStart(4, "0");
+      var row = document.createElement("div");
+      row.className = "fx-need";
+      row.innerHTML =
+        '<div class="fx-need-hd"><span class="fx-sub-key">' + c.key + "</span>"
+        + '<span class="fx-sub-title">' + c.title + "</span>"
+        + '<span class="fx-need-tag">' + c.nextLabel + "</span></div>"
+        + '<div class="fx-need-q">' + (c.nextWhy || "") + "</div>"
+        + '<div class="msg out"></div>';
+      box.appendChild(row);
+
+      var q = "?card=" + num
+        + (s0().project ? "&project=" + encodeURIComponent(s0().project) : "");
+      // The plain question, when QA wrote one. Until it arrives the row shows
+      // nextWhy, which is always true and never specific.
+      fetch("/api/thread" + q, {cache: "no-store"})
+        .then(function (r) { return r.json(); })
+        .then(function (j) {
+          var open = ((j && j.entries) || []).filter(function (e) { return e.ask; });
+          if (open.length) row.querySelector(".fx-need-q").textContent = open[open.length - 1].ask;
+        })
+        .catch(function () { /* nextWhy stands */ });
+
+      if (!authed) return;
+      act(row, c, num);
+    });
+  }
+
+  /* The one legal move, inline. Same server-decided action as the task drawer:
+     this is a second place to press it, never a second thing to press. */
+  function act(row, c, num) {
+    var out = row.querySelector(".out");
+    var bar = document.createElement("div");
+    bar.className = "row"; bar.style.marginTop = "8px";
+    var go = document.createElement("button");
+    go.className = "go"; go.textContent = c.nextLabel;
+    bar.appendChild(go); row.appendChild(bar);
+
+    if (c.nextAction === "start") {
+      go.onclick = function () {
+        go.disabled = true; out.textContent = "queueing…";
+        post("/api/start", {card: num})
+          .then(function () { out.textContent = "queued — picked up within 15s"; })
+          .catch(function (e) { out.textContent = String(e.message); go.disabled = false; });
+      };
+      return;
+    }
+    if (c.nextAction !== "answer") { go.disabled = true; return; }
+
+    go.onclick = function () {
+      if (row.querySelector("textarea")) return;
+      var ta = document.createElement("textarea");
+      ta.placeholder = "Answer in your own words. If the worker was right, say so.";
+      var send = document.createElement("button");
+      send.className = "go"; send.textContent = "Write answer";
+      send.style.marginTop = "8px";
+      send.onclick = function () {
+        if (!ta.value.trim()) { out.textContent = "an empty answer clears nothing"; return; }
+        send.disabled = true; out.textContent = "writing…";
+        post("/api/answer", {card: num, text: ta.value})
+          .then(function (j) {
+            out.textContent = "wrote " + j.wrote + " — the loop picks it up";
+            ta.remove(); send.remove(); go.remove();
+          })
+          .catch(function (e) { out.textContent = String(e.message); send.disabled = false; });
+      };
+      row.appendChild(ta); row.appendChild(send); ta.focus();
+    };
+  }
+
   function story(drawer, s) {
     var kids = (window.__factoryState.cards || []).filter(function (c) {
       return c.parent === s.id && c.type !== "story";
@@ -550,6 +651,7 @@ window.__factoryState = /*__FACTORY_STATE__*/null;
     var box = document.createElement("div");
     box.className = "fx-act fx-story";
     box.dataset.key = s.key;
+    needsYou(drawer, s, kids);
     box.innerHTML = "<h5>Tasks in this story</h5>"
       + (kids.length ? "" : '<div class="msg">No tasks yet.</div>');
     drawer.appendChild(box);

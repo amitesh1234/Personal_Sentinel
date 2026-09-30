@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 
 
@@ -149,3 +150,48 @@ def test_a_later_question_supersedes_an_earlier_unanswered_one(tmp_path: Path) -
     )
     rows = [e for e in thread(tmp_path, "0003") if e["kind"] == "SCOPE"]
     assert not rows[0]["ask"] and rows[1]["ask"], "the live one is the newest"
+
+
+# --- sessions -------------------------------------------------------------
+def test_a_session_survives_a_restart(tmp_path: Path, monkeypatch) -> None:
+    """They lived in a dict, so every restart signed everyone out — and a
+    card's buttons are drawn only for a session, so the effect was not 'please
+    log in again' but an Answer button silently missing from a task that was
+    waiting for an answer."""
+    from factory import api
+    monkeypatch.setattr(api, "TOKEN_PATH", tmp_path / "ui-token")
+    monkeypatch.setattr(api, "_SESSIONS", {"abc": time.time() + 3600})
+    api._save_sessions()
+    monkeypatch.setattr(api, "_SESSIONS", {})
+    api._load_sessions()
+    assert "abc" in api._SESSIONS
+
+
+def test_an_expired_session_is_not_restored(tmp_path: Path, monkeypatch) -> None:
+    from factory import api
+    monkeypatch.setattr(api, "TOKEN_PATH", tmp_path / "ui-token")
+    monkeypatch.setattr(api, "_SESSIONS", {"stale": time.time() - 1,
+                                           "live": time.time() + 3600})
+    api._save_sessions()
+    monkeypatch.setattr(api, "_SESSIONS", {})
+    api._load_sessions()
+    assert "stale" not in api._SESSIONS
+    assert "live" in api._SESSIONS
+
+
+def test_the_session_file_is_not_readable_by_anyone_else(tmp_path: Path, monkeypatch) -> None:
+    from factory import api
+    monkeypatch.setattr(api, "TOKEN_PATH", tmp_path / "ui-token")
+    monkeypatch.setattr(api, "_SESSIONS", {"abc": time.time() + 3600})
+    api._save_sessions()
+    assert api._session_file().stat().st_mode & 0o077 == 0, "a session id is a credential"
+
+
+def test_a_corrupt_session_file_does_not_lock_everyone_out(tmp_path: Path, monkeypatch) -> None:
+    """A half-written file must cost a re-login, not the whole board."""
+    from factory import api
+    monkeypatch.setattr(api, "TOKEN_PATH", tmp_path / "ui-token")
+    (tmp_path / "sessions.json").write_text("{not json", encoding="utf-8")
+    monkeypatch.setattr(api, "_SESSIONS", {})
+    api._load_sessions()
+    assert api._SESSIONS == {}

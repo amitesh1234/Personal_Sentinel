@@ -717,6 +717,7 @@ class _Server(ThreadingHTTPServer):
 
 def serve(repo: Path, ui_dir: Path, port: int = 8080) -> None:
     """Serve the board on localhost. Bound to 127.0.0.1, never 0.0.0.0."""
+    _load_sessions()
     handler = partial(_Handler)
     _Handler.repo = repo
     _Handler.ui_dir = ui_dir
@@ -787,6 +788,47 @@ def _note_failure(who: str) -> None:
     _FAILURES.setdefault(who, []).append(time.time())
 
 
+def _session_file() -> Path:
+    """Beside the token, and only ever readable by the account that serves."""
+    return TOKEN_PATH.with_name("sessions.json")
+
+
+def _save_sessions() -> None:
+    """Keep sessions across a restart.
+
+    They lived in a dict, so every restart of this server signed everyone out —
+    and a card's buttons are drawn only for a session, so the effect was not
+    "please log in again" but an Answer button silently missing from a task
+    that was waiting for an answer. Nothing said why.
+
+    Written 0600 via a temp file and a rename, so a crash mid-write cannot
+    leave a half-parsed file that locks everyone out instead.
+    """
+    path = _session_file()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(_SESSIONS), encoding="utf-8")
+        tmp.chmod(0o600)
+        tmp.replace(path)
+    except OSError:
+        pass          # a session that does not outlive a restart is the old behaviour
+
+
+def _load_sessions() -> None:
+    """Read them back, dropping any that expired while we were down."""
+    try:
+        raw = json.loads(_session_file().read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return
+    if not isinstance(raw, dict):
+        return
+    now = time.time()
+    for sid, expires in raw.items():
+        if isinstance(sid, str) and isinstance(expires, (int, float)) and expires > now:
+            _SESSIONS[sid] = float(expires)
+
+
 def login(password: str, who: str) -> str | None:
     """Exchange the shared secret for a session id, or None."""
     if _rate_limited(who):
@@ -799,6 +841,7 @@ def login(password: str, who: str) -> str | None:
         return None
     sid = secrets.token_urlsafe(32)
     _SESSIONS[sid] = time.time() + SESSION_TTL
+    _save_sessions()
     return sid
 
 
