@@ -1442,3 +1442,21 @@ def test_the_result_is_logged_before_the_loop_dies_on_it() -> None:
     block = block[: block.index("exit 1")]
     assert '"$out"' in block, "the claude result is still thrown away on failure"
     assert '"$rc"' in block, "the exit status is still not recorded"
+
+
+def test_no_stop_is_journalled_unconditionally() -> None:
+    """Placed above a one-liner `if`, _journal_stop runs every round. RAG-4
+    succeeded with '[STOP] no response within 14400s' and 'nobody is working on
+    this' in the middle of its journal, two lines before QA passed it. A false
+    stop is worse than none: it is the record saying the opposite of what
+    happened."""
+    lines = (REPO / "ralph.sh").read_text(encoding="utf-8").split("\n")
+    bad = []
+    for n, line in enumerate(lines):
+        if "_journal_stop " not in line or line.strip().startswith("#"):
+            continue
+        nxt = lines[n + 1] if n + 1 < len(lines) else ""
+        # A guard that opens AND closes on the next line never guarded this call.
+        if re.match(r"\s*if .*;\s*then .*;\s*(exit|fi)", nxt):
+            bad.append((n + 1, nxt.strip()[:60]))
+    assert not bad, f"_journal_stop runs before its guard, so it always fires: {bad}"

@@ -293,8 +293,16 @@ Read STATUS.md first. Run ./checks.sh. Commit when it passes." \
     exit 1
   fi
 
-  _journal_stop "no response within ${MAX_SECONDS}s"
-  if [ "$rc" -eq 124 ]; then notify timeout "no response within ${MAX_SECONDS}s"; exit 1; fi
+  # Inside the conditional, not before it. Placed above a one-liner `if` this
+  # ran on EVERY round: RAG-4 succeeded with a [STOP] no response within 14400s
+  # and "nobody is working on this" sitting in the middle of its journal, two
+  # lines before QA picked it up and passed it. A false stop is worse than no
+  # stop — it is the record saying the opposite of what happened.
+  if [ "$rc" -eq 124 ]; then
+    _journal_stop "no response within ${MAX_SECONDS}s"
+    notify timeout "no response within ${MAX_SECONDS}s"
+    exit 1
+  fi
   # Record WHY before dying.
   #
   # $out is the claude result JSON — the only artefact that says how the
