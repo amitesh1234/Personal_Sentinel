@@ -83,6 +83,22 @@ clarify_line() { grep -nE "$SIGNAL_CLARIFY_RE" STATUS.md 2>/dev/null | head -1; 
 #
 # The project copy is authoritative and is listed first. The worktree spellings
 # stay as a fallback for a checkout that predates the symlink.
+# A stop, in the journal a person reads.
+#
+# Every failure exit here was Telegram-only, and Telegram is unconfigured by
+# design — so a round that died left the board reading "implementing (cycle 1)"
+# for ever and nothing anywhere durable saying otherwise. The [CLARIFY] path
+# was fixed for exactly this; the failure paths were not.
+_journal_stop() {         # _journal_stop <why> [detail]
+  mkdir -p "$(dirname "$_JOURNAL")" 2>/dev/null || true
+  {
+    printf '[STOP] %s\n' "$1"
+    [ -n "${2:-}" ] && printf '%s\n' "$2" | head -c 600
+    printf '[ASSIGN] human cycle=0 :: the round stopped; nobody is working on this\n'
+  } >> "$_JOURNAL" 2>/dev/null || true
+  chmod 0666 "$_JOURNAL" 2>/dev/null || true
+}
+
 answer_file() {
   local n="${ID#CARD-}" c root
   root="$(cd "$(dirname "$(git rev-parse --git-common-dir 2>/dev/null || echo .git)")" && pwd)"
@@ -191,6 +207,7 @@ while ! ./checks.sh >>"$LOG" 2>&1; do
     printf '%s\n' "$lint_out" >>"$LOG"
     lint_fails=$((lint_fails + 1))
     if [ "$lint_fails" -ge 3 ]; then
+      _journal_stop "STATUS.md failed its schema lint three rounds running"
       notify failed "STATUS.md has failed its schema lint three rounds running:
 $lint_out"
       echo "STATUS.md still fails its lint after three rounds — stopping" >&2
@@ -210,34 +227,35 @@ Fix exactly that, then continue with the task.
   # model returns, so without this one hung session holds the loop open
   # indefinitely: precisely the never-terminating session this design exists
   # to avoid.
-  out=$(FACTORY_CARD_ID="$ID" FACTORY_ITER="$i" \
-        # The human's decisions, in the round prompt.
-        #
-        # answers/ was only ever read by the [CLARIFY] resume path, and a re-stamp
-        # resets STATUS.md, so the question was gone and the block never ran. The
-        # answer sat one symlink away, readable and unread, and the worker built
-        # the reading the human had rejected — twice — because the live acceptance
-        # test asserted it and nothing else spoke for the human.
-        #
-        # A decision the human has made outranks a test that contradicts it, and
-        # the worker may not edit tests/acceptance/ — so the only correct move
-        # there is to stop and say so. That is spelled out rather than implied.
-        ANSWERS=""
-        _ANSWER_FILE="$(answer_file 2>/dev/null || true)"
-        if [ -n "$_ANSWER_FILE" ] && [ -s "$_ANSWER_FILE" ]; then
-          ANSWERS="
-        DECISIONS THE HUMAN HAS ALREADY MADE ON THIS TASK ($_ANSWER_FILE):
-        $(cat "$_ANSWER_FILE")
-        
-        These outrank your own reading of the requirement. If an acceptance test
-        asserts the opposite of one of them, do NOT implement the test and do NOT
-        edit it — you may not touch tests/acceptance/. Stop with a [CLARIFY] in
-        STATUS.md naming the test and the decision it contradicts, so QA can
-        change it. Implementing a test you know contradicts the human is the one
-        failure this factory exists to prevent.
-        "
-        fi
+      # The human's decisions, in the round prompt.
+      #
+      # answers/ was only ever read by the [CLARIFY] resume path, and a re-stamp
+      # resets STATUS.md, so the question was gone and the block never ran. The
+      # answer sat one symlink away, readable and unread, and the worker built
+      # the reading the human had rejected — twice — because the live acceptance
+      # test asserted it and nothing else spoke for the human.
+      #
+      # A decision the human has made outranks a test that contradicts it, and
+      # the worker may not edit tests/acceptance/ — so the only correct move
+      # there is to stop and say so. That is spelled out rather than implied.
+      ANSWERS=""
+      _ANSWER_FILE="$(answer_file 2>/dev/null || true)"
+      if [ -n "$_ANSWER_FILE" ] && [ -s "$_ANSWER_FILE" ]; then
+        ANSWERS="
+      DECISIONS THE HUMAN HAS ALREADY MADE ON THIS TASK ($_ANSWER_FILE):
+      $(cat "$_ANSWER_FILE")
+      
+      These outrank your own reading of the requirement. If an acceptance test
+      asserts the opposite of one of them, do NOT implement the test and do NOT
+      edit it — you may not touch tests/acceptance/. Stop with a [CLARIFY] in
+      STATUS.md naming the test and the decision it contradicts, so QA can
+      change it. Implementing a test you know contradicts the human is the one
+      failure this factory exists to prevent.
+      "
+      fi
 
+
+  out=$(FACTORY_CARD_ID="$ID" FACTORY_ITER="$i" \
         timeout "$MAX_SECONDS" claude -p "${LINT_FIX}$(cat .agents/roles/work.md)
 
 Task: $ID
@@ -260,6 +278,7 @@ Read STATUS.md first. Run ./checks.sh. Commit when it passes." \
       # Round 1 has the smallest STATUS.md this task will ever have. If that
       # does not fit, nothing downstream gets cheaper — retrying is paying
       # twice for the same answer.
+      _journal_stop "hard cap on round 1 — this task should have been three tasks"
       notify too-big "hard cap on round 1 — this task should have been three tasks"
       exit 1
     fi
@@ -269,12 +288,29 @@ Read STATUS.md first. Run ./checks.sh. Commit when it passes." \
       echo "hard cap, but Done grew — restarting fresh from STATUS.md ($restarts/2)"
       continue
     fi
+    _journal_stop "hard cap with no progress, restart budget spent"
     notify too-big "hard cap with no progress, restart budget spent"
     exit 1
   fi
 
+  _journal_stop "no response within ${MAX_SECONDS}s"
   if [ "$rc" -eq 124 ]; then notify timeout "no response within ${MAX_SECONDS}s"; exit 1; fi
-  if [ "$rc" -ne 0 ]; then notify failed "$(tail -30 "$LOG")"; exit 1; fi
+  # Record WHY before dying.
+  #
+  # $out is the claude result JSON — the only artefact that says how the
+  # session ended — and it was captured into a variable and thrown away. $rc
+  # was never logged at all. So the loop's account of its own death was
+  # `tail -30 $LOG`, which held nothing but a green oracle run, and the real
+  # cause (a dropped HTTPS response mid-stream) was recoverable only from
+  # ~/.claude/projects/**/*.jsonl, which the factory does not know exists.
+  if [ "$rc" -ne 0 ]; then
+    {
+      printf '\n--- round %s: claude exited %s ---\n' "$i" "$rc"
+      printf '%s\n' "$out" | head -c 4000
+    } >> "$LOG"
+    _journal_stop "round $i: the session exited $rc" "$out"
+    notify failed "$(tail -30 "$LOG")"; exit 1
+  fi
 
   # The soft cap asks "is this task too big for ONE context?", so the measure
   # is the LARGEST SINGLE TURN, not the round's total.
@@ -290,6 +326,9 @@ Read STATUS.md first. Run ./checks.sh. Commit when it passes." \
                   | (.input_tokens // 0) + (.cache_read_input_tokens // 0)
                   + (.cache_creation_input_tokens // 0) + (.output_tokens // 0) ]
                 | max' <<<"$out" 2>/dev/null) || {
+    { printf '\n--- round %s: unparseable result ---\n' "$i"
+      printf '%s\n' "$out" | head -c 4000; } >> "$LOG"
+    _journal_stop "round $i: the session returned nothing parseable" "$out"
     notify failed "claude returned no parseable usage — see $LOG"; exit 1; }
   echo "  round $i: peak context ${used} tokens (soft cap ${SOFT_TOKENS})" | tee -a "$LOG"
 
@@ -320,6 +359,7 @@ Read STATUS.md first. Run ./checks.sh. Commit when it passes." \
   if [ "$used" -gt "$SOFT_TOKENS" ]; then
     soft=$((soft + 1)); trim_status STATUS.md
     if [ "$soft" -ge 2 ]; then
+      _journal_stop "two rounds over ${SOFT_TOKENS} tokens — split this task"
       notify too-big "two rounds over ${SOFT_TOKENS} tokens — split this task"; exit 1
     fi
   else
@@ -333,6 +373,7 @@ Read STATUS.md first. Run ./checks.sh. Commit when it passes." \
   if [ "$now_done" -le "$prev_done" ] && [ "$now_head" = "$prev_head" ]; then
     stalled=$((stalled + 1))
     if [ "$stalled" -ge 2 ]; then
+      _journal_stop "no progress for two rounds"
       notify stalled "$(tail -30 "$LOG")"; exit 1
     fi
   else
@@ -341,6 +382,7 @@ Read STATUS.md first. Run ./checks.sh. Commit when it passes." \
   prev_done=$now_done; prev_head=$now_head
 
   if [ "$i" -ge "$MAX_ITER" ]; then
+    _journal_stop "round $i: reached the round cap"
     notify failed "$(tail -30 "$LOG")"; exit 1
   fi
 done
@@ -362,6 +404,7 @@ done
 # absent remote is still a hard failure unless factory.conf says local.
 if ! git remote get-url origin >/dev/null 2>&1; then
   if [ "${DELIVERY:-remote}" != local ]; then
+    _journal_stop "passed every gate but there is nowhere to deliver"
     notify failed "$ID passed every gate but there is NO REMOTE configured — nothing was delivered. Run setup/30-remote.sh, or set DELIVERY=\"local\" in factory.conf."
     echo "FAIL: $ID is green but has nowhere to push. Run setup/30-remote.sh," >&2
     echo "      or set DELIVERY=\"local\" in factory.conf if this project has no remote." >&2
@@ -372,6 +415,7 @@ if ! git remote get-url origin >/dev/null 2>&1; then
   exit 0
 fi
 if ! git push origin "HEAD:refs/heads/feature/$ID" >>"$LOG" 2>&1; then
+  _journal_stop "passed every gate but the push failed"
   notify failed "$ID passed every gate but the push failed:
 $(tail -5 "$LOG")"
   echo "FAIL: $ID is green but the push failed — see $LOG" >&2

@@ -1386,3 +1386,59 @@ def test_qa_is_handed_the_thread_it_can_no_longer_read() -> None:
     """Reading the journal is the same cross-boundary problem as writing it."""
     body = (REPO / "qa.sh").read_text(encoding="utf-8")
     assert "The thread so far, which you cannot read from disk" in body
+
+
+# --- a round that dies has to say so ---------------------------------------
+def test_the_env_prefix_is_not_severed_by_a_comment() -> None:
+    """A backslash continuation followed by a comment line turns an env prefix
+    into two plain assignments in a subshell: never exported, and `claude` ran
+    27 lines later with neither set. I did that when I added the answers block.
+    It made ralph.sh's whole hard-cap branch dead code, because the PreCompact
+    hook dies without FACTORY_CARD_ID before it can WIP-commit."""
+    body = (REPO / "ralph.sh").read_text(encoding="utf-8")
+    i = body.index('out=$(FACTORY_CARD_ID=')
+    after = body[i:].split("\n")
+    assert after[0].rstrip().endswith("\\"), "the prefix line no longer continues"
+    nxt = after[1].strip()
+    assert nxt and not nxt.startswith("#"), (
+        f"a comment follows the continuation, severing the env prefix: {nxt[:60]}"
+    )
+    assert "claude" in nxt or "timeout" in nxt, f"unexpected continuation: {nxt[:60]}"
+
+
+def test_every_failure_exit_reaches_the_journal() -> None:
+    """notify is Telegram and Telegram is unconfigured by design, so a round
+    that died left the board reading 'implementing (cycle 1)' for ever with
+    nothing durable saying otherwise. The [CLARIFY] path was fixed for exactly
+    this; the failure paths were not, and it cost a forensic to find out why a
+    run stopped."""
+    lines = (REPO / "ralph.sh").read_text(encoding="utf-8").split("\n")
+    bad = []
+    for n, line in enumerate(lines):
+        if not re.search(r"notify (failed|stalled|timeout|too-big) ", line):
+            continue
+        if line.strip().startswith("#") or "notify()" in line or "./lib/notify.sh" in line:
+            continue
+        window = "\n".join(lines[max(0, n - 6):n + 1])
+        if "_journal_stop" not in window:
+            bad.append((n + 1, line.strip()[:60]))
+    assert not bad, f"failure exits that leave no journal entry: {bad}"
+
+
+def test_a_stop_hands_the_task_back_to_a_human() -> None:
+    """Otherwise the board shows an agent working on something nobody is."""
+    body = (REPO / "ralph.sh").read_text(encoding="utf-8")
+    fn = body[body.index("_journal_stop() {"):]
+    fn = fn[: fn.index("\n}")]
+    assert "[STOP]" in fn
+    assert "[ASSIGN] human" in fn, "a dead round still reads as assigned to an agent"
+
+
+def test_the_result_is_logged_before_the_loop_dies_on_it() -> None:
+    """$out is the only artefact that says how a session ended, and it was
+    captured into a variable and discarded."""
+    body = (REPO / "ralph.sh").read_text(encoding="utf-8")
+    block = body[body.index('if [ "$rc" -ne 0 ]; then'):]
+    block = block[: block.index("exit 1")]
+    assert '"$out"' in block, "the claude result is still thrown away on failure"
+    assert '"$rc"' in block, "the exit status is still not recorded"
