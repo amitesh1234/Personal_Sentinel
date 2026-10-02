@@ -703,6 +703,50 @@ window.__factoryState = /*__FACTORY_STATE__*/null;
 
   function s0() { return window.__factoryState || {}; }
 
+  /* Talk to product.
+
+     Everything else on this board is a decision about work that already
+     exists. This is the one place work STARTS — you say what you want in your
+     own words, and product turns it into requirements, asks you what it still
+     needs, and writes the tasks.
+
+     Deliberately not a form with a REQ-ID field. You are not writing the spec;
+     you are telling someone what you want. The moment this asks you to phrase
+     it as WHEN/THE SYSTEM SHALL, product has stopped doing its job. */
+  function askPanel(host) {
+    if (!authed || host.querySelector(".fx-ask-panel")) return;
+    var box = document.createElement("div");
+    box.className = "fx-act fx-ask-panel";
+    box.innerHTML =
+      "<h5>Ask for something</h5>"
+      + '<div class="msg">Product reads this, asks what it still needs, and writes '
+      + "the requirements. Say it however you like.</div>"
+      + '<div class="row" style="margin-top:9px">'
+      + '<input class="aname" placeholder="what to call it — e.g. Export to CSV" style="flex:1">'
+      + "</div>"
+      + '<textarea class="atext" style="min-height:76px" '
+      + 'placeholder="What do you want, and what would make it wrong? Say it in your own words."></textarea>'
+      + '<div class="row" style="margin-top:8px"><button class="go asend">Send to product</button></div>'
+      + '<div class="msg aout"></div>';
+    host.appendChild(box);
+
+    var out = box.querySelector(".aout");
+    box.querySelector(".asend").onclick = function (e) {
+      var b = e.target;
+      var name = box.querySelector(".aname").value.trim();
+      var text = box.querySelector(".atext").value.trim();
+      if (!name || !text) { out.textContent = "it needs a name and a sentence"; return; }
+      b.disabled = true; out.textContent = "sending…";
+      post("/api/ask", {story: name, text: text})
+        .then(function (j) {
+          out.textContent = "product has it — " + j.wrote;
+          box.querySelector(".atext").value = "";
+        })
+        .catch(function (err) { out.textContent = String(err.message); })
+        .then(function () { b.disabled = false; });
+    };
+  }
+
   /* How far into the loop a task has got.
 
      Deliberately says "round 2 of 5" and not a percentage: the loop writes at
@@ -1212,6 +1256,12 @@ tr.fx-detail td{padding:0 0 12px 30px !important;border-top:0 !important}
 .fx-side a.p{display:block;padding:8px 10px;border-radius:9px;color:#d8d8de;text-decoration:none;
   border:1px solid transparent}
 .fx-side a.p:hover{background:#1d1d21}
+.fx-side input,.fx-side textarea{width:100%;margin:4px 0;padding:7px 9px;border-radius:8px;
+  border:1px solid #ffffff1c;background:#0c0c0e;color:#f5f5f7;font:inherit;font-size:12px}
+.fx-side textarea{min-height:64px;resize:vertical}
+.fx-side #fx-asend{width:100%;margin-top:4px;padding:7px;border-radius:8px;
+  border:1px solid transparent;background:#2f6fd0;color:#fff;font:inherit;font-size:12px;cursor:pointer}
+.fx-side #fx-asend:disabled{opacity:.5}
 .fx-side a.p.on{background:#1d1d21;border-color:#ffce8055}
 .fx-side .k{font:11px ui-monospace,Menlo,monospace;color:#ffce80}
 .fx-side .nm{display:block;font-size:12.5px;margin-top:1px}
@@ -1297,8 +1347,38 @@ body.fx-has-side{padding-left:196px}
             + " req" + (p.self ? " · this factory" : "") + "</span></a>";
         }).join("")
       + '<button id="fx-newp">+ New project</button><div class="msg" id="fx-pmsg"></div>'
+      /* Where work STARTS. Everything else on this board decides about work
+         that already exists; this is the one place you say you want something.
+         Deliberately not a form with a REQ-ID field — you are not writing the
+         spec, you are telling product what you want, and the moment this asks
+         you to phrase it as WHEN/THE SYSTEM SHALL, product has stopped doing
+         its job. */
+      + '<h6 style="margin-top:14px">Ask product</h6>'
+      + '<input id="fx-aname" placeholder="call it something">'
+      + '<textarea id="fx-atext" placeholder="What do you want, and what would make it wrong?"></textarea>'
+      + '<button id="fx-asend">Send to product</button>'
+      + '<div class="msg" id="fx-amsg"></div>'
       + '<div class="fx-brief" id="fx-brief"></div>';
     brief();
+
+      var asend = bar.querySelector("#fx-asend");
+      if (asend) asend.onclick = function () {
+        var nm = bar.querySelector("#fx-aname"), tx = bar.querySelector("#fx-atext");
+        var msg = bar.querySelector("#fx-amsg");
+        if (!nm.value.trim() || !tx.value.trim()) {
+          msg.textContent = "needs a name and a sentence"; return;
+        }
+        asend.disabled = true; msg.textContent = "sending…";
+        fetch("/api/ask" + (here ? "?project=" + encodeURIComponent(here) : ""), {
+          method: "POST", headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({story: nm.value, text: tx.value}),
+        }).then(function (r) { return r.json().then(function (j) {
+            if (!r.ok) throw new Error(j.error || r.status);
+            msg.textContent = "product has it"; tx.value = "";
+          }); })
+          .catch(function (e) { msg.textContent = String(e.message); })
+          .then(function () { asend.disabled = false; });
+      };
 
     bar.querySelectorAll("a.p").forEach(function (a) {
       a.onclick = function (e) { e.preventDefault(); go(a.dataset.id); };

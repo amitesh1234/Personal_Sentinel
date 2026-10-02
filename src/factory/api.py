@@ -587,6 +587,9 @@ class _Handler(BaseHTTPRequestHandler):
                     repo, str(body.get("card", "")), "you", str(body.get("text", "")))
             elif path == "/api/start":
                 target = request_start(repo, str(body.get("card", "")))
+            elif path == "/api/ask":
+                target = write_ask(
+                    repo, str(body.get("story", "")), str(body.get("text", "")))
             elif path == "/api/requirement":
                 target = append_requirement(
                     repo,
@@ -1446,6 +1449,34 @@ def write_answer(repo: Path, card: str, text: str, question: str = "") -> Path:
         _shared(journal)
     except OSError:
         pass          # the answer is on disk; a missing hop is not worth losing it
+    return target
+
+
+def write_ask(repo: Path, story: str, text: str) -> Path:
+    """Say what you want, in your own words. Product turns it into requirements.
+
+    Appends to inbox/<slug>.md. Appends, because a conversation is not one
+    message: you say what you want, product asks something back, you answer,
+    and all of it is the ask. Overwriting would throw away the half that
+    explains the other half.
+
+    This writes nothing a machine acts on directly — it is the raw material.
+    Product reads it, asks what it still needs, and only then writes a
+    requirement. That is the boundary: you are not writing the spec, you are
+    telling someone what you want.
+    """
+    slug = "".join(c for c in story.lower().replace(" ", "-") if c.isalnum() or c == "-")
+    if not slug:
+        raise ValueError(f"not a story name: {story!r}")
+    if not text.strip():
+        raise ValueError("an empty ask says nothing")
+    target = repo / "inbox" / f"{slug}.md"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    head = f"# Ask — {story}\n" if not target.is_file() else ""
+    with target.open("a", encoding="utf-8") as fh:
+        fh.write(f"{head}\n## {stamp}\n\n{text.strip()}\n")
+    _shared(target)
     return target
 
 
