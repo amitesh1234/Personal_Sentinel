@@ -72,7 +72,11 @@ contains "S10.6  CRITERION 5: ...and notifies 'failed'" "failed" "$(reasons "$P"
 # --- CRITERION 6: [CLARIFY] ----------------------------------------------
 P=$(proj); break_it "$P"
 out=$(STUB_ACTION=clarify ralph "$P"); rc=$?
-eq       "S10.7  CRITERION 6: stops on [CLARIFY]" 1 "$rc"
+# 4, not 1. qa.sh already returned 4 for a [SCOPE]; this path returned 1, the
+# same code as a crash, and run.sh had no branch for it — so a question the
+# worker raised correctly came out as "the worker stopped". A question is not
+# a malfunction and the two must be distinguishable.
+eq       "S10.7  CRITERION 6: a [CLARIFY] exits 4, distinct from a failure" 4 "$rc"
 contains "S10.8  CRITERION 6: ...notifies 'clarify'" "clarify" "$(reasons "$P")"
 contains "S10.9  CRITERION 6: ...and the question itself is in the payload" \
          "Stub needs a decision" "$(cat "$P/notify.log")"
@@ -89,7 +93,12 @@ echo "Silently re-send." > "$P/answers/CARD-0001.md"
 out=$(STUB_ACTION=progress ralph "$P" --resume); rc=$?
 eq  "S10.13 B8: --resume with an answer → clears the line and proceeds" 0 \
     "$(grep -cE '^-?[[:space:]]*\[CLARIFY:' "$P/STATUS.md")"
-contains "S10.14 ...and the answer is folded into Assumptions" "Silently re-send" \
+# NOT folded into Assumptions any more. CLAUDE.md: an answer is not an
+# assumption — it belongs in answers/<card>.md and is REFERENCED from
+# STATUS.md, never pasted into it. Pasting produced an untagged Assumptions
+# bullet that failed status-lint, so the machine handed the worker a STATUS.md
+# it then had to repair.
+contains "S10.14 ...and STATUS.md references the answer rather than pasting it" "answers/" \
          "$(cat "$P/STATUS.md")"
 
 # --- soft token cap -------------------------------------------------------

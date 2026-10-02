@@ -131,7 +131,12 @@ out=$(run "$P"); rc=$?
 eq       "S5.2  CRITERION 4: branch modifies checks.sh → gate 8 fails" 1 "$rc"
 contains "S5.3  CRITERION 4: ...and names the path" "checks.sh" "$out"
 
-for path in requirements/story.md tests/acceptance/baseline/test_new.py \
+# tests/acceptance/ is NOT in this list. It is qa-owned, not product-owned, and
+# gate 8 reads qa-owned.txt only in the worker phase — because at task exit
+# QA's tests are legitimately in the diff, every time, and a gate that refused
+# them would make a finished task unmergeable by construction. It is asserted
+# separately below, under the phase where it actually applies.
+for path in requirements/story.md \
             tasks/story/0001-x.md factory.conf scripts/product-owned.txt .card-reqs; do
   P=$(proj); branch "$P"
   # A comment, not junk: appending invalid shell to factory.conf would break
@@ -141,6 +146,21 @@ for path in requirements/story.md tests/acceptance/baseline/test_new.py \
   out=$(run "$P"); rc=$?
   eq "S5.4  modifying $path → gate 8 fails" 1 "$rc"
 done
+
+# --- the QA-owned half, in the phase that guards it ----------------------
+# The worker may not write acceptance tests; QA may. Same path, opposite
+# answers, decided by the phase — so both halves need asserting or the guard
+# is only half tested.
+P=$(proj); branch "$P"
+mkdir -p "$P/tests/acceptance/baseline"
+echo "# touched" >> "$P/tests/acceptance/baseline/test_new.py"; commit "$P"
+out=$( cd "$P" && FACTORY_PHASE=worker ./checks.sh 2>&1 ); rc=$?
+eq       "S5.4b worker phase: touching tests/acceptance/ → gate 8 fails" 1 "$rc"
+contains "S5.4c ...and names the path" "tests/acceptance" "$out"
+
+out=$(run "$P"); rc=$?
+eq       "S5.4d task exit: QA's own tests in the diff are NOT a violation" 0 \
+         "$(printf '%s' "$out" | grep -c 'tests/acceptance.*owned' || true)"
 
 # Deleting a protected file is a modification too.
 P=$(proj); branch "$P"; rm "$P/tests/acceptance/baseline/test_req_000.py"; commit "$P"

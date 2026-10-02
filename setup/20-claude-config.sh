@@ -56,6 +56,7 @@ done
 # Tool denies (sudo, chmod, rm, git push, curl, WebFetch) are still emitted.
 OWNED="$ROOT/scripts/product-owned.txt"
 [ -f "$OWNED" ] || { echo "FAIL: no $OWNED — this is the source of the deny rules" >&2; exit 1; }
+QA_OWNED="$ROOT/scripts/qa-owned.txt"
 
 # --- the rules ---------------------------------------------------------
 # Patterns are CWD-relative on purpose. The session runs in a worktree whose
@@ -91,6 +92,20 @@ deny_rules() {
     case "$p" in */) pat="${p}**" ;; *) pat="$p" ;; esac
     for t in Edit Write MultiEdit NotebookEdit; do printf '%s(%s)\n' "$t" "$pat"; done
   done < "$OWNED"
+    # And every QA-owned path, for the same reason. The worker may write
+    # neither, but only product-owned paths were generated here — so
+    # tests/acceptance/ was denied to the worker by nothing but the absence of
+    # an allow rule. That holds while the mode stays dontAsk and stops holding
+    # the moment it does not, which is exactly the kind of guard that must not
+    # depend on a mode.
+    if [ -f "$QA_OWNED" ]; then
+      while IFS= read -r p; do
+        [ -n "$p" ] || continue
+        case "$p" in \#*) continue ;; esac
+        case "$p" in */) pat="${p}**" ;; *) pat="$p" ;; esac
+        for t in Edit Write MultiEdit NotebookEdit; do printf '%s(%s)\n' "$t" "$pat"; done
+      done < "$QA_OWNED"
+    fi
   # Shell routes around the above, and the two network tools. `git push` is
   # denied because invariant 2 says only the human merges: ralph.sh pushes the
   # feature branch, the session never does. The remote's pre-receive hook is

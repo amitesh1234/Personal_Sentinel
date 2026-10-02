@@ -14,6 +14,14 @@ contains() { # contains <label> <needle> <haystack>
   case "$3" in *"$2"*) ok "$1";; *) bad "$1" "expected to contain '$2', got '$3'";; esac
 }
 
+lacks() { # lacks <label> <needle> <haystack>
+  # The negative case needed a helper of its own, and its absence is part of
+  # why the bug it now guards shipped: every assertion here could say "this
+  # happened" and none could say "this did not". A [STOP] that fires on a
+  # healthy round is only visible to an assertion shaped this way.
+  case "$3" in *"$2"*) bad "$1" "expected NOT to contain '$2', got '$3'";; *) ok "$1";; esac
+}
+
 exits() { # exits <label> <expected-code> <command...>
   local label="$1" want="$2" got; shift 2
   if "$@" >/dev/null 2>&1; then got=0; else got=$?; fi

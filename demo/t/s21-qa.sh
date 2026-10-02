@@ -58,8 +58,19 @@ hits=$(grep -cE 'review_cycles|cycle_count' "$ROOT/qa.sh" || true)
 eq  "S21.7  cycles are counted, never stored" 0 "$hits"
 
 # --- QA cannot write anything but its review -----------------------------
-writes=$(grep -oE '> *"?\$?[A-Za-z_/.]+' "$ROOT/qa.sh" | grep -cvE 'REVIEW|LOG|/dev/null|&2|&1')
-eq  "S21.8  qa.sh writes only the review file and its log" 0 "$writes"
+# Every VARIABLE qa.sh redirects into, minus the four it is allowed. The old
+# form counted raw `>` matches, which swept up arrows inside prose and could
+# not name the offender — so when qa.sh gained a legitimate target it said
+# "6" and nothing about which. This names anything new.
+#
+# DRAFT is the review, written inside the worktree because the journal lives
+# outside it and Claude Code refuses a write across that boundary. QA_SETTINGS
+# is QA's own permission file, written fresh per run so it cannot outlive the
+# task.
+writes=$(grep -oE '>>? *"?\$\{?[A-Za-z_]+' "$ROOT/qa.sh" \
+         | grep -oE '[A-Za-z_]+$' | sort -u \
+         | grep -vxE 'REVIEW|LOG|DRAFT|QA_SETTINGS' | tr '\n' ' ')
+eq  "S21.8  qa.sh writes only its review, its draft, its log and its settings" "" "$writes"
 
 # --- QA must never read STATUS.md ----------------------------------------
 hits=$(grep -c 'STATUS.md' "$ROOT/.agents/roles/qa.md" || true)
