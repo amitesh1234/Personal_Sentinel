@@ -65,6 +65,23 @@ while IFS= read -r t; do
 done < <(ls "$WT/tasks/$STORY" 2>/dev/null)
 [ "$MISSING" -eq 0 ] || fail "a task on this story did not finish"
 
+# Catch the branch up with main BEFORE judging it.
+#
+# A story branch carries the machine as it was when the branch was cut, so the
+# oracle that runs here is whatever that branch froze — and on the first real
+# use it did not know FACTORY_SKIP_GATE8 and failed on product's own commits.
+# More importantly, a story is about to become main: judging it against an
+# older oracle than main's answers the wrong question. Standard practice too —
+# catch up, then merge up.
+#
+# A conflict here is the human's to resolve. This script will not guess.
+echo "── catching $BRANCH up with main ──"
+if ! git -C "$WT" -c user.name=product -c user.email=product@factory \
+     merge --no-ff -q main -m "Catch $BRANCH up with main before merging it back"; then
+  fail "$BRANCH conflicts with main — resolve it yourself, this script will not guess"
+fi
+git update-ref "refs/heads/$BRANCH" "$(git -C "$WT" rev-parse HEAD)"
+
 echo "── the oracle, every gate but 8 ──"
 ( cd "$WT" && FACTORY_SKIP_GATE8=1 ./checks.sh ) ; rc=$?
 [ "$rc" -eq 0 ] || fail "the oracle refuses $BRANCH"

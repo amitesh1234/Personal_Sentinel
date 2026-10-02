@@ -813,3 +813,27 @@ def test_an_answer_with_no_id_still_settles_an_old_thread(tmp_path: Path) -> Non
                  encoding="utf-8")
     _, verdict = _review_state(j)
     assert verdict is None
+
+
+def test_a_worker_question_blocks_the_card_like_qas_does(tmp_path: Path) -> None:
+    """The board knew QA's three words and not the worker's one, so a task that
+    had stopped to ask read as `working` with no Answer button — and the person
+    who could unblock it was shown nothing. RAG-5 sat like that."""
+    from factory.board import _derive_status, _review_state
+    j = tmp_path / "0005.md"
+    j.write_text("[CLARIFY] P1:REQ-010] names a search() that does not exist\n",
+                 encoding="utf-8")
+    _, verdict = _review_state(j)
+    assert verdict is not None, "the board cannot see a worker question at all"
+    assert _derive_status(log_status="open", review_cycles=0, verdict=verdict,
+                          on_a_branch=True, max_cycles=3) == "blocked"
+
+
+def test_an_answer_clears_a_worker_question_too(tmp_path: Path) -> None:
+    from factory.board import _question_id, _review_state
+    q = "[CLARIFY] P1:REQ-010] which reading?"
+    j = tmp_path / "0006.md"
+    j.write_text(q + "\n" + f"[ANSWER] q={_question_id(q)} cycle=0 :: answered\n",
+                 encoding="utf-8")
+    _, verdict = _review_state(j)
+    assert verdict is None

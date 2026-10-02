@@ -114,7 +114,12 @@ _TASK_FILENAME = re.compile(r"^(\d+)-(.+)$")
 # consumers would be better; until lib.sh is importable, this comment is the
 # link, and a disagreement shows up as a card whose board status contradicts
 # the exit code qa.sh gave it.
-_VERDICT = re.compile(r"^\[(DEFECT|SCOPE|READY)")
+# [CLARIFY] belongs here. It is a worker's question, and a question waits on a
+# human exactly as QA's [SCOPE] does — but the board only knew QA's three
+# words, so a task that had stopped to ask read as `working` with no Answer
+# button, and the one person who could unblock it was shown nothing.
+_VERDICT = re.compile(r"^\[(DEFECT|SCOPE|READY|CLARIFY)")
+_CLARIFY_PREFIX = "[CLARIFY"
 
 _DEFECT_PREFIX = "[DEFECT"
 #: A human's answer, written by the board and by ralph.sh. It settles whatever
@@ -727,7 +732,7 @@ def _derive_status(
         # card fell through to `working` and the board said the worker had it
         # while the attention list, reading the same journal, called it P1
         # input-required. Two answers from one file is worse than either.
-        if verdict.startswith(_SCOPE_PREFIX):
+        if verdict.startswith((_SCOPE_PREFIX, _CLARIFY_PREFIX)):
             return "blocked"
         if verdict.startswith(_DEFECT_PREFIX):
             return "defect"

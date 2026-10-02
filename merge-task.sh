@@ -44,7 +44,17 @@ git -c user.name=techlead -c user.email=techlead@factory \
 # The stamp. Derived state cannot see a merge — the branch still exists and
 # every file is unchanged — so this is a DECISION and is stored, like the
 # assignment journal.
-if [ -n "${LOG:-}" ] && [ -f "$LOG" ]; then
+# Resolved HERE, inside the worktree. It was computed back in $ROOT, where a
+# task's log does not exist — it is written on the branch — so LOG came back
+# empty and the guard skipped the stamp without a word. Every task merged so
+# far still read `status: in-progress`, and merge-story.sh found it on its
+# first run by refusing to merge a story whose tasks had not finished.
+LOG="$(find logs/tasks -name "${NUM}-*.md" -print -quit 2>/dev/null)"
+if [ -z "${LOG:-}" ]; then
+  echo "FAIL: no task log for $NUM on $BRANCH — the task did not finish here" >&2
+  exit 1
+fi
+if [ -f "$LOG" ]; then
   sed -i 's/^status: .*/status: merged/' "$LOG"
   git add "$LOG"
   git -c user.name=techlead -c user.email=techlead@factory \
