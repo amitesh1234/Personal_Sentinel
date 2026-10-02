@@ -591,7 +591,12 @@ def _review_state(path: Path) -> tuple[int, str | None]:
 
     cycles = 0
     verdict: str | None = None
-    for raw in path.read_text(encoding="utf-8").splitlines():
+    # errors="replace". The journal is appended to by two shell scripts and two
+    # agents, and one invalid byte in it used to raise straight out of here and
+    # blank the ENTIRE board — every project, every card — because state() has
+    # no per-file recovery. A corrupt byte should cost one unreadable line, not
+    # the thing you look at to find out what is wrong.
+    for raw in path.read_text(encoding="utf-8", errors="replace").splitlines():
         line = raw.rstrip()
         if line.startswith(_DEFECT_PREFIX):
             cycles += 1
@@ -760,7 +765,7 @@ def _journaled_assignee(repo: Path, number: str) -> str | None:
     if not review.is_file():
         return None
     try:
-        lines = review.read_text(encoding="utf-8").splitlines()
+        lines = review.read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError:
         return None
     for line in reversed(lines):
@@ -936,7 +941,7 @@ def _read_frontmatter(path: Path) -> tuple[dict[str, Any], list[str]]:
             the line number.
         OSError: If the file cannot be read.
     """
-    lines = path.read_text(encoding="utf-8").splitlines()
+    lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
     if not lines or lines[0].strip() != _FENCE:
         raise MalformedFrontmatter(path, "no `---` frontmatter block on the first line")
 

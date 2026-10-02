@@ -166,7 +166,7 @@ CREW: list[dict[str, Any]] = [
      "department": "exec",    "model": "Human",  "phase": 0, "live": True,
      "room": "ceo",     "gx": 1.7, "gy": 1.7},
     {"id": "spec",      "label": "Product",     "role": "writes requirements",
-     "department": "product", "model": "Opus",   "phase": 4, "live": False,
+     "department": "product", "model": "Opus",   "phase": 2, "live": True,
      "room": "product", "gx": 9.0, "gy": 1.6},
     {"id": "techlead",  "label": "Tech lead",   "role": "splits into tasks",
      "department": "tech",    "model": "Opus",   "phase": 4, "live": False,
@@ -174,8 +174,8 @@ CREW: list[dict[str, Any]] = [
     {"id": "work",      "label": "Tech worker", "role": "implements",
      "department": "tech",    "model": "Sonnet", "phase": 1, "live": True,
      "room": "tech",    "gx": 10.2, "gy": 8.2},
-    {"id": "qa-design", "label": "QA lead",     "role": "writes the tests",
-     "department": "qa",      "model": "Codex",  "phase": 4, "live": False,
+    {"id": "qa-design", "label": "QA lead",     "role": "judges the requirements",
+     "department": "qa",      "model": "Opus",   "phase": 2, "live": True,
      "room": "qa",      "gx": 1.4, "gy": 7.6},
     {"id": "qa-exec",   "label": "QA worker",   "role": "verifies",
      "department": "qa",      "model": "Codex",  "phase": 3, "live": True,
@@ -259,7 +259,7 @@ def _has_open_question(repo: Path, task_id: str) -> bool:
     if review.is_file():
         try:
             verdicts = [
-                ln for ln in review.read_text(encoding="utf-8").splitlines()
+                ln for ln in review.read_text(encoding="utf-8", errors="replace").splitlines()
                 if ln.startswith(("[DEFECT", "[READY", "[SCOPE"))
             ]
         except OSError:
@@ -310,6 +310,55 @@ def _desk_state(repo: Path, assigned: list[dict[str, Any]]) -> tuple[str, float,
     return "ready", 0.0, m
 
 
+def _story_desk_work(repo: Path, board_state: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
+    """What product and the QA lead have on their desks.
+
+    Every other role owns TASKS, and the desk machinery counts tasks. These two
+    own STORIES — product turns an ask into requirements, the QA lead judges
+    whether those requirements can be tested — so counting tasks showed both of
+    them permanently idle while they were working.
+
+    Derived from the filesystem, like everything else here: an ask that has not
+    become a story yet, a story the QA lead has not passed yet, a question the
+    floor sent up. Nothing is stored, so nothing can disagree with what is
+    actually on disk.
+    """
+    out: dict[str, list[dict[str, Any]]] = {"spec": [], "qa-design": []}
+
+    # product: asks waiting to become stories
+    for ask in sorted((repo / "inbox").glob("*.md")) if (repo / "inbox").is_dir() else []:
+        slug = ask.stem
+        if (repo / "requirements" / f"{slug}.md").is_file():
+            continue
+        out["spec"].append({"id": slug, "title": slug.replace("-", " "),
+                            "status": "draft", "story": slug, "review_cycles": 0})
+
+    # qa-design: stories written but not yet judged ready
+    for req in sorted((repo / "requirements").glob("*.md")) if (repo / "requirements").is_dir() else []:
+        slug = req.stem
+        verdict = repo / "review" / f"design-{slug}.md"
+        if verdict.is_file() and "[READY]" in verdict.read_text(encoding="utf-8", errors="replace"):
+            continue
+        out["qa-design"].append({"id": slug, "title": slug.replace("-", " "),
+                                 "status": "review", "story": slug, "review_cycles": 0})
+
+    # product again: questions the floor sent up that nobody has answered
+    for thread in sorted((repo / "review").glob("[0-9]*.md")) if (repo / "review").is_dir() else []:
+        body = thread.read_text(encoding="utf-8", errors="replace")
+        marks = [ln for ln in body.splitlines()
+                 if ln.startswith(("[CLARIFY", "[SCOPE", "[ANSWER"))]
+        if marks and not marks[-1].startswith("[ANSWER"):
+            # "review", not "blocked". _desk_state counts a blocked item as an
+            # ERROR and paints the desk red — and docs/OFFICE-STATES.md is
+            # explicit that a question waiting on someone is `waiting`, blue,
+            # because rendering the correct behaviour as anger teaches you to
+            # dread it. The id is the real card number, so _has_open_question
+            # finds the question and lights the desk the right colour by itself.
+            out["spec"].append({"id": thread.stem, "title": f"question on {thread.stem}",
+                                "status": "review", "story": "", "review_cycles": 0})
+    return out
+
+
 def crew(board_state: dict[str, Any], repo: Path) -> list[dict[str, Any]]:
     """Every desk, with what is on it."""
     by_agent: dict[str, list[dict[str, Any]]] = {str(c["id"]): [] for c in CREW}
@@ -319,6 +368,8 @@ def crew(board_state: dict[str, Any], repo: Path) -> list[dict[str, Any]]:
                 continue  # merged work is not on anyone's desk
             who = str(task.get("assignee") or "work")
             by_agent.setdefault(ALIASES.get(who, who), []).append(task)
+    for role, items in _story_desk_work(repo, board_state).items():
+        by_agent.setdefault(role, []).extend(items)
 
     out: list[dict[str, Any]] = []
     for desk in CREW:
@@ -1250,7 +1301,7 @@ def write_brief(repo: Path, text: str) -> Path:
 
 def read_brief(repo: Path) -> str:
     path = repo / "docs" / "project-brief.md"
-    return path.read_text(encoding="utf-8") if path.is_file() else ""
+    return path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
 
 
 def add_comment(repo: Path, card: str, who: str, text: str) -> Path:
@@ -1317,7 +1368,7 @@ def request_start(repo: Path, card: str) -> Path:
     review = repo / "review" / f"{num}.md"
     review.parent.mkdir(parents=True, exist_ok=True)
     line = f"{ASSIGN_PREFIX} work cycle=0 :: start requested from the board"
-    existing = review.read_text(encoding="utf-8") if review.is_file() else ""
+    existing = review.read_text(encoding="utf-8", errors="replace") if review.is_file() else ""
     if line not in existing:
         with review.open("a", encoding="utf-8") as fh:
             fh.write(line + "\n")
@@ -1370,7 +1421,7 @@ def write_answer(repo: Path, card: str, text: str, question: str = "") -> Path:
     stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
 
     head = f"# Answers — CARD-{num}\n"
-    body = target.read_text(encoding="utf-8") if target.is_file() else head
+    body = target.read_text(encoding="utf-8", errors="replace") if target.is_file() else head
     if not body.startswith("# Answers"):
         # An older single-answer file. Keep it; it is somebody's decision.
         body = head + "\n## Answered earlier\n\n" + body.strip() + "\n"
@@ -1411,7 +1462,7 @@ def append_requirement(repo: Path, story: str, req_id: str, text: str) -> Path:
     if not req_id.startswith("REQ-"):
         raise ValueError("a requirement id looks like REQ-007")
     target = repo / "requirements" / f"{slug}.md"
-    if target.is_file() and req_id in target.read_text(encoding="utf-8"):
+    if target.is_file() and req_id in target.read_text(encoding="utf-8", errors="replace"):
         raise ValueError(f"{req_id} already exists in {target.name} — editing is a conversation")
     target.parent.mkdir(parents=True, exist_ok=True)
     if not target.is_file():

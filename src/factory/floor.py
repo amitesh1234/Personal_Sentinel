@@ -489,7 +489,12 @@ def _attention(state: dict[str, Any], cards: list[dict[str, Any]],
 #: not to whoever the task is assigned to — while QA reviews, the task is
 #: still assigned to the worker, and lighting the worker's desk would be the
 #: office naming the wrong person.
-RUNNER_ROLE = {"ralph.sh": "work", "qa.sh": "qa-exec"}
+RUNNER_ROLE = {
+    "ralph.sh": "work",
+    "qa.sh": "qa-exec",
+    "product.sh": "spec",
+    "qa-lead.sh": "qa-design",
+}
 
 
 def _worktrees(repo: Path) -> list[Path]:

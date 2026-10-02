@@ -1377,7 +1377,7 @@ def test_the_draft_is_folded_into_the_journal_before_the_verdict_is_read() -> No
     """Otherwise the agent writes somewhere real and the harness still reads an
     empty journal."""
     body = (REPO / "qa.sh").read_text(encoding="utf-8")
-    fold = body.index('cat "$DRAFT"; } >> "$REVIEW"')
+    fold = body.index('cat "$DRAFT"')
     read = body.index("""verdict="$(grep -E '^\\[(DEFECT|SCOPE|READY)'""")
     assert fold < read, "the verdict is read before the draft is folded in"
 

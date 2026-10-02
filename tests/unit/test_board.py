@@ -837,3 +837,29 @@ def test_an_answer_clears_a_worker_question_too(tmp_path: Path) -> None:
                  encoding="utf-8")
     _, verdict = _review_state(j)
     assert verdict is None
+
+
+def test_one_bad_byte_in_a_journal_does_not_blank_the_board(tmp_path: Path) -> None:
+    """The journal is appended to by two shell scripts and two agents. QA's
+    draft ended without a newline, the next append landed mid-line and split a
+    box-drawing character in two — and board.py read it with no error handling,
+    so one byte raised straight out of _review_state and blanked EVERY project
+    and every card. The thing you look at to find out what is wrong is the
+    thing that must not break when something is."""
+    from factory.board import _review_state
+    j = tmp_path / "0001.md"
+    j.write_bytes(b"[DEFECT:P1:REQ-001] one\n\xe2\x94[READY] two\n")
+    cycles, verdict = _review_state(j)   # must not raise — that is the whole test
+    assert cycles == 1, "the readable lines are still read"
+    # The corrupted line is NOT a verdict: it no longer starts with '[', so it
+    # is ignored rather than half-parsed. Losing one line is the right cost.
+    assert verdict == "[DEFECT:P1:REQ-001] one"
+
+
+def test_qa_folds_its_draft_with_newlines_on_both_sides() -> None:
+    """Without the trailing one the NEXT append glues onto the last line."""
+    import re
+    body = (REPO / "qa.sh").read_text(encoding="utf-8")
+    m = re.search(r'\{ printf [^\n]*cat "\$DRAFT"[^\n]*\} >> "\$REVIEW"', body)
+    assert m, "the fold changed shape"
+    assert m.group(0).count("printf") == 2, f"only one newline guard: {m.group(0)}"

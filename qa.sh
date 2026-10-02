@@ -259,7 +259,11 @@ EOF
 fi
 # The draft into the journal, before anything reads a verdict from it.
 if [ -s "$DRAFT" ]; then
-  { printf '\n'; cat "$DRAFT"; } >> "$REVIEW"
+  # A leading AND trailing newline. QA's draft ends without one, so the next
+  # append landed mid-line and split a box-drawing character across two
+  # writes — which made the journal invalid UTF-8 and blanked the whole board,
+  # because board.py read it with no error handling.
+  { printf '\n'; cat "$DRAFT"; printf '\n'; } >> "$REVIEW"
   chmod 0666 "$REVIEW" 2>/dev/null || true
   echo "  folded QA's review into $REVIEW"
 else
