@@ -30,9 +30,9 @@ cd "$ROOT" || exit 1
 REQFILE="requirements/$STORY.md"
 [ -f "$REQFILE" ] || { echo "FAIL: no $REQFILE" >&2; exit 1; }
 
-mkdir -p .ralph review
-LOG=".ralph/qa-lead-$STORY.log"
-DRAFT=".ralph/design-$STORY.md"
+mkdir -p spec review
+LOG="spec/qa-lead-$STORY.log"
+DRAFT="spec/design-$STORY.md"
 VERDICT="review/design-$STORY.md"
 : > "$DRAFT"
 
@@ -63,7 +63,7 @@ cat > "$SETTINGS" <<JSON
   "permissions": {
     "allow": [
       "Read", "Glob", "Grep", "TodoWrite",
-      "Edit(.ralph/**)", "Write(.ralph/**)",
+      "Edit(spec/**)", "Write(spec/**)",
       "Bash(git log:*)", "Bash(git show:*)", "Bash(git diff:*)", "Bash(git grep:*)"
     ],
     "deny": [
@@ -87,7 +87,7 @@ $(cat "$REQFILE")
 Write your findings to $DRAFT. That file and nothing else — you may not edit
 the requirements you are judging, and the deny list will stop you if you try.
 End with one verdict line per problem, or a single [READY] line." \
-  --output-format json 2>>"$LOG")
+  --output-format json < /dev/null 2>>"$LOG")
 rc=$?
 
 if [ "$rc" -eq 124 ]; then

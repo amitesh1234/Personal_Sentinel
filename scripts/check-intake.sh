@@ -141,6 +141,14 @@ for sym in $CANDS; do
   if git grep -qE "^[[:space:]]*(def|class) +${sym}\b" main -- 'src/*.py' 2>/dev/null; then
     MISSING="$MISSING $sym"
   fi
+  # NOTE: a name that exists on NO branch is not flagged here, deliberately.
+  # Most words in a criterion are English, and demanding that every one resolve
+  # to code would refuse every story that describes something not built yet —
+  # which is most of them. The product agent found this hole itself and said so
+  # plainly: "this is NOT the usual unmerged case; the code exists on no branch
+  # at all, so check-intake will pass this story while the work is unbuildable."
+  # That judgement is qa-lead's, and it made exactly that call: four
+  # [UNREACHABLE] findings on a story this script had passed.
 done
 if [ -n "$MISSING" ]; then
   err "criteria name code this repo HAS, but not on $REF:$MISSING"

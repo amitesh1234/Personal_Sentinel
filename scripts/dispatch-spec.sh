@@ -1,0 +1,97 @@
+#!/usr/bin/env bash
+# ============================================================================
+#  dispatch-spec.sh — the story roles, run as the user that owns their output.
+#
+#  Usage: dispatch-spec.sh [--once]
+#
+#  WHY A SECOND DISPATCHER
+#  scripts/dispatch.sh runs as `delivery`, because the worker and QA write
+#  src/ and tests/, which delivery owns. product and qa-lead write
+#  requirements/ and tasks/, which belong to `product` — and delivery cannot
+#  write there, cannot sudo to product, and is not in its group. The first time
+#  product was run from the worker's dispatcher it wrote nothing at all, three
+#  times in a row, because every Write was refused by the filesystem and
+#  check-intake.sh then correctly reported a story that did not exist.
+#
+#  So each role runs as the user that owns what it produces. That is the same
+#  rule the rest of the factory already follows; it just had no second runner.
+#
+#  ONE ATTEMPT PER THING. A role that fails is not retried in a loop — the
+#  first version had no limit and product was re-run every five minutes
+#  producing nothing. A failure is recorded and left for a human.
+# ============================================================================
+set -uo pipefail
+
+ROOT="${FACTORY_PROJECTS:-/home/product/.factory/projects}"
+EVERY="${DISPATCH_INTERVAL:-20}"
+ONCE=0
+[ "${1:-}" = "--once" ] && ONCE=1
+
+log() { printf '%s  %s\n' "$(date -u +%H:%M:%S)" "$*"; }
+
+busy() { pgrep -f '^(/usr/bin/)?(ba)?sh \./(product|qa-lead)\.sh ' >/dev/null 2>&1; }
+
+# Something already tried and failed is not tried again until a human has
+# looked. The marker is a file, so it survives a restart and a human can clear
+# it by deleting it — which is also how they say "try again".
+tried() {                           # tried <repo> <kind> <slug>
+  local m="$1/spec/.tried-$2-$3"
+  [ -f "$m" ] && return 0
+  mkdir -p "$1/spec" 2>/dev/null
+  : > "$m"
+  return 1
+}
+
+sweep_one() {                       # sweep_one <repo> -> 0 if it ran something
+  local repo="$1" f slug num last
+
+  # 1. an ask that is not yet a story
+  for f in "$repo"/inbox/*.md; do
+    [ -f "$f" ] || continue
+    slug="$(basename "$f" .md)"
+    [ -f "$repo/requirements/$slug.md" ] && continue
+    tried "$repo" ask "$slug" && continue
+    log "$slug: product is writing the story"
+    ( cd "$repo" && ./product.sh "$slug" ) 2>&1 | sed "s/^/  [product $slug] /"
+    return 0
+  done
+
+  # 2. a question the floor raised that nobody has answered
+  for f in "$repo"/review/[0-9]*.md; do
+    [ -f "$f" ] || continue
+    last="$(grep -oE '^\[(CLARIFY|SCOPE|ANSWER)' "$f" | tail -1)"
+    case "$last" in "[CLARIFY"|"[SCOPE") ;; *) continue ;; esac
+    num="$(basename "$f" .md)"
+    tried "$repo" q "$num" && continue
+    log "$num: product is looking at the question"
+    ( cd "$repo" && ./product.sh "$num" --answer "$num" ) 2>&1 | sed "s/^/  [product $num] /"
+    return 0
+  done
+
+  # 3. a story written but not yet judged answerable
+  for f in "$repo"/requirements/*.md; do
+    [ -f "$f" ] || continue
+    slug="$(basename "$f" .md)"
+    if [ -f "$repo/review/design-$slug.md" ] &&
+       grep -q '^\[READY\]' "$repo/review/design-$slug.md" 2>/dev/null; then
+      continue
+    fi
+    tried "$repo" design "$slug" && continue
+    log "$slug: qa-lead is judging the requirements"
+    ( cd "$repo" && ./qa-lead.sh "$slug" ) 2>&1 | sed "s/^/  [qa-lead $slug] /"
+    return 0
+  done
+  return 1
+}
+
+log "spec dispatcher up — watching $ROOT every ${EVERY}s"
+while :; do
+  if ! busy; then
+    for repo in "$ROOT"/*/; do
+      [ -f "$repo/factory.conf" ] || continue
+      sweep_one "$repo" && break
+    done
+  fi
+  [ "$ONCE" -eq 1 ] && break
+  sleep "$EVERY"
+done

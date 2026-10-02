@@ -124,87 +124,20 @@ start_task() {                      # start_task <project-dir> <num>
   log "$num: loop finished (rc ${PIPESTATUS[0]})"
 }
 
-# --- the two roles that work on STORIES, not tasks ------------------------
+# The story roles are NOT run from here. This dispatcher is `delivery`, and
+# product and qa-lead write requirements/ and tasks/, which belong to
+# `product` — delivery cannot write there, cannot sudo to product, and is not
+# in its group. Run from here, product produced nothing three times in a row
+# while check-intake.sh correctly reported a story that did not exist.
 #
-# They run before the task loop, because a story that is not answerable yet
-# will waste a worker, and a question nobody has answered will waste the same
-# worker twice. The cheapest work first.
-
-# An ask that has not become a story.
-asks_in() {                         # asks_in <project-dir>
-  local repo="$1" f slug
-  [ -d "$repo/inbox" ] || return 0
-  for f in "$repo"/inbox/*.md; do
-    [ -f "$f" ] || continue
-    slug="$(basename "$f" .md)"
-    [ -f "$repo/requirements/$slug.md" ] && continue
-    printf '%s\n' "$slug"
-  done
-}
-
-# A story written but not yet judged answerable.
-unjudged_in() {                     # unjudged_in <project-dir>
-  local repo="$1" f slug
-  [ -d "$repo/requirements" ] || return 0
-  for f in "$repo"/requirements/*.md; do
-    [ -f "$f" ] || continue
-    slug="$(basename "$f" .md)"
-    if [ -f "$repo/review/design-$slug.md" ] &&
-       grep -q '^\[READY\]' "$repo/review/design-$slug.md" 2>/dev/null; then
-      continue
-    fi
-    printf '%s\n' "$slug"
-  done
-}
-
-# A question the floor raised that nobody has answered. Product looks first —
-# most of them are already settled in the requirement, or are a branch that is
-# simply behind, and neither needs a human. Only what product cannot answer
-# reaches you.
-unanswered_in() {                   # unanswered_in <project-dir>
-  local repo="$1" f last
-  [ -d "$repo/review" ] || return 0
-  for f in "$repo"/review/[0-9]*.md; do
-    [ -f "$f" ] || continue
-    last="$(grep -oE '^\[(CLARIFY|SCOPE|ANSWER)' "$f" | tail -1)"
-    [ "$last" = "[CLARIFY" ] || [ "$last" = "[SCOPE" ] || continue
-    # Product gets one attempt per question. Two would be a loop.
-    grep -q "product looked at $(basename "$f" .md)" "$repo/review/product-seen.log" 2>/dev/null && continue
-    printf '%s\n' "$(basename "$f" .md)"
-  done
-}
-
-run_story_roles() {                 # run_story_roles <project-dir> -> 0 if it ran something
-  local repo="$1" slug num
-  while read -r slug; do
-    [ -n "$slug" ] || continue
-    log "$slug: product is writing the story"
-    ( cd "$repo" && ./product.sh "$slug" ) 2>&1 | sed "s/^/  [product $slug] /"
-    return 0
-  done < <(asks_in "$repo")
-
-  while read -r num; do
-    [ -n "$num" ] || continue
-    log "$num: product is looking at the question"
-    printf 'product looked at %s\n' "$num" >> "$repo/review/product-seen.log"
-    ( cd "$repo" && ./product.sh "$num" --answer "$num" ) 2>&1 | sed "s/^/  [product $num] /"
-    return 0
-  done < <(unanswered_in "$repo")
-
-  while read -r slug; do
-    [ -n "$slug" ] || continue
-    log "$slug: qa-lead is judging the requirements"
-    ( cd "$repo" && ./qa-lead.sh "$slug" ) 2>&1 | sed "s/^/  [qa-lead $slug] /"
-    return 0
-  done < <(unjudged_in "$repo")
-  return 1
-}
+# scripts/dispatch-spec.sh runs them, as product. Each role runs as the user
+# that owns what it writes, which is the rule the rest of this factory already
+# follows.
 
 sweep() {
   local repo num
   for repo in "$ROOT"/*/ "$FACTORY"; do
     [ -f "$repo/factory.conf" ] || continue
-    busy_desk || { run_story_roles "$repo" && return 0; }
     while read -r num; do
       [ -n "$num" ] || continue
       busy_task "$num" && continue

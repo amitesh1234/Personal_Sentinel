@@ -28,8 +28,8 @@ cd "$ROOT" || exit 1
 # shellcheck source=factory.conf
 . ./factory.conf
 
-mkdir -p .ralph inbox requirements answers review
-LOG=".ralph/product-$STORY.log"
+mkdir -p spec inbox requirements answers review
+LOG="spec/product-$STORY.log"
 JOURNAL="review/product-$STORY.md"
 
 notify() { ./lib/notify.sh "product-$STORY" "$1" "${2:-}" 2>/dev/null ||
@@ -45,7 +45,7 @@ cat > "$SETTINGS" <<JSON
       "Edit(requirements/**)", "Write(requirements/**)", "MultiEdit(requirements/**)",
       "Edit(tasks/**)", "Write(tasks/**)", "MultiEdit(tasks/**)",
       "Edit(answers/**)", "Write(answers/**)",
-      "Edit(.ralph/**)", "Write(.ralph/**)",
+      "Edit(spec/**)", "Write(spec/**)",
       "Bash(./scripts/check-intake.sh:*)",
       "Bash(git log:*)", "Bash(git show:*)", "Bash(git diff:*)", "Bash(git grep:*)"
     ],
@@ -88,7 +88,7 @@ Decide which of these it is, and say which in your reply:
                must merge it. You cannot fix this and must not pretend to.
   ESCALATE   — only the person who wants this feature can settle it. End with
                one [ASK] line stating the choice in plain language." \
-    --output-format json 2>>"$LOG")
+    --output-format json < /dev/null 2>>"$LOG")
   rc=$?
   if [ "$rc" -ne 0 ]; then
     # Log $out before dying. RAG-4 took a forensic read of the CLI's own
@@ -131,7 +131,7 @@ Then run ./scripts/check-intake.sh $STORY and fix what it refuses.
 
 If the ask is incomplete, do NOT fill the gap. Write what you were told, and
 end your reply with one [ASK] line naming the choice in plain language." \
-  --output-format json 2>>"$LOG")
+  --output-format json < /dev/null 2>>"$LOG")
 rc=$?
 if [ "$rc" -ne 0 ]; then
   { printf '\n--- product exited %s ---\n' "$rc"
@@ -144,6 +144,26 @@ if ! ./scripts/check-intake.sh "$STORY" >> "$LOG" 2>&1; then
   record "[INCOMPLETE:$STORY] product wrote a story check-intake.sh refuses"
   notify failed "$STORY: the story product wrote is not well-formed — see $LOG"
   echo "$STORY: check-intake.sh refuses what product wrote"; exit 1
+fi
+
+# An escalation reaching no further than the story text is an escalation
+# nobody sees. product wrote "that is the escalation at the end of this file"
+# and the journal said [READY] — so the board showed a story ready for work
+# while product was waiting on a human nobody had told.
+#
+# The agent's own reply is the source: it was told to end with [ASK] when the
+# ask is incomplete, so that is what is looked for.
+ASKLINE="$(printf '%s' "$out" | grep -oE '\[ASK\][^"\\]*' | head -1)"
+if [ -z "$ASKLINE" ]; then
+  ASKLINE="$(grep -hoE '^\[ASK\].*' "requirements/$STORY.md" 2>/dev/null | head -1)"
+fi
+if [ -n "$ASKLINE" ]; then
+  record "$ASKLINE"
+  record "[ASSIGN] human cycle=0 :: product needs a decision before this is ready"
+  notify clarify "$STORY: $ASKLINE"
+  echo "$STORY: written, but product needs a decision"
+  echo "$ASKLINE"
+  exit 4
 fi
 
 record "[READY] $STORY written and well-formed"
