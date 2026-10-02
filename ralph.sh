@@ -63,6 +63,26 @@ mkdir -p "$(dirname "$_JOURNAL")"
 
 clarify_line() { grep -nE "$SIGNAL_CLARIFY_RE" STATUS.md 2>/dev/null | head -1; }
 
+# The WHOLE bullet, not its first line.
+#
+# A [CLARIFY] is a paragraph — RAG-5's wrapped over twelve lines, and only the
+# first reached the journal: `REQ-010's criterion "search no longer returns
+# chunks`, cut mid-sentence, with the actual question three lines further down.
+# The board then had no question to show, _ask() had no sentence to find, the
+# UI sent no question id, and the answer was recorded against nothing in
+# particular. One truncation, four consequences.
+#
+# A continuation is an indented or blank line under the bullet; it ends at the
+# next top-level bullet or heading. Same shape the answered-question fold uses.
+clarify_body() {
+  awk '
+    /^-?[[:space:]]*\[CLARIFY:/ { on = 1; print; next }
+    on && /^[[:space:]]*$/       { next }
+    on && /^[[:space:]]+[^[:space:]]/ { print; next }
+    on                          { exit }
+  ' STATUS.md 2>/dev/null
+}
+
 # The board writes answers/CARD-NNNN.md; this script is invoked as `ralph.sh
 # 0002`, so "answers/$ID.md" was answers/0002.md and never matched. The answer
 # was saved and the loop refused to resume with "nobody answered" — pressing
@@ -106,7 +126,11 @@ clarify_line() { grep -nE "$SIGNAL_CLARIFY_RE" STATUS.md 2>/dev/null | head -1; 
 ask() {           # ask <question-line>
   mkdir -p "$(dirname "$_JOURNAL")" 2>/dev/null || true
   {
-    printf '[CLARIFY] %s\n' "${1#*:}"
+    # The tag kept whole. `${1#*:}` strips to the first colon, which ate
+    # `[CLARIFY:` and left a stray `]` — so the line read `[CLARIFY] P1:REQ-010]
+    # ...` and the severity and REQ-ID were lost to every parser downstream.
+    printf '%s\n' "$1" | sed 's/^-[[:space:]]*//'
+
     printf '[ASSIGN] human cycle=0 :: the worker raised a question\n'
   } >> "$_JOURNAL" 2>/dev/null || true
   chmod 0666 "$_JOURNAL" 2>/dev/null || true
@@ -377,7 +401,7 @@ Read STATUS.md first. Run ./checks.sh. Commit when it passes." \
     # had nothing to show and the attention list stayed empty while the loop
     # sat waiting on a human who was never told. Every QA path journals
     # through hand_to; this one did not.
-    ask "$q"
+    ask "$(clarify_body)"
   fi
 
   # S4 — an [ASSUME] is a merge blocker, not a stop. Surface it and continue.

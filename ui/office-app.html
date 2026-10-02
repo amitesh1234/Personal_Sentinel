@@ -935,8 +935,11 @@ window.__factoryState = /*__FACTORY_STATE__*/null;
         // been asked more than once, and an answer that does not name its
         // question settles whichever was open last rather than the one you
         // actually read.
-        var live = rows.filter(function (e) { return e.ask; });
-        t.questionId = live.length ? (live[live.length - 1].id || "") : "";
+        // Every open question, not just the last — two can stand at once.
+        t.openQuestions = rows.filter(function (e) { return e.ask; })
+          .map(function (e) { return {id: e.id || "", ask: e.ask, kind: e.kind}; });
+        t.questionId = t.openQuestions.length
+          ? t.openQuestions[t.openQuestions.length - 1].id : "";
 
         /* The shape first. Three round trips between the worker and QA is a
            different story from one, and you can see which without reading a

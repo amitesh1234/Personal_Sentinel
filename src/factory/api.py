@@ -1014,9 +1014,12 @@ def _ask(text: str) -> str:
         if not _HANDOVER.search(parts[i]):
             continue
         ask = parts[i:]
-        # "A human must decide which." on its own names no options. Reach back
-        # for the sentence that lists them.
-        if i and len(" ".join(ask)) < 90:
+        # Reach back ONLY for a bare hand-over. "A human must decide which."
+        # names no options and needs the sentence that listed them; a sentence
+        # that is itself a question is already the whole question, and padding
+        # it with the finding in front turns the readable line back into prose.
+        bare = not parts[i].rstrip().endswith("?")
+        if bare and i and len(" ".join(ask)) < 90:
             ask = parts[i - 1:]
         return " ".join(ask)
     return ""
@@ -1040,7 +1043,12 @@ def _settle(entries: list[dict[str, Any]]) -> None:
     for e in entries:
         if e["kind"] != "ANSWER":
             continue
-        m = re.search(r"\bq=(q[0-9a-f]+)", e.get("text", "") + " " + e.get("meta", ""))
+        # `who` too. The line is `[ANSWER] q=qXXX cycle=0 :: answered`, and the
+        # parser partitions on "::" — so the id lands in `who`, and looking only
+        # at text and meta never found it. Per-question settling silently fell
+        # back to the bare branch, which settles everything.
+        hay = " ".join(str(e.get(k) or "") for k in ("who", "text", "meta"))
+        m = re.search(r"\bq=(q[0-9a-f]+)", hay)
         if m:
             answered.add(m.group(1))
         else:
@@ -1049,14 +1057,30 @@ def _settle(entries: list[dict[str, Any]]) -> None:
             # it — the old behaviour, kept so old threads still read right.
             bare = True
 
-    open_at: int | None = None
+    # Open unless answered. Every one of them.
+    #
+    # This kept only the NEWEST unanswered question and called the rest
+    # settled, on the theory that a later question supersedes an earlier. That
+    # is a guess, and it is wrong whenever QA raises two distinct findings in
+    # one review: the first silently disappears from the screen while still
+    # being unanswered, and nothing ever asks about it again.
+    #
+    # Being answered is the only thing that settles a question. If two are
+    # genuinely open, two are shown.
+    # A bare [ANSWER] settles what came BEFORE it and nothing after — it can
+    # only have meant "whatever was open at the time".
+    last_bare = -1
+    if bare:
+        for i, e in enumerate(entries):
+            if e["kind"] == "ANSWER" and not re.search(
+                r"\bq=(q[0-9a-f]+)",
+                " ".join(str(e.get(k) or "") for k in ("who", "text", "meta")),
+            ):
+                last_bare = i
     for i, e in enumerate(entries):
-        if e["kind"] == "ANSWER" and bare:
-            open_at = None
-        elif e["kind"] in _DECIDES and e.get("ask") and e.get("id") not in answered:
-            open_at = i
-    for i, e in enumerate(entries):
-        if e["kind"] in _DECIDES and i != open_at:
+        if e["kind"] not in _DECIDES:
+            continue
+        if e.get("id") in answered or i < last_bare or not e.get("ask"):
             e["ask"] = ""
             e["settled"] = True
 
@@ -1088,6 +1112,19 @@ def thread(repo: Path, card: str) -> list[dict[str, Any]]:
         line = raw.rstrip()
         m = _SIGNAL.match(line.strip())
         if not m:
+            # An INDENTED line straight after a signal continues that signal.
+            #
+            # The rule below — prose belongs to the signal that follows — was
+            # written for QA, which states its findings and then its verdict.
+            # A [CLARIFY] is the other shape: one bullet wrapped over a dozen
+            # lines. Treating its continuations as prose for the NEXT entry
+            # left the question one truncated line long, with the actual
+            # question attached to the [ASSIGN] underneath it.
+            if entries and not pending and line[:1] in " \t" and line.strip():
+                entries[-1]["text"] = (entries[-1]["text"] + " " + line.strip()).strip()
+                if entries[-1]["kind"] in _DECIDES:
+                    entries[-1]["ask"] = _ask(entries[-1]["text"])
+                continue
             if line.strip():
                 pending.append(line)
             continue

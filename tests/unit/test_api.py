@@ -140,16 +140,20 @@ def test_only_the_newest_unanswered_question_is_still_a_question(tmp_path: Path)
     assert scopes[1]["ask"] == "Should an indented paragraph keep its indentation?"
 
 
-def test_a_later_question_supersedes_an_earlier_unanswered_one(tmp_path: Path) -> None:
+def test_an_unanswered_question_is_not_superseded_by_a_later_one(tmp_path: Path) -> None:
+    """This used to assert the opposite, and the opposite was a guess. QA can
+    raise two distinct findings in one review; calling the first settled
+    because a second arrived loses a question nobody ever answers."""
     from factory.api import thread
     (tmp_path / "review").mkdir()
     (tmp_path / "review" / "0003.md").write_text(
         "[SCOPE:P1:REQ-001] First. A human must decide which.\n"
-        "[SCOPE:P1:REQ-001] Second. A human must decide which.\n",
+        "[SCOPE:P1:REQ-001] Second, a different thing. A human must decide which.\n",
         encoding="utf-8",
     )
     rows = [e for e in thread(tmp_path, "0003") if e["kind"] == "SCOPE"]
-    assert not rows[0]["ask"] and rows[1]["ask"], "the live one is the newest"
+    assert len(rows) == 2
+    assert rows[0]["ask"] and rows[1]["ask"], "both are unanswered, so both stand"
 
 
 # --- sessions -------------------------------------------------------------
@@ -195,3 +199,61 @@ def test_a_corrupt_session_file_does_not_lock_everyone_out(tmp_path: Path, monke
     monkeypatch.setattr(api, "_SESSIONS", {})
     api._load_sessions()
     assert api._SESSIONS == {}
+
+
+def test_two_unanswered_questions_both_stay_open(tmp_path: Path) -> None:
+    """Keeping only the newest called the rest settled, on the theory that a
+    later question supersedes an earlier. That is a guess, and it is wrong when
+    QA raises two distinct findings in one review: the first vanishes from the
+    screen while still unanswered and nothing asks about it again."""
+    from factory.api import thread
+    (tmp_path / "review").mkdir()
+    (tmp_path / "review" / "0007.md").write_text(
+        "[SCOPE:P1:REQ-001] First thing. A human must decide which.\n"
+        "[ASK] Should A or B?\n"
+        "[SCOPE:P1:REQ-002] Second thing. A human must decide which.\n"
+        "[ASK] Should C or D?\n",
+        encoding="utf-8",
+    )
+    opens = [e for e in thread(tmp_path, "0007") if e.get("ask")]
+    assert len(opens) == 2, [e.get("ask") for e in opens]
+    assert opens[0]["ask"] == "Should A or B?"
+    assert opens[1]["ask"] == "Should C or D?"
+    assert opens[0]["id"] != opens[1]["id"], "two questions need two ids"
+
+
+def test_answering_one_of_two_leaves_the_other_on_screen(tmp_path: Path) -> None:
+    from factory.api import question_id, thread
+    first = "[SCOPE:P1:REQ-001] First thing. A human must decide which."
+    (tmp_path / "review").mkdir()
+    (tmp_path / "review" / "0008.md").write_text(
+        first + "\n[ASK] Should A or B?\n"
+        "[SCOPE:P1:REQ-002] Second thing. A human must decide which.\n"
+        "[ASK] Should C or D?\n"
+        f"[ANSWER] q={question_id(first.split(']', 1)[1])} cycle=0 :: answered\n",
+        encoding="utf-8",
+    )
+    opens = [e for e in thread(tmp_path, "0008") if e.get("ask")]
+    assert len(opens) == 1 and opens[0]["ask"] == "Should C or D?"
+
+
+def test_a_wrapped_question_is_read_whole(tmp_path: Path) -> None:
+    """A [CLARIFY] is one bullet wrapped over a dozen lines. The parser's rule
+    — prose belongs to the signal that FOLLOWS — was written for QA, which
+    states findings then a verdict. Applied here it left the question one
+    truncated line long with the actual question attached to the [ASSIGN]
+    underneath, so the board had nothing to show and the answer was recorded
+    against no question at all."""
+    from factory.api import thread
+    (tmp_path / "review").mkdir()
+    (tmp_path / "review" / "0011.md").write_text(
+        "[CLARIFY:P1:REQ-010] REQ-010 names a search entry point\n"
+        "  that does not exist and no requirement defines.\n"
+        "  Does this task owe a search method, and what does it return?\n"
+        "[ASSIGN] human cycle=0 :: the worker raised a question\n",
+        encoding="utf-8",
+    )
+    q = next(e for e in thread(tmp_path, "0011") if e["kind"] == "CLARIFY")
+    assert q["meta"] == "P1:REQ-010", "the severity and REQ-ID were lost"
+    assert "does not exist" in q["text"], "the question was truncated at line one"
+    assert q["ask"].startswith("Does this task owe"), q["ask"]

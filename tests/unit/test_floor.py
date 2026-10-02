@@ -1329,7 +1329,11 @@ def test_a_worker_question_is_journalled_not_only_notified() -> None:
     # doing it themselves is how half the job kept getting forgotten.
     call = body[body.index('q="$(grep -E "$SIGNAL_CLARIFY_RE"'):]
     call = call[: call.index("SIGNAL_ASSUME_RE")]
-    assert 'ask "$q"' in call, "the clarify path does not go through ask()"
+    assert "ask " in call, "the clarify path does not go through ask()"
+    assert "clarify_body" in call, (
+        "ask() is handed one grepped line; a [CLARIFY] is a wrapped bullet and "
+        "the question is usually not on its first line"
+    )
 
     fn = body[body.index("ask() {"):]
     fn = fn[: fn.index("\n}")]
