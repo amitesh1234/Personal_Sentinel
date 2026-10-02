@@ -148,6 +148,36 @@ main() {
   check_entries "Rejected approaches" "$body" "$ANCHOR_RE" \
     "no observable failure named (want a \`test name\`, a path:line, or a \"quoted error\")"
 
+  # 3b — and the anchor has to be REAL.
+  #
+  # The rule above asks for an observable failure and then accepts any
+  # backticked token as proof of one. A worker cited
+  # `test_matching_ignores_case_outside_ascii` as a test it had watched fail;
+  # that test has never existed in this repository. Its conclusion happened to
+  # be right, which is worse, not better — the next round reads a dead end as
+  # settled fact on evidence nobody can check.
+  #
+  # Only names that CLAIM to be checkable are checked: a `test_*` must exist in
+  # the tree, a path:line must resolve to a file with that many lines. Quoted
+  # error strings are left alone — an error message is not a locator and
+  # demanding it still be reproducible would make the section unwritable.
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    tick='`'
+    for name in $(printf '%s' "$line" | grep -oE "${tick}test_[A-Za-z0-9_]+${tick}" | tr -d "$tick"); do
+      if ! grep -rqs --include='*.py' "def $name" . ; then
+        err "Rejected approaches" \
+            "names \`$name\` as an observed failure, but no such test exists here"
+      fi
+    done
+    for loc in $(printf '%s' "$line" | grep -oE '[[:alnum:]_./-]+\.[a-z]+:[0-9]+'); do
+      f="${loc%%:*}"; n="${loc##*:}"
+      [ -f "$f" ] || { err "Rejected approaches" "cites $loc but $f does not exist"; continue; }
+      [ "$(wc -l < "$f")" -ge "$n" ] 2>/dev/null || \
+        err "Rejected approaches" "cites $loc but $f has fewer lines than that"
+    done
+  done <<< "$body"
+
   # 4 — every gap filled is tagged, or it cannot be tracked as a blocker.
   body=$(sec_body "$file" "Assumptions" | strip_noise)
   check_entries "Assumptions" "$body" "$ASSUME_RE" \

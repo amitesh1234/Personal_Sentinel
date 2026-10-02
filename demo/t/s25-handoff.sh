@@ -112,4 +112,39 @@ lacks    "S25.12 ...and journals NO stop, because nothing stopped" \
 lacks    "S25.13 ...and does not tell a human nobody is working on it" \
          "the round stopped" "$(journal "$P")"
 
+# --- one way out, so there is one place to get it right -------------------
+# Eleven exit sites each journalled and notified on their own, and every bug in
+# this factory's history was one of them forgetting half the job. The rule is
+# now structural: nothing may notify-and-exit except stop() and ask().
+# Within two lines, and not inside stop()/ask() or the notify() wrapper itself.
+# An [ASSUME] notify deliberately does NOT exit — the loop carries on — so
+# pairing a notify with the next exit anywhere would flag it wrongly.
+loose=$(awk '
+  /^(stop|ask|notify)\(\)/ { fn=1 }
+  fn && /^\}/              { fn=0; next }
+  fn                      { next }
+  /^ *#/                  { next }
+  /notify /               { pending=NR; line=$0; next }
+  pending && NR-pending<=2 && /exit / { print pending ": " line; pending=0 }
+' "$ROOT/ralph.sh" | grep -v 'notify pr' | head -5)
+eq  "S25.14 nothing notifies-and-exits except stop() and ask()" "" "$loose"
+
+# Both exits must do the whole job, or the next one added forgets half again.
+body=$(sed -n '/^stop() {/,/^}/p' "$ROOT/ralph.sh")
+contains "S25.15 stop() journals"      "_journal_stop" "$body"
+contains "S25.16 stop() notifies"      "notify"        "$body"
+contains "S25.17 stop() exits chosen"  'exit "$2"'     "$body"
+abody=$(sed -n '/^ask() {/,/^}/p' "$ROOT/ralph.sh")
+contains "S25.18 ask() journals the question" "[CLARIFY]"      "$abody"
+contains "S25.19 ask() hands to a human"      "[ASSIGN] human" "$abody"
+contains "S25.20 ask() exits 4, not 1"        "exit 4"         "$abody"
+
+# --- the gate-skip knob stays where it belongs ---------------------------
+for f in ralph.sh qa.sh run.sh scripts/dispatch.sh; do
+  eq "S25.21 $f never skips gate 8" 0 \
+     "$(grep -c 'FACTORY_SKIP_GATE8' "$ROOT/$f" 2>/dev/null | head -1)"
+done
+eq "S25.22 only merge-story.sh sets it" 1 \
+   "$(grep -c 'FACTORY_SKIP_GATE8=1' "$ROOT/merge-story.sh")"
+
 summary

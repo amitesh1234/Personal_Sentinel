@@ -296,7 +296,42 @@ eq       "S22.59 ...all eight of them" 8 \
 contains "S22.60 doctor ends with a one-line verdict"   "VERDICT" "$rout"
 
 # --- card ----------------------------------------------------------------
-cout=$(run "$ROOT" card 0001)
+# Against a FIXTURE, not against this repo.
+#
+# These six assertions ran `factory card 0001` in $ROOT and expected
+# tasks/status-parser/0001-parse-status.md — a demo task that was cleared from
+# this repo long ago, so they had been failing on the repo's contents rather
+# than on the CLI's behaviour. A test that breaks when unrelated files are
+# deleted is testing the wrong thing.
+CARDP=$(mktemp -d "$TMP/cardXXXXXX"); rmdir "$CARDP"
+"$ROOT/setup/scaffold.sh" "$CARDP" --type python >/dev/null 2>&1
+cp "$ROOT/factory" "$CARDP/" 2>/dev/null || true
+mkdir -p "$CARDP/tasks/status-parser" "$CARDP/logs/tasks"
+cat > "$CARDP/tasks/status-parser/0001-parse-status.md" <<'MD'
+---
+task: "0001"
+story: status-parser
+title: Parse status
+claims: [REQ-001]
+files: [src/parse.py]
+tier: 1
+depends_on: []
+---
+
+## What this task does
+
+Parse status.
+MD
+printf -- '- 0001 · Parse status · REQ-001 · merged
+' > "$CARDP/logs/tasks/index.md"
+cat > "$CARDP/logs/tasks/0001-parse-status.md" <<'MD'
+---
+card: "0001"
+req_ids: [REQ-001]
+status: merged
+---
+MD
+cout=$(run "$CARDP" card 0001)
 contains "S22.61 card finds the brief"      "tasks/status-parser/0001-parse-status.md" "$cout"
 contains "S22.62 card finds the task log"   "logs/tasks/0001-parse-status.md" "$cout"
 contains "S22.63 card shows the story"      "status-parser" "$cout"

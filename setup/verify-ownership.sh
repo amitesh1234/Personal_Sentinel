@@ -221,7 +221,15 @@ if [ -n "$REMOTE" ] && [ -d "$REMOTE" ]; then
     row PASS "$DELIVERY is not a remote admin" "factory.admin: $(git config --file "$REMOTE/config" --get-all factory.admin 2>/dev/null | tr '\n' ' ')"
   fi
 else
-  row FAIL "origin remote" "no local bare remote configured — run sudo setup/30-remote.sh"
+  # A project that has DECLARED it delivers locally is not missing a remote;
+  # it has chosen not to have one, and ralph.sh honours that. Reporting it as a
+  # failure made the matrix permanently red and taught the reader to skip the
+  # line — which is how the genuinely red line above it gets missed too.
+  if grep -qs '^DELIVERY="\?local' factory.conf 2>/dev/null; then
+    row PASS "origin remote" "none, and factory.conf says DELIVERY=local — deliberate"
+  else
+    row FAIL "origin remote" "no local bare remote configured — run sudo setup/30-remote.sh"
+  fi
 fi
 
 echo

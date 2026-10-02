@@ -127,7 +127,7 @@ contains "S10.22 ...and notifies 'timeout'" "timeout" "$(reasons "$P")"
 P=$(proj); break_it "$P"
 out=$(STUB_ACTION=garbage ralph "$P"); rc=$?
 eq       "S10.23 unparseable JSON → fails loudly, not used=0" 1 "$rc"
-contains "S10.24 ...and says so" "no parseable usage" "$(cat "$P/notify.log")"
+contains "S10.24 ...and says so" "nothing parseable" "$(cat "$P/notify.log")"
 
 # --- B9: status-lint gates the round --------------------------------------
 P=$(proj); break_it "$P"

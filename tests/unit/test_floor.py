@@ -1325,11 +1325,17 @@ def test_a_worker_question_is_journalled_not_only_notified() -> None:
     worktree. The board had nothing to show and the attention list stayed
     empty while the loop waited on a human who was never told."""
     body = (REPO / "ralph.sh").read_text(encoding="utf-8")
-    block = body[body.index('q="$(grep -E "$SIGNAL_CLARIFY_RE"'):]
-    block = block[: block.index("SIGNAL_ASSUME_RE")]
-    assert "_JOURNAL" in block, "a worker [CLARIFY] still only reaches Telegram"
-    assert "[ASSIGN] human" in block, "nothing hands the task to a human"
-    assert "exit 4" in block, "a question exits like a failure"
+    # The call site delegates; ask() does the work. Eleven exit sites each
+    # doing it themselves is how half the job kept getting forgotten.
+    call = body[body.index('q="$(grep -E "$SIGNAL_CLARIFY_RE"'):]
+    call = call[: call.index("SIGNAL_ASSUME_RE")]
+    assert 'ask "$q"' in call, "the clarify path does not go through ask()"
+
+    fn = body[body.index("ask() {"):]
+    fn = fn[: fn.index("\n}")]
+    assert "_JOURNAL" in fn, "a worker [CLARIFY] still only reaches Telegram"
+    assert "[ASSIGN] human" in fn, "nothing hands the task to a human"
+    assert "exit 4" in fn, "a question exits like a failure"
 
 
 def test_run_sh_treats_a_worker_question_as_a_handoff_not_a_failure() -> None:
@@ -1439,9 +1445,10 @@ def test_the_result_is_logged_before_the_loop_dies_on_it() -> None:
     captured into a variable and discarded."""
     body = (REPO / "ralph.sh").read_text(encoding="utf-8")
     block = body[body.index('if [ "$rc" -ne 0 ]; then'):]
-    block = block[: block.index("exit 1")]
+    block = block[: block.index("\n  fi")]
     assert '"$out"' in block, "the claude result is still thrown away on failure"
     assert '"$rc"' in block, "the exit status is still not recorded"
+    assert "stop failed" in block, "it no longer goes through the single exit"
 
 
 def test_no_stop_is_journalled_unconditionally() -> None:

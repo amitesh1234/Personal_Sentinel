@@ -48,8 +48,41 @@ DB="${FACTORY_DB:-.board/board.db}"
 # delivery, the web server as product -- and whoever creates the file first
 # otherwise locks the others out. The directory is already 0777, so a file
 # matching it grants nothing the directory did not.
+# The task log, where a reviewer can reach it.
+#
+# The log is written in the worktree and only arrives in the project when the
+# branch merges — so for the whole life of a task, the one document saying what
+# was done, what was rejected and why was invisible to the board, to
+# `factory card`, and to anyone reviewing before deciding to merge. Task 0003's
+# log sat on its branch while the project checkout had no record of it at all.
+#
+# Copied on every hand-off, because a hand-off is exactly when someone else
+# needs to read it. Best-effort: a missing mirror is worth less than the
+# hand-off it would have blocked.
+mirror_log() {
+  local root src dst
+  root="$(cd "$(dirname "$COMMON")" && pwd)" || return 0
+  [ "$root" = "$PWD" ] && return 0        # already the project; nothing to do
+  mkdir -p "$root/logs/tasks" 2>/dev/null || return 0
+  for src in logs/tasks/"$NUM"-*.md; do
+    [ -f "$src" ] || continue
+    dst="$root/$src"
+    cp "$src" "$dst" 2>/dev/null && chmod 0664 "$dst" 2>/dev/null
+  done
+  [ -f logs/tasks/index.md ] && cp logs/tasks/index.md "$root/logs/tasks/" 2>/dev/null
+  return 0
+}
+
 hand_to() {       # hand_to <agent> <cycle> <reason>
+  mirror_log
   mkdir -p "$(dirname "$REVIEW")"
+  # Not if it is already the last thing said. A re-run against the same journal
+  # wrote the same hand-off again, so a reader saw the task assigned to QA
+  # twice with nothing between — which reads as two reviews, not one restart.
+  if [ "$(tail -n 1 "$REVIEW" 2>/dev/null)" = "[ASSIGN] $1 cycle=$2 :: $3" ]; then
+    echo "  → $1: $3 (already recorded)"
+    return 0
+  fi
   if printf '[ASSIGN] %s cycle=%s :: %s\n' "$1" "$2" "$3" >> "$REVIEW"; then
     chmod 0666 "$REVIEW" 2>/dev/null || true
   else

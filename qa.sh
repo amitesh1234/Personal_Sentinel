@@ -71,7 +71,15 @@ REQS="$(tr -d '\r' < .card-reqs | tr '\n' ' ')"
 # Cycle count is the number of defect rounds already recorded. Deriving it
 # means there is no counter to increment, no file to write, and no way for it
 # to disagree with the review thread a human can read.
-cycles=$(grep -c '^\[DEFECT' "$REVIEW" 2>/dev/null || true); cycles=${cycles:-0}
+# Count QA's own passes, not defects.
+#
+# Counting [DEFECT] lines meant a task QA had reviewed three times with no
+# defect found still reported "cycle 1" every time — RAG-4 has two commits both
+# titled "cycle 1". The cap is about how many times the two agents have been
+# round, which is how many times QA has looked, whatever it concluded.
+defects=$(grep -c '^\[DEFECT' "$REVIEW" 2>/dev/null || true); defects=${defects:-0}
+cycles=$(grep -c '^\[QA\]' "$REVIEW" 2>/dev/null || true); cycles=${cycles:-0}
+[ "$defects" -gt "$cycles" ] && cycles="$defects"
 
 if [ "$cycles" -ge "$MAX_REVIEW_CYCLES" ]; then
   notify stalled "$ID has been through $cycles review cycles — assigning to you.

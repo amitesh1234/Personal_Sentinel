@@ -152,7 +152,25 @@ step "7  knowledge doc freshness"
 #    filesystem boundary and this gate cannot drift apart. Finding B3.
 # ---------------------------------------------------------------------------
 step "8  path guard"
-if [ -z "$BASE" ]; then
+# FACTORY_SKIP_GATE8 exists for ONE caller: merge-story.sh.
+#
+# This gate guards a TASK's diff. A story branch legitimately carries the
+# product-owned files the stamper committed onto it — the requirement, the
+# brief, .card-reqs — so running it against a story reports violations that are
+# product's own commits, and the oracle could not be run on a story at all.
+# Without the skip the story merge was done by hand on `pytest` alone.
+#
+# It is loud on purpose, and merge-story.sh re-establishes what this gate would
+# have said by checking that every task on the branch passed its own gate 8
+# against its own diff base — a stronger claim than re-running it here.
+#
+# An agent setting this is lying to itself and nothing else: ralph.sh and
+# qa.sh invoke ./checks.sh with no such variable, and demo/t/s25 asserts they
+# never will.
+if [ "${FACTORY_SKIP_GATE8:-}" = 1 ]; then
+  echo "  SKIP — gate 8 guards a task's diff; this is a story branch."
+  echo "         merge-story.sh checks each task passed it before landing here."
+elif [ -z "$BASE" ]; then
   echo "  (no commits yet — nothing to diff against)"
 else
   [ -f scripts/product-owned.txt ] || fail "scripts/product-owned.txt is missing"

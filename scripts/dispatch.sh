@@ -39,7 +39,11 @@ busy_task() {                       # busy_task <num>
 # Is this desk already occupied? One agent per role at a time — they share a
 # checkout, and two sessions in one worktree is a lost round at best.
 busy_desk() {
-  pgrep -f 'ralph\.sh|qa\.sh|run\.sh' >/dev/null 2>&1
+  # Match the SCRIPT being executed, not any command line that mentions it.
+  # The bare pattern matched a shell grepping for those names — including the
+  # operator checking whether anything was running — so the dispatcher reported
+  # "desk is busy" with nothing alive and sat out a sweep for no reason.
+  pgrep -f '^(/usr/bin/)?(ba)?sh \./(ralph|qa|run)\.sh ' >/dev/null 2>&1
 }
 
 # A task is queued when its journal carries the start note and its branch does

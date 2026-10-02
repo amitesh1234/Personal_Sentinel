@@ -89,6 +89,38 @@ clarify_line() { grep -nE "$SIGNAL_CLARIFY_RE" STATUS.md 2>/dev/null | head -1; 
 # design — so a round that died left the board reading "implementing (cycle 1)"
 # for ever and nothing anywhere durable saying otherwise. The [CLARIFY] path
 # was fixed for exactly this; the failure paths were not.
+# ONE way out, so there is one place to get it right.
+#
+# Eleven exit sites each journalled and notified on their own, and every bug in
+# this factory's history was one of them forgetting half the job: a question
+# that reached only Telegram, a death that reached nothing, a [STOP] that fired
+# on a healthy round because its guard guarded the notify and not the journal.
+# Patching each one individually is how it kept coming back. stop() does the
+# whole job — journal, hand off, notify, exit — and the call sites say only
+# WHY and WITH WHAT CODE.
+# The other way out: a question. Deliberately not stop(), because a question is
+# not a stop — it journals [CLARIFY] rather than [STOP], hands over with a
+# different reason, and exits 4 so run.sh can tell it from a crash. Two exits,
+# both one function, and nothing else in this file may call `exit` after a
+# notify.
+ask() {           # ask <question-line>
+  mkdir -p "$(dirname "$_JOURNAL")" 2>/dev/null || true
+  {
+    printf '[CLARIFY] %s\n' "${1#*:}"
+    printf '[ASSIGN] human cycle=0 :: the worker raised a question\n'
+  } >> "$_JOURNAL" 2>/dev/null || true
+  chmod 0666 "$_JOURNAL" 2>/dev/null || true
+  notify clarify "$1"
+  exit 4
+}
+
+stop() {          # stop <reason-tag> <code> <why> [detail]
+  _journal_stop "$3" "${4:-}"
+  notify "$1" "$3${4:+
+$4}"
+  exit "$2"
+}
+
 _journal_stop() {         # _journal_stop <why> [detail]
   mkdir -p "$(dirname "$_JOURNAL")" 2>/dev/null || true
   {
@@ -181,8 +213,16 @@ export FACTORY_PHASE=worker
 # however the phase was started — and without it a task that came BACK from a
 # defect shows no return hop at all, so the board reads as though QA sent it
 # back to nobody.
-if [ "$(grep -c '^\[ASSIGN\] work' "$_JOURNAL" 2>/dev/null || echo 0)" -eq 0 ] ||
-   [ "$(tail -n 20 "$_JOURNAL" 2>/dev/null | grep -c '^\[ASSIGN\] work')" -eq 0 ]; then
+# Nor here, for the same reason: the last line already saying it is the one
+# case where saying it again tells a reader something that did not happen.
+_last="$(tail -n 1 "$_JOURNAL" 2>/dev/null || true)"
+case "$_last" in
+  '[ASSIGN] work'*|'[ASSIGN] delivery'*) _repeat=1 ;;
+  *) _repeat=0 ;;
+esac
+if [ "$_repeat" -eq 0 ] &&
+   { [ "$(grep -c '^\[ASSIGN\] work' "$_JOURNAL" 2>/dev/null || echo 0)" -eq 0 ] ||
+     [ "$(tail -n 20 "$_JOURNAL" 2>/dev/null | grep -c '^\[ASSIGN\] work')" -eq 0 ]; }; then
   printf '[ASSIGN] work cycle=%s :: implementing\n' \
          "$(grep -c '^\[DEFECT' "$_JOURNAL" 2>/dev/null || echo 0)" >> "$_JOURNAL"
 # Three users write this journal -- this loop and QA as delivery, the web
@@ -207,11 +247,7 @@ while ! ./checks.sh >>"$LOG" 2>&1; do
     printf '%s\n' "$lint_out" >>"$LOG"
     lint_fails=$((lint_fails + 1))
     if [ "$lint_fails" -ge 3 ]; then
-      _journal_stop "STATUS.md failed its schema lint three rounds running"
-      notify failed "STATUS.md has failed its schema lint three rounds running:
-$lint_out"
-      echo "STATUS.md still fails its lint after three rounds — stopping" >&2
-      exit 1
+      stop failed 1 "STATUS.md failed its schema lint three rounds running" "$(tail -30 "$LOG")"
     fi
     LINT_FIX="BEFORE ANYTHING ELSE, repair STATUS.md. It fails its schema lint:
 $lint_out
@@ -278,9 +314,7 @@ Read STATUS.md first. Run ./checks.sh. Commit when it passes." \
       # Round 1 has the smallest STATUS.md this task will ever have. If that
       # does not fit, nothing downstream gets cheaper — retrying is paying
       # twice for the same answer.
-      _journal_stop "hard cap on round 1 — this task should have been three tasks"
-      notify too-big "hard cap on round 1 — this task should have been three tasks"
-      exit 1
+      stop too-big 1 "hard cap on round 1 — this task should have been three tasks"
     fi
     now_done=$(done_count)
     if [ "$now_done" -gt "$prev_done" ] && [ "$restarts" -lt 2 ]; then
@@ -288,9 +322,7 @@ Read STATUS.md first. Run ./checks.sh. Commit when it passes." \
       echo "hard cap, but Done grew — restarting fresh from STATUS.md ($restarts/2)"
       continue
     fi
-    _journal_stop "hard cap with no progress, restart budget spent"
-    notify too-big "hard cap with no progress, restart budget spent"
-    exit 1
+    stop too-big 1 "hard cap with no progress, restart budget spent"
   fi
 
   # Inside the conditional, not before it. Placed above a one-liner `if` this
@@ -299,9 +331,7 @@ Read STATUS.md first. Run ./checks.sh. Commit when it passes." \
   # lines before QA picked it up and passed it. A false stop is worse than no
   # stop — it is the record saying the opposite of what happened.
   if [ "$rc" -eq 124 ]; then
-    _journal_stop "no response within ${MAX_SECONDS}s"
-    notify timeout "no response within ${MAX_SECONDS}s"
-    exit 1
+    stop timeout 1 "no response within ${MAX_SECONDS}s"
   fi
   # Record WHY before dying.
   #
@@ -316,8 +346,7 @@ Read STATUS.md first. Run ./checks.sh. Commit when it passes." \
       printf '\n--- round %s: claude exited %s ---\n' "$i" "$rc"
       printf '%s\n' "$out" | head -c 4000
     } >> "$LOG"
-    _journal_stop "round $i: the session exited $rc" "$out"
-    notify failed "$(tail -30 "$LOG")"; exit 1
+    stop failed 1 "round $i: the session exited $rc" "$out"
   fi
 
   # The soft cap asks "is this task too big for ONE context?", so the measure
@@ -336,8 +365,7 @@ Read STATUS.md first. Run ./checks.sh. Commit when it passes." \
                 | max' <<<"$out" 2>/dev/null) || {
     { printf '\n--- round %s: unparseable result ---\n' "$i"
       printf '%s\n' "$out" | head -c 4000; } >> "$LOG"
-    _journal_stop "round $i: the session returned nothing parseable" "$out"
-    notify failed "claude returned no parseable usage — see $LOG"; exit 1; }
+    stop failed 1 "round $i: the session returned nothing parseable" "$out"; }
   echo "  round $i: peak context ${used} tokens (soft cap ${SOFT_TOKENS})" | tee -a "$LOG"
 
   # [CLARIFY] — stop immediately and put the question itself on the phone.
@@ -349,13 +377,7 @@ Read STATUS.md first. Run ./checks.sh. Commit when it passes." \
     # had nothing to show and the attention list stayed empty while the loop
     # sat waiting on a human who was never told. Every QA path journals
     # through hand_to; this one did not.
-    printf '[CLARIFY] %s\n' "${q#*:}" >> "$_JOURNAL" 2>/dev/null || true
-    printf '[ASSIGN] human cycle=0 :: the worker raised a question\n' >> "$_JOURNAL" 2>/dev/null || true
-    chmod 0666 "$_JOURNAL" 2>/dev/null || true
-    notify clarify "$q"
-    # 4, matching qa.sh's [SCOPE]: a question is not a malfunction, and run.sh
-    # must be able to tell the two apart.
-    exit 4
+    ask "$q"
   fi
 
   # S4 — an [ASSUME] is a merge blocker, not a stop. Surface it and continue.
@@ -367,8 +389,7 @@ Read STATUS.md first. Run ./checks.sh. Commit when it passes." \
   if [ "$used" -gt "$SOFT_TOKENS" ]; then
     soft=$((soft + 1)); trim_status STATUS.md
     if [ "$soft" -ge 2 ]; then
-      _journal_stop "two rounds over ${SOFT_TOKENS} tokens — split this task"
-      notify too-big "two rounds over ${SOFT_TOKENS} tokens — split this task"; exit 1
+      stop too-big 1 "two rounds over ${SOFT_TOKENS} tokens — split this task"
     fi
   else
     soft=0
@@ -381,8 +402,7 @@ Read STATUS.md first. Run ./checks.sh. Commit when it passes." \
   if [ "$now_done" -le "$prev_done" ] && [ "$now_head" = "$prev_head" ]; then
     stalled=$((stalled + 1))
     if [ "$stalled" -ge 2 ]; then
-      _journal_stop "no progress for two rounds"
-      notify stalled "$(tail -30 "$LOG")"; exit 1
+      stop stalled 1 "no progress for two rounds" "$(tail -30 "$LOG")"
     fi
   else
     stalled=0
@@ -390,8 +410,7 @@ Read STATUS.md first. Run ./checks.sh. Commit when it passes." \
   prev_done=$now_done; prev_head=$now_head
 
   if [ "$i" -ge "$MAX_ITER" ]; then
-    _journal_stop "round $i: reached the round cap"
-    notify failed "$(tail -30 "$LOG")"; exit 1
+    stop failed 1 "round $i: reached the round cap" "$(tail -30 "$LOG")"
   fi
 done
 
@@ -412,22 +431,14 @@ done
 # absent remote is still a hard failure unless factory.conf says local.
 if ! git remote get-url origin >/dev/null 2>&1; then
   if [ "${DELIVERY:-remote}" != local ]; then
-    _journal_stop "passed every gate but there is nowhere to deliver"
-    notify failed "$ID passed every gate but there is NO REMOTE configured — nothing was delivered. Run setup/30-remote.sh, or set DELIVERY=\"local\" in factory.conf."
-    echo "FAIL: $ID is green but has nowhere to push. Run setup/30-remote.sh," >&2
-    echo "      or set DELIVERY=\"local\" in factory.conf if this project has no remote." >&2
-    exit 1
+    stop failed 1 "passed every gate but there is nowhere to deliver"
   fi
   notify pr "task $ID passed ./checks.sh — branch feature/$ID is ready for review (local delivery, no remote)"
   echo "PASS — task $ID is ready for review on local branch feature/$ID"
   exit 0
 fi
 if ! git push origin "HEAD:refs/heads/feature/$ID" >>"$LOG" 2>&1; then
-  _journal_stop "passed every gate but the push failed"
-  notify failed "$ID passed every gate but the push failed:
-$(tail -5 "$LOG")"
-  echo "FAIL: $ID is green but the push failed — see $LOG" >&2
-  exit 1
+  stop failed 1 "passed every gate but the push failed"
 fi
 notify pr "task $ID passed ./checks.sh — branch feature/$ID is ready for review"
 echo "PASS — task $ID is ready for review"

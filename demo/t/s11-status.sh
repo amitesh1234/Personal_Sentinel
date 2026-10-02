@@ -119,15 +119,30 @@ mkstatus "$TMP/prose.md" "$GOOD_DONE" "- tried the queue, it didn't work and was
 exits "S11.8  Rejected bullet reading \"didn't work\" fails" 1 "$LINT" "$TMP/prose.md"
 
 # S11.9 / S11.10 — the two anchor shapes the next round can act on.
+#
+# They have to RESOLVE now, not merely look right. A worker cited
+# `test_matching_ignores_case_outside_ascii` as a failure it had watched; that
+# test has never existed in this repository, and the lint waved it through
+# because any backticked token satisfied the shape. So the fixture creates the
+# things it cites — which is the whole point of the rule.
+mkdir -p "$TMP/tests/unit"
+{ echo "def test_session_x():"; echo "    pass"
+  i=0; while [ $i -lt 100 ]; do echo "# pad"; i=$((i+1)); done
+} > "$TMP/tests/unit/test_session.py"
+printf 'def test_token_refresh_is_lazy():\n    pass\n' > "$TMP/tests/unit/test_token.py"
 mkstatus "$TMP/pathline.md" "$GOOD_DONE" \
   '- per-request lock — tests/unit/test_session.py:88 deadlocks with two workers' \
   "$GOOD_ASM" "$GOOD_NXT"
+# No subshell: PASS/FAIL live in this shell, and a failure inside ( ) would
+# print and not count — summary would then say everything passed.
+HERE=$PWD; cd "$TMP" || exit 1
 exits "S11.9  Rejected bullet naming a path:line passes" 0 "$LINT" "$TMP/pathline.md"
 
 mkstatus "$TMP/backtick.md" "$GOOD_DONE" \
   "- eager refresh — \`test_token_refresh_is_lazy\` fails on the second call" \
   "$GOOD_ASM" "$GOOD_NXT"
 exits "S11.10 Rejected bullet naming a backticked test passes" 0 "$LINT" "$TMP/backtick.md"
+cd "$HERE" || exit 1
 
 # S11.11 — two next actions is a plan, and a plan does not survive a restart.
 mkstatus "$TMP/two.md" "$GOOD_DONE" "$GOOD_REJ" "$GOOD_ASM" \
