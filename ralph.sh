@@ -221,10 +221,10 @@ case "$_last" in
   *) _repeat=0 ;;
 esac
 if [ "$_repeat" -eq 0 ] &&
-   { [ "$(grep -c '^\[ASSIGN\] work' "$_JOURNAL" 2>/dev/null || echo 0)" -eq 0 ] ||
+   { [ "$(grep -c '^\[ASSIGN\] work' "$_JOURNAL" 2>/dev/null | head -1)" -eq 0 ] ||
      [ "$(tail -n 20 "$_JOURNAL" 2>/dev/null | grep -c '^\[ASSIGN\] work')" -eq 0 ]; }; then
   printf '[ASSIGN] work cycle=%s :: implementing\n' \
-         "$(grep -c '^\[DEFECT' "$_JOURNAL" 2>/dev/null || echo 0)" >> "$_JOURNAL"
+         "$(grep -c '^\[DEFECT' "$_JOURNAL" 2>/dev/null | head -1)" >> "$_JOURNAL"
 # Three users write this journal -- this loop and QA as delivery, the web
 # server as product -- and whoever creates it first otherwise locks the rest
 # out. QA died on Permission denied here with its review already written.

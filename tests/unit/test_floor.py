@@ -1467,3 +1467,21 @@ def test_no_stop_is_journalled_unconditionally() -> None:
         if re.match(r"\s*if .*;\s*then .*;\s*(exit|fi)", nxt):
             bad.append((n + 1, nxt.strip()[:60]))
     assert not bad, f"_journal_stop runs before its guard, so it always fires: {bad}"
+
+
+def test_no_grep_c_is_paired_with_echo_zero() -> None:
+    """`grep -c` prints 0 AND returns 1 on no match, so `|| echo 0` yields
+    "0\\n0". ralph.sh's own comment warns about this and ralph.sh then did it
+    twice: one wrote a two-line journal entry reading "cycle=0" / "0 ::
+    implementing", the other fed two words to an integer test. I reproduced it
+    in two new tests the same afternoon, which is the argument for a test
+    rather than a comment."""
+    for name in ("ralph.sh", "qa.sh", "run.sh", "checks.sh", "merge-task.sh",
+                 "merge-story.sh", "scripts/dispatch.sh", "scripts/status-lint.sh"):
+        path = REPO / name
+        if not path.is_file():
+            continue
+        for n, line in enumerate(path.read_text(encoding="utf-8").split("\n"), 1):
+            if line.lstrip().startswith("#"):
+                continue
+            assert not re.search(r"grep -c.*\|\|\s*echo 0", line), f"{name}:{n}: {line.strip()[:70]}"
