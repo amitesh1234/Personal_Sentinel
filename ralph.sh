@@ -247,8 +247,12 @@ esac
 if [ "$_repeat" -eq 0 ] &&
    { [ "$(grep -c '^\[ASSIGN\] work' "$_JOURNAL" 2>/dev/null | head -1)" -eq 0 ] ||
      [ "$(tail -n 20 "$_JOURNAL" 2>/dev/null | grep -c '^\[ASSIGN\] work')" -eq 0 ]; }; then
+  # Counted into a variable with a default. `grep -c | head -1` on a file that
+  # does not exist yet prints NOTHING, so the line came out "cycle= ::" — the
+  # same hole as `|| echo 0` giving "0\n0", from the other side.
+  _defects="$(grep -c '^\[DEFECT' "$_JOURNAL" 2>/dev/null | head -1)"
   printf '[ASSIGN] work cycle=%s :: implementing\n' \
-         "$(grep -c '^\[DEFECT' "$_JOURNAL" 2>/dev/null | head -1)" >> "$_JOURNAL"
+         "${_defects:-0}" >> "$_JOURNAL"
 # Three users write this journal -- this loop and QA as delivery, the web
 # server as product -- and whoever creates it first otherwise locks the rest
 # out. QA died on Permission denied here with its review already written.

@@ -1523,3 +1523,16 @@ def test_the_shared_user_does_not_deny_what_only_one_role_may_do() -> None:
     assert "QA_OWNED" not in block.split("printf '%s\\n' \\")[0], (
         "QA-owned paths are being denied to a user QA runs as"
     )
+
+
+def test_no_counted_value_can_come_out_empty() -> None:
+    """`grep -c | head -1` on a file that does not exist prints NOTHING, so a
+    hand-off came out as "cycle= ::" — the same hole as `|| echo 0` giving
+    "0\\n0", from the other side. A counted value needs a default, not just a
+    guard against the wrong guard."""
+    body = (REPO / "ralph.sh").read_text(encoding="utf-8")
+    for line in body.split("\n"):
+        if "printf '[ASSIGN]" not in line and "cycle=%s" not in line:
+            continue
+        if "grep -c" in line:
+            assert ":-0}" in line or "_defects" in line, f"uncounted default: {line.strip()[:70]}"

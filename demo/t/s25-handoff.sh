@@ -68,7 +68,13 @@ echo "S25 · the hand-off contract"
 P=$(proj); break_it "$P"
 out=$(STUB_ACTION=clarify ralph "$P"); rc=$?
 eq       "S25.1  a [CLARIFY] exits 4, not 1 — a question is not a malfunction" 4 "$rc"
-contains "S25.2  ...and the question itself is journalled" "[CLARIFY]" "$(journal "$P")"
+# The whole tag, not "[CLARIFY]" — ${1#*:} used to strip to the first colon,
+# eating `[CLARIFY:` and leaving a stray bracket, so the severity and REQ-ID
+# were lost to every parser downstream.
+contains "S25.2  ...and the question is journalled WITH its tag" \
+         "[CLARIFY:P1:REQ-000]" "$(journal "$P")"
+lacks    "S25.2b ...and no hand-off says cycle= with nothing after it" \
+         "cycle= ::" "$(journal "$P")"
 contains "S25.3  ...and the task is handed to a human" "[ASSIGN] human" "$(journal "$P")"
 
 # --- a death says so ------------------------------------------------------
