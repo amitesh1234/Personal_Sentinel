@@ -1489,3 +1489,37 @@ def test_no_grep_c_is_paired_with_echo_zero() -> None:
             if line.lstrip().startswith("#"):
                 continue
             assert not re.search(r"grep -c.*\|\|\s*echo 0", line), f"{name}:{n}: {line.strip()[:70]}"
+
+
+def test_the_worker_and_qa_are_separated_by_settings_not_by_user() -> None:
+    """They are the SAME Unix user and differ only in the --settings each is
+    handed. A deny in delivery's user-level settings cannot tell them apart: I
+    put tests/acceptance/ there to stop the worker and stopped QA, which is the
+    one agent whose job is writing those files. It wrote both test files for
+    card 0005, could not save them, and asked whether a human should place them
+    by hand."""
+    ralph = (REPO / "ralph.sh").read_text(encoding="utf-8")
+    qa = (REPO / "qa.sh").read_text(encoding="utf-8")
+    assert "--settings" in ralph, "the worker has no settings of its own"
+    assert "--settings" in qa, "QA has no settings of its own"
+
+    work = ralph[ralph.index('cat > "$WORK_SETTINGS"'):]
+    work = work[: work.index("\nJSON\n")]
+    assert "Write(tests/acceptance/**)" in work, "the worker is not denied QA's tests"
+
+    qablock = qa[qa.index('cat > "$QA_SETTINGS"'):]
+    qablock = qablock[: qablock.index("\nJSON\n")]
+    assert '"Write(tests/acceptance/**)"' in qablock, "QA cannot write its own tests"
+    allow = qablock[qablock.index('"allow"'):qablock.index('"deny"')]
+    assert "tests/acceptance" in allow, "QA's access to its own tests is not an allow"
+
+
+def test_the_shared_user_does_not_deny_what_only_one_role_may_do() -> None:
+    """A user-level deny applies to both roles. It may only carry boundaries
+    that are true for BOTH."""
+    gen = (REPO / "setup" / "20-claude-config.sh").read_text(encoding="utf-8")
+    block = gen[gen.index("deny_rules()"):]
+    block = block[: block.index("lines_to_json")] if "lines_to_json" in block else block
+    assert "QA_OWNED" not in block.split("printf '%s\\n' \\")[0], (
+        "QA-owned paths are being denied to a user QA runs as"
+    )

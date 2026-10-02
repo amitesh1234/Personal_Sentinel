@@ -315,8 +315,29 @@ Fix exactly that, then continue with the task.
       fi
 
 
+  # The worker's own permissions, the mirror of qa.sh's.
+  #
+  # The worker and QA are the same Unix user and differ only here, so this is
+  # the only layer that can tell them apart. It used to live in delivery's
+  # user-level settings — where denying tests/acceptance/ to stop the worker
+  # also stopped QA, which is the one agent that must write them.
+  #
+  # Gate 8 is still the enforcement; this only keeps the model from trying.
+  WORK_SETTINGS="$(dirname "$LOG")/work-settings.json"
+  cat > "$WORK_SETTINGS" <<JSON
+{
+  "permissions": {
+    "deny": [
+      "Edit(tests/acceptance/**)", "Write(tests/acceptance/**)",
+      "MultiEdit(tests/acceptance/**)", "NotebookEdit(tests/acceptance/**)",
+      "Edit(review/**)", "Write(review/**)", "MultiEdit(review/**)"
+    ]
+  }
+}
+JSON
+
   out=$(FACTORY_CARD_ID="$ID" FACTORY_ITER="$i" \
-        timeout "$MAX_SECONDS" claude -p "${LINT_FIX}$(cat .agents/roles/work.md)
+        timeout "$MAX_SECONDS" claude -p --settings "$WORK_SETTINGS" "${LINT_FIX}$(cat .agents/roles/work.md)
 
 Task: $ID
 Requirements claimed: $(cat .card-reqs)

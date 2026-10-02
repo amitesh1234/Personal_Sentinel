@@ -319,7 +319,13 @@ while IFS= read -r p; do
 done < <(list "$OWNED")
 eq "S8.3c every product-owned path has Edit+Write deny rules (B3)" "" "$missing"
 
-for want in 'Write(requirements/**)' 'Write(tests/acceptance/**)' 'Write(tasks/**)' \
+# NOT Write(tests/acceptance/**). This file is the SHARED user's settings, and
+# the worker and QA both run as that user — so a deny here hits QA too, and QA
+# is the one agent that must write acceptance tests. Asserting it here is what
+# made me add it, which broke QA on card 0005. The worker's half of that
+# boundary is in ralph.sh's own --settings, and gate 8 enforces it regardless;
+# tests/unit/test_floor.py asserts both.
+for want in 'Write(requirements/**)' 'Write(tasks/**)' \
             'Write(checks.sh)' 'Write(factory.conf)' 'Bash(git push:*)'; do
   if jq -e --arg r "$want" '.permissions.deny | index($r)' "$SET" >/dev/null 2>&1; then
     ok "S8.3d deny: $want"
