@@ -170,6 +170,13 @@ step "8  path guard"
 if [ "${FACTORY_SKIP_GATE8:-}" = 1 ]; then
   echo "  SKIP — gate 8 guards a task's diff; this is a story branch."
   echo "         merge-story.sh checks each task passed it before landing here."
+  # Same for gate 10 further down. Both reason about ONE task: gate 8 about
+  # the paths one task touched, gate 10 about one task's log against one
+  # task's diff. A story branch holds several tasks and, after catching up
+  # with main, a diff that spans all of them — so gate 10 reports a log
+  # "listing knowledge docs this task's diff does not touch" and another task's
+  # log being modified, both of which are just what a story looks like.
+  export FACTORY_SKIP_GATE10=1
 elif [ -z "$BASE" ]; then
   echo "  (no commits yet — nothing to diff against)"
 else
@@ -272,6 +279,12 @@ step "9  context budgets"
 #     (S15.31) rather than assumed: file parsing and a handful of git queries.
 # ---------------------------------------------------------------------------
 step "10 task log"
+if [ "${FACTORY_SKIP_GATE10:-}" = 1 ]; then
+  echo "  SKIP — gate 10 checks one task's log against one task's diff."
+  echo "         A story branch carries several. merge-story.sh has already"
+  echo "         checked every task's log says merged before landing here."
+else
 ./scripts/check-handover.sh || fail "this task's log in logs/tasks/ is missing, incomplete, or drops something STATUS.md recorded"
+fi
 
 echo; echo "PASS — mergeable"

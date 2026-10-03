@@ -152,5 +152,15 @@ for f in ralph.sh qa.sh run.sh scripts/dispatch.sh; do
 done
 eq "S25.22 only merge-story.sh sets it" 1 \
    "$(grep -c 'FACTORY_SKIP_GATE8=1' "$ROOT/merge-story.sh")"
+# Gate 10 has the SAME task-scoped assumption as gate 8 — one task's log
+# against one task's diff — so a story branch trips it the same way. checks.sh
+# exports the second skip from inside the first, so there is one switch, not
+# two to forget to set together.
+for f in ralph.sh qa.sh run.sh scripts/dispatch.sh; do
+  eq "S25.23 $f never skips gate 10" 0 \
+     "$(grep -c 'FACTORY_SKIP_GATE10' "$ROOT/$f" 2>/dev/null | head -1)"
+done
+eq "S25.24 the gate-10 skip is derived from the gate-8 one" 1 \
+   "$(grep -c 'export FACTORY_SKIP_GATE10=1' "$ROOT/checks.sh")"
 
 summary
