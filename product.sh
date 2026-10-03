@@ -110,6 +110,66 @@ Decide which of these it is, and say which in your reply:
   echo "$NUM: escalated to the human"; exit 4
 fi
 
+# --- answering the QA lead ------------------------------------------------
+# The loop's missing link. qa-lead ends with "back to product" and, until this
+# existed, nothing took it back: the story sat judged-and-not-ready while both
+# dispatchers considered it attempted.
+#
+# ONE revision. Product fixes what the original ask already settles and
+# escalates the rest. A second round would be two agents negotiating over a
+# requirement, which is the loop this design refuses to build.
+if [ "$MODE" = "--revise" ]; then
+  FINDINGS="review/design-$STORY.md"
+  [ -f "$FINDINGS" ] || { echo "FAIL: no $FINDINGS to revise against" >&2; exit 1; }
+  record "[ASSIGN] spec cycle=1 :: product is answering the QA lead"
+
+  out=$(timeout "${MAX_SECONDS:-3600}" claude -p --settings "$SETTINGS" \
+    "$(cat .agents/roles/product.md)
+
+The QA lead judged requirements/$STORY.md and refused it. Its findings:
+
+$(grep -E '^\[(AMBIGUOUS|INCOMPLETE|UNREACHABLE|ASK)' "$FINDINGS")
+
+What the person actually asked for, in their own words:
+
+$(cat "inbox/$STORY.md" 2>/dev/null || echo '(no inbox file — this story was written by hand)')
+
+Fix ONLY what the ask already settles. A criterion the ask implies and the
+requirement forgot — say, the breakdown surviving a reopen when the totals
+already have that criterion — is yours to add.
+
+A finding that turns on something the person never said is NOT yours. Do not
+pick the likely reading. Leave the requirement as it is and carry that finding
+forward as an [ASK] line at the end of your reply, in plain language.
+
+You may edit requirements/$STORY.md and the tasks. You may not edit
+$FINDINGS — that is the QA lead's." \
+    --output-format json < /dev/null 2>>"$LOG")
+  rc=$?
+  if [ "$rc" -ne 0 ]; then
+    { printf '\n--- product exited %s revising ---\n' "$rc"
+      printf '%s\n' "$out" | head -c 2000; } >> "$LOG"
+    record "[STOP] product exited $rc revising — see $LOG"
+    notify failed "$STORY: product could not revise"; exit 1
+  fi
+
+  if ! ./scripts/check-intake.sh "$STORY" >> "$LOG" 2>&1; then
+    record "[INCOMPLETE:$STORY] the revision is not well-formed"
+    notify failed "$STORY: product's revision fails check-intake"; exit 1
+  fi
+
+  ASKLINE="$(printf '%s' "$out" | grep -oE '\[ASK\][^"\\]*' | head -1)"
+  if [ -n "$ASKLINE" ]; then
+    record "$ASKLINE"
+    record "[ASSIGN] human cycle=0 :: product revised what it could; the rest needs you"
+    notify clarify "$STORY: $ASKLINE"
+    echo "$STORY: revised, and some of it needs you"; exit 4
+  fi
+  record "[READY] $STORY revised"
+  notify pr "$STORY: product answered the QA lead"
+  echo "$STORY: revised"; exit 0
+fi
+
 # --- writing the story ----------------------------------------------------
 INBOX="inbox/$STORY.md"
 [ -f "$INBOX" ] || { echo "FAIL: no $INBOX — nothing has been asked for" >&2; exit 1; }

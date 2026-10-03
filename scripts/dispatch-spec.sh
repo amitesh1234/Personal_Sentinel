@@ -68,12 +68,31 @@ sweep_one() {                       # sweep_one <repo> -> 0 if it ran something
     return 0
   done
 
-  # 3. a story written but not yet judged answerable
+  # 3. a story the QA lead refused, which product has not yet answered
+  #
+  # Before judging anything new: a story stuck between the two is the one
+  # thing here that nobody else will move. qa-lead ends with "back to product"
+  # and nothing took it back until this existed.
+  for f in "$repo"/review/design-*.md; do
+    [ -f "$f" ] || continue
+    grep -qE '^[[:space:]]*\[READY\]' "$f" 2>/dev/null && continue
+    grep -qE '^[[:space:]]*\[(AMBIGUOUS|INCOMPLETE|UNREACHABLE)' "$f" 2>/dev/null || continue
+    slug="$(basename "$f" .md)"; slug="${slug#design-}"
+    tried "$repo" revise "$slug" && continue
+    log "$slug: product is answering the QA lead"
+    ( cd "$repo" && ./product.sh "$slug" --revise ) 2>&1 | sed "s/^/  [product $slug] /"
+    # The verdict is stale the moment the requirement changes, so it goes —
+    # and with it the marker that stopped qa-lead looking again.
+    rm -f "$f" "$repo/spec/.tried-design-$slug"
+    return 0
+  done
+
+  # 4. a story written but not yet judged answerable
   for f in "$repo"/requirements/*.md; do
     [ -f "$f" ] || continue
     slug="$(basename "$f" .md)"
     if [ -f "$repo/review/design-$slug.md" ] &&
-       grep -q '^\[READY\]' "$repo/review/design-$slug.md" 2>/dev/null; then
+       grep -qE '^[[:space:]]*\[READY\]' "$repo/review/design-$slug.md" 2>/dev/null; then
       continue
     fi
     tried "$repo" design "$slug" && continue

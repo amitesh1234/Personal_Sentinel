@@ -109,7 +109,13 @@ fi
 chmod 0666 "$VERDICT" 2>/dev/null || true
 echo "  folded qa-lead's findings into $VERDICT"
 
-verdict="$(grep -E '^\[(READY|AMBIGUOUS|INCOMPLETE|UNREACHABLE)' "$VERDICT" | tail -1)"
+# Leading whitespace tolerated. qa-lead wrote a perfectly good set of findings
+# indented inside a markdown block, and a grep anchored at column 0 found none
+# of them — so a story that had been judged in detail was recorded as "[STOP]
+# ended with no verdict line", and the task dispatcher then offered Start on it.
+# The agent's formatting is not the contract; the marker is.
+verdict="$(grep -E '^[[:space:]]*\[(READY|AMBIGUOUS|INCOMPLETE|UNREACHABLE)' "$VERDICT" \
+           | sed 's/^[[:space:]]*//' | tail -1)"
 case "$verdict" in
   \[READY\]*)
     notify pr "$STORY: the requirements are answerable — ready for tasks"

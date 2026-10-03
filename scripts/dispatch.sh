@@ -107,6 +107,24 @@ reqs_for() {                        # reqs_for <project-dir> <num>
   sed -n 's/^claims: *\[\(.*\)\]/\1/p' "$brief" | head -1 | tr -d ','
 }
 
+# Has the QA lead passed the story this task belongs to?
+#
+# The whole point of the spec stage is that work does not start on a
+# requirement nobody could write a test for. Without this check it was decor:
+# document-counts was recorded as having no verdict at all, and the board
+# cheerfully offered Start on both its tasks.
+#
+# A story with no verdict file is NOT ready. Absence of judgement is not
+# approval — that is the direction this factory errs in everywhere else.
+story_ready() {                     # story_ready <project-dir> <num>
+  local repo="$1" num="$2" brief story
+  brief="$(find "$repo/tasks" -name "$num-*.md" -print -quit 2>/dev/null)"
+  [ -n "$brief" ] || return 1
+  story="$(sed -n 's/^story: *//p' "$brief" | head -1)"
+  [ -n "$story" ] || return 1
+  grep -qE '^[[:space:]]*\[READY\]' "$repo/review/design-$story.md" 2>/dev/null
+}
+
 start_task() {                      # start_task <project-dir> <num>
   local repo="$1" num="$2" reqs wt
   reqs="$(reqs_for "$repo" "$num")" || { log "$num: no task brief — skipping"; return 1; }
@@ -141,6 +159,10 @@ sweep() {
     while read -r num; do
       [ -n "$num" ] || continue
       busy_task "$num" && continue
+      if ! story_ready "$repo" "$num"; then
+        log "$num: its story has not passed the QA lead — not starting"
+        continue
+      fi
       if busy_desk; then
         log "$num: queued, but the desk is busy — waiting"
         return 0
