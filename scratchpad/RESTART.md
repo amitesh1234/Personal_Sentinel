@@ -50,3 +50,18 @@ with; the next invocation picks up the change.
 ## Checking what is actually running
 
     ps -eo user,pid,etime,cmd | grep -E 'dispatch|ralph|qa\.sh|product\.sh|qa-lead|factory\.api|cloudflared' | grep -v grep
+
+## Trap: the model knobs live in the PROJECT's factory.conf
+
+Every loop resolves its root from `git rev-parse --git-common-dir` and sources
+the conf it finds there. That is the *project's* factory.conf under
+/home/product/.factory/projects/<name>/, not this repo's. Setting the knobs
+here changes nothing for a running project. setup/scaffold.sh now emits them,
+so new projects are covered; existing ones were filled in by hand.
+
+Check every project at once:
+
+    for d in /home/product/.factory/projects/*/; do
+      printf "%-12s " "$(basename "$d")"
+      sudo -u product grep -hE '^(WORKER|LEAD)_MODEL' "$d/factory.conf" | tr '\n' ' '; echo
+    done
