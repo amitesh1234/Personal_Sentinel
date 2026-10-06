@@ -355,6 +355,24 @@ def _desk_state(repo: Path, assigned: list[dict[str, Any]]) -> tuple[str, float,
     return "ready", 0.0, m
 
 
+def _open_story_questions(repo: Path, slug: str) -> int:
+    """How many of product's questions on this story nobody has answered.
+
+    COUNTS rather than reading the last mark. Product raises everything it
+    needs in one round, so several questions are open at once and one [ANSWER]
+    settles exactly one of them — reading the last mark meant the first answer
+    cleared the whole story.
+    """
+    journal = repo / "review" / f"product-{slug}.md"
+    if not journal.is_file():
+        return 0
+    lines = [ln.strip() for ln in
+             journal.read_text(encoding="utf-8", errors="replace").splitlines()]
+    asked = sum(1 for ln in lines if ln.startswith("[CLARIFY"))
+    answered = sum(1 for ln in lines if ln.startswith("[ANSWER"))
+    return max(0, asked - answered)
+
+
 def _story_desk_work(repo: Path, board_state: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
     """What product and the QA lead have on their desks.
 
@@ -374,6 +392,11 @@ def _story_desk_work(repo: Path, board_state: dict[str, Any]) -> dict[str, list[
     for ask in sorted((repo / "inbox").glob("*.md")) if (repo / "inbox").is_dir() else []:
         slug = ask.stem
         if (repo / "requirements" / f"{slug}.md").is_file():
+            continue
+        # An ask with questions open is not product's work, it is yours — and
+        # the question entry below already says so with a count. Listing both
+        # put the same ask on the desk twice and made the desk's load wrong.
+        if _open_story_questions(repo, slug):
             continue
         out["spec"].append({"id": slug, "title": slug.replace("-", " "),
                             "status": "draft", "story": slug, "review_cycles": 0})
@@ -410,18 +433,9 @@ def _story_desk_work(repo: Path, board_state: dict[str, Any]) -> dict[str, list[
     # the right output produced and the harness unable to receive it.
     for thread in sorted((repo / "review").glob("product-*.md")) if (repo / "review").is_dir() else []:
         slug = thread.stem[len("product-"):]
-        body = thread.read_text(encoding="utf-8", errors="replace")
-        lines = [ln.strip() for ln in body.splitlines()]
-        # COUNT them, do not look at the last one. Product raises everything it
-        # needs in one round, so a story routinely has several questions open at
-        # once — and answering the first one appended an [ANSWER] that made the
-        # last mark an answer, which cleared the desk while four questions were
-        # still unanswered. One answer settles one question.
-        asked = sum(1 for ln in lines if ln.startswith("[CLARIFY"))
-        answered = sum(1 for ln in lines if ln.startswith("[ANSWER"))
-        if asked <= answered:
+        open_n = _open_story_questions(repo, slug)
+        if not open_n:
             continue
-        open_n = asked - answered
         out["spec"].append({"id": slug, "status": "review", "story": slug,
                             "review_cycles": 0,
                             "title": f"{open_n} question{'s' if open_n != 1 else ''}"
