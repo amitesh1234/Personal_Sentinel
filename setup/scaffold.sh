@@ -100,6 +100,15 @@ SOFT_TOKENS=350000
 # Work<->QA review cycles before the card escalates to a human. Counted from
 # [DEFECT] entries in review/<ID>.md — derived, never stored.
 MAX_REVIEW_CYCLES=3
+
+# Which model each role runs on. Empty means "omit --model" and let the account
+# default stand, so an older project that lacks these keeps working. Workers do
+# bounded work against a spec someone else already judged; the leads write that
+# spec and everything downstream is measured against it, so they stay on the
+# best model. The office reads these off disk, so the desk plates cannot claim
+# a model the loop will not pass.
+WORKER_MODEL="claude-opus-4-8"   # ralph.sh (tech worker), qa.sh (QA worker)
+LEAD_MODEL="claude-opus-5"       # product.sh, qa-lead.sh
 CONF
 
 # --- the machine ------------------------------------------------------

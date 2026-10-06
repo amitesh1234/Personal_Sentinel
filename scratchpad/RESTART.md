@@ -1,0 +1,52 @@
+# Bringing the factory up and down
+
+Written 2026-10-06. Three things run: the UI server, the two dispatchers, and a
+tunnel. The agent loops are not daemons — the dispatchers start them.
+
+P=/home/root-exp/multiagent
+FACTORY_PROJECTS=/home/product/.factory/projects
+
+## Up
+
+    # task dispatcher — runs as delivery (worker + QA worker)
+    sudo -u delivery bash -c "cd $P && FACTORY_PROJECTS=/home/product/.factory/projects \
+      nohup ./scripts/dispatch.sh > /tmp/dispatch.log 2>&1 &"
+
+    # spec dispatcher — runs as product (product + QA lead)
+    sudo -u product bash -c "cd $P && FACTORY_PROJECTS=/home/product/.factory/projects \
+      nohup ./scripts/dispatch-spec.sh > /tmp/dispatch-spec.log 2>&1 &"
+
+    # UI, if it is not already up (check: curl -s localhost:8137 -o /dev/null -w '%{http_code}')
+    sudo -u product bash -c "cd $P && nohup python3 -c \
+      \"from pathlib import Path; from factory.api import serve; serve(Path('$P'))\" \
+      > /tmp/ui.log 2>&1 &"
+
+    # public URL for the UI
+    nohup cloudflared tunnel --url http://localhost:8137 --no-autoupdate \
+      > /tmp/cf-8137.log 2>&1 &
+    sleep 12 && grep -o 'https://[a-z0-9-]*\.trycloudflare\.com' /tmp/cf-8137.log | head -1
+
+## Down
+
+    pkill -u delivery -f dispatch.sh
+    pkill -u product  -f dispatch-spec.sh
+    pkill -u delivery -f 'ralph.sh|qa.sh'       # any loop mid-flight
+    pkill -u product  -f 'product.sh|qa-lead.sh'
+    # leave the UI (product, python3 ... factory.api) up — it is read-only
+    # leave cloudflared --url http://localhost:3000 ALONE: that is the user's
+    # own next-server tunnel, not ours.
+
+## Which model each role runs on
+
+factory.conf, two knobs. Empty means "omit --model, use the account default".
+
+    WORKER_MODEL   ralph.sh (tech worker), qa.sh (QA worker)
+    LEAD_MODEL     product.sh, qa-lead.sh
+
+The office reads these off disk per request, so changing factory.conf changes
+the desk plates with no restart. Loops in flight keep the model they started
+with; the next invocation picks up the change.
+
+## Checking what is actually running
+
+    ps -eo user,pid,etime,cmd | grep -E 'dispatch|ralph|qa\.sh|product\.sh|qa-lead|factory\.api|cloudflared' | grep -v grep
