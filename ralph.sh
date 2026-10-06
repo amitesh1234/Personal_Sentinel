@@ -22,6 +22,10 @@ cd "$ROOT" || exit 1
 # shellcheck source=factory.conf
 . ./factory.conf
 
+# The model this role runs on, from factory.conf. Empty -> omit --model and let
+# the account default stand, so a repo that never set it behaves as before.
+MODEL_ARGS=(); [ -n "${WORKER_MODEL:-}" ] && MODEL_ARGS=(--model "$WORKER_MODEL")
+
 # An unset signal regex would make `grep -E ""` match EVERY line, so the loop
 # would see a [CLARIFY] on any STATUS.md and refuse to start. Fail loudly.
 if [ -z "${SIGNAL_CLARIFY_RE:-}" ] || [ -z "${SIGNAL_ASSUME_RE:-}" ]; then
@@ -341,7 +345,7 @@ Fix exactly that, then continue with the task.
 JSON
 
   out=$(FACTORY_CARD_ID="$ID" FACTORY_ITER="$i" \
-        timeout "$MAX_SECONDS" claude -p --settings "$WORK_SETTINGS" "${LINT_FIX}$(cat .agents/roles/work.md)
+        timeout "$MAX_SECONDS" claude -p "${MODEL_ARGS[@]}" --settings "$WORK_SETTINGS" "${LINT_FIX}$(cat .agents/roles/work.md)
 
 Task: $ID
 Requirements claimed: $(cat .card-reqs)

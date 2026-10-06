@@ -28,6 +28,10 @@ cd "$ROOT" || exit 1
 # shellcheck source=factory.conf
 . ./factory.conf
 
+# The model this role runs on, from factory.conf. Empty -> omit --model and let
+# the account default stand, so a repo that never set it behaves as before.
+MODEL_ARGS=(); [ -n "${LEAD_MODEL:-}" ] && MODEL_ARGS=(--model "$LEAD_MODEL")
+
 mkdir -p spec inbox requirements answers review
 LOG="spec/product-$STORY.log"
 JOURNAL="review/product-$STORY.md"
@@ -70,7 +74,7 @@ if [ "$MODE" = "--answer" ]; then
   [ -n "$Q" ] || { echo "no open question on $NUM"; exit 0; }
 
   record "[ASSIGN] spec cycle=0 :: product is looking at the question"
-  out=$(timeout "${MAX_SECONDS:-3600}" claude -p --settings "$SETTINGS" \
+  out=$(timeout "${MAX_SECONDS:-3600}" claude -p "${MODEL_ARGS[@]}" --settings "$SETTINGS" \
     "$(cat .agents/roles/product.md)
 
 A question was raised on card $NUM. Answer it if you can; escalate if you
@@ -123,7 +127,7 @@ if [ "$MODE" = "--revise" ]; then
   [ -f "$FINDINGS" ] || { echo "FAIL: no $FINDINGS to revise against" >&2; exit 1; }
   record "[ASSIGN] spec cycle=1 :: product is answering the QA lead"
 
-  out=$(timeout "${MAX_SECONDS:-3600}" claude -p --settings "$SETTINGS" \
+  out=$(timeout "${MAX_SECONDS:-3600}" claude -p "${MODEL_ARGS[@]}" --settings "$SETTINGS" \
     "$(cat .agents/roles/product.md)
 
 The QA lead judged requirements/$STORY.md and refused it. Its findings:
@@ -175,7 +179,7 @@ INBOX="inbox/$STORY.md"
 [ -f "$INBOX" ] || { echo "FAIL: no $INBOX — nothing has been asked for" >&2; exit 1; }
 
 record "[ASSIGN] spec cycle=0 :: writing the story"
-out=$(timeout "${MAX_SECONDS:-3600}" claude -p --settings "$SETTINGS" \
+out=$(timeout "${MAX_SECONDS:-3600}" claude -p "${MODEL_ARGS[@]}" --settings "$SETTINGS" \
   "$(cat .agents/roles/product.md)
 
 Story slug: $STORY

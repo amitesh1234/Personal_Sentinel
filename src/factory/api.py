@@ -110,6 +110,47 @@ def _pressure(task: dict[str, Any], max_cycles: int) -> float:
     return min(1.0, cycles / max_cycles)
 
 
+def _conf_value(repo: Path, key: str) -> str:
+    """Read one `KEY="value"` out of factory.conf, or "" if it is not set.
+
+    Deliberately not a shell source: the board must never execute the config it
+    is reporting on. A line this cannot parse reads as unset, which shows the
+    desk as "default" — the same thing the loop would do with an empty var.
+    """
+    conf = repo / "factory.conf"
+    if not conf.is_file():
+        return ""
+    for line in conf.read_text(encoding="utf-8", errors="replace").splitlines():
+        line = line.strip()
+        if not line.startswith(f"{key}="):
+            continue
+        val = line.split("=", 1)[1].split("#", 1)[0].strip()
+        return val.strip('"').strip("'")
+    return ""
+
+
+#: How a model id prints on a desk plate. Falls back to the raw id, so a model
+#: added tomorrow shows up as itself rather than vanishing.
+MODEL_LABELS: dict[str, str] = {
+    "claude-opus-5": "Opus 5",
+    "claude-opus-4-8": "Opus 4.8",
+    "claude-sonnet-5": "Sonnet 5",
+    "claude-haiku-4-5-20251001": "Haiku 4.5",
+    "claude-fable-5": "Fable 5",
+}
+
+
+def _desk_model(repo: Path, desk: dict[str, Any]) -> str:
+    """What this desk will actually hand to `claude -p`."""
+    var = desk.get("model_var")
+    if var is None:
+        return "Human"
+    raw = _conf_value(repo, str(var))
+    if not raw:
+        return "account default"
+    return MODEL_LABELS.get(raw, raw)
+
+
 def state(repo: Path | None = None, db_path: Path | None = None) -> dict[str, Any]:
     """The whole board as the UI wants it: stories, tasks, lamps, pressure."""
     repo = Path(repo or ".")
@@ -157,28 +198,32 @@ def state(repo: Path | None = None, db_path: Path | None = None) -> dict[str, An
 #: Who sits where, and what they are for. The office is a view of the factory,
 #: so a desk exists for a role whether or not anyone is at it today — an empty
 #: desk is information.
-#: The crew, in the supplied design's vocabulary — same ids, labels, models
-#: and phases. `live` is the honest part: a role that has not been built yet
+#: The crew, in the supplied design's vocabulary — same ids, labels and
+#: phases. `live` is the honest part: a role that has not been built yet
 #: gets a desk and says when it arrives, rather than being hidden. A floor
 #: that only shows what exists cannot tell you what is missing.
+#: `model_var` names the factory.conf knob this desk actually runs on, rather
+#: than a model name typed here. A label typed in two places drifts, and this
+#: one did: these desks read "Sonnet" and "Codex" for months while every call
+#: went to the account default. The board now reports what the loop will pass.
 CREW: list[dict[str, Any]] = [
     {"id": "human",     "label": "You",         "role": "decides",
-     "department": "exec",    "model": "Human",  "phase": 0, "live": True,
+     "department": "exec",    "model_var": None,  "phase": 0, "live": True,
      "room": "ceo",     "gx": 1.7, "gy": 1.7},
     {"id": "spec",      "label": "Product",     "role": "writes requirements",
-     "department": "product", "model": "Opus",   "phase": 2, "live": True,
+     "department": "product", "model_var": "LEAD_MODEL",   "phase": 2, "live": True,
      "room": "product", "gx": 9.0, "gy": 1.6},
     {"id": "techlead",  "label": "Tech lead",   "role": "splits into tasks",
-     "department": "tech",    "model": "Opus",   "phase": 4, "live": False,
+     "department": "tech",    "model_var": "LEAD_MODEL",   "phase": 4, "live": False,
      "room": "tech",    "gx": 8.0, "gy": 6.4},
     {"id": "work",      "label": "Tech worker", "role": "implements",
-     "department": "tech",    "model": "Sonnet", "phase": 1, "live": True,
+     "department": "tech",    "model_var": "WORKER_MODEL", "phase": 1, "live": True,
      "room": "tech",    "gx": 10.2, "gy": 8.2},
     {"id": "qa-design", "label": "QA lead",     "role": "judges the requirements",
-     "department": "qa",      "model": "Opus",   "phase": 2, "live": True,
+     "department": "qa",      "model_var": "LEAD_MODEL",   "phase": 2, "live": True,
      "room": "qa",      "gx": 1.4, "gy": 7.6},
     {"id": "qa-exec",   "label": "QA worker",   "role": "verifies",
-     "department": "qa",      "model": "Codex",  "phase": 3, "live": True,
+     "department": "qa",      "model_var": "WORKER_MODEL",  "phase": 3, "live": True,
      "room": "qa",      "gx": 3.2, "gy": 9.4},
 ]
 
@@ -383,6 +428,7 @@ def crew(board_state: dict[str, Any], repo: Path) -> list[dict[str, Any]]:
         out.append({
             **desk,
             "name": desk["label"],
+            "model": _desk_model(repo, desk),
             "state": state_,
             "load": load,
             "count": len(mine),

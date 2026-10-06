@@ -27,6 +27,10 @@ cd "$ROOT" || exit 1
 # shellcheck source=factory.conf
 . ./factory.conf
 
+# The model this role runs on, from factory.conf. Empty -> omit --model and let
+# the account default stand, so a repo that never set it behaves as before.
+MODEL_ARGS=(); [ -n "${LEAD_MODEL:-}" ] && MODEL_ARGS=(--model "$LEAD_MODEL")
+
 REQFILE="requirements/$STORY.md"
 [ -f "$REQFILE" ] || { echo "FAIL: no $REQFILE" >&2; exit 1; }
 
@@ -75,7 +79,7 @@ cat > "$SETTINGS" <<JSON
 }
 JSON
 
-out=$(timeout "${MAX_SECONDS:-3600}" claude -p --settings "$SETTINGS" \
+out=$(timeout "${MAX_SECONDS:-3600}" claude -p "${MODEL_ARGS[@]}" --settings "$SETTINGS" \
   "$(cat .agents/roles/qa-design.md)
 
 Story: $STORY

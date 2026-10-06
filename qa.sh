@@ -25,6 +25,10 @@ cd "$ROOT" || exit 1
 # shellcheck source=factory.conf
 . ./factory.conf
 
+# The model this role runs on, from factory.conf. Empty -> omit --model and let
+# the account default stand, so a repo that never set it behaves as before.
+MODEL_ARGS=(); [ -n "${WORKER_MODEL:-}" ] && MODEL_ARGS=(--model "$WORKER_MODEL")
+
 ID="${1:?usage: qa.sh <card-id>}"
 NUM="${ID#CARD-}"
 # The journal belongs to the PROJECT, not to the branch.
@@ -156,7 +160,7 @@ cat > "$QA_SETTINGS" <<JSON
 }
 JSON
 
-out=$(timeout "$MAX_SECONDS" claude -p --settings "$QA_SETTINGS" "$(cat .agents/roles/qa.md)
+out=$(timeout "$MAX_SECONDS" claude -p "${MODEL_ARGS[@]}" --settings "$QA_SETTINGS" "$(cat .agents/roles/qa.md)
 
 Card: $ID
 Requirements claimed: $REQS
