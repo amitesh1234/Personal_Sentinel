@@ -257,3 +257,88 @@ def test_a_wrapped_question_is_read_whole(tmp_path: Path) -> None:
     assert q["meta"] == "P1:REQ-010", "the severity and REQ-ID were lost"
     assert "does not exist" in q["text"], "the question was truncated at line one"
     assert q["ask"].startswith("Does this task owe"), q["ask"]
+
+
+# --- product's own questions, raised before any task exists ----------------
+#
+# These three guard the spec stage's new first half: product asks before it
+# writes. Every one of them is a harness failure that actually happened to a
+# worker question and would have happened again here, in a journal nothing was
+# globbing and under a card id that does not exist yet.
+def _product_journal(repo: Path, slug: str, questions: int) -> Path:
+    (repo / "review").mkdir(parents=True, exist_ok=True)
+    (repo / "inbox").mkdir(exist_ok=True)
+    (repo / "requirements").mkdir(exist_ok=True)
+    body = ["[ASSIGN] spec round=1 :: product is hardening the ask"]
+    for n in range(1, questions + 1):
+        body += [f"technical scope for {n}: src/thing.py:{n}0",
+                 f"[CLARIFY] product :: question {n}?",
+                 f"[ASK] plain language {n}?"]
+    path = repo / "review" / f"product-{slug}.md"
+    path.write_text("\n".join(body) + "\n", encoding="utf-8")
+    return path
+
+
+def test_product_questions_reach_the_desk_at_all(tmp_path: Path) -> None:
+    """review/ was globbed as `[0-9]*.md` — task threads only. Product's own
+    journal is review/product-<slug>.md, so it raised questions into a file
+    nothing read and the office showed product idle with an empty desk."""
+    from factory.api import _story_desk_work
+    _product_journal(tmp_path, "add-reranking", 2)
+    spec = _story_desk_work(tmp_path, {"stories": []})["spec"]
+    assert [i["id"] for i in spec] == ["add-reranking"], spec
+    assert "2 questions" in spec[0]["title"], spec[0]["title"]
+
+
+def test_answering_one_story_question_does_not_clear_the_others(tmp_path: Path) -> None:
+    """Product raises everything in one round, so several questions are open at
+    once. Deciding open/closed from the LAST mark meant the first answer
+    appended an [ANSWER], made the last mark an answer, and cleared the desk
+    with the rest still unanswered."""
+    from factory.api import _story_desk_work, write_answer
+    _product_journal(tmp_path, "s", 3)
+
+    def open_count() -> int:
+        spec = _story_desk_work(tmp_path, {"stories": []})["spec"]
+        return int(spec[0]["title"].split()[0]) if spec else 0
+
+    assert open_count() == 3
+    write_answer(tmp_path, "s", "first", question="q1")
+    assert open_count() == 2, "one answer settles one question, not all of them"
+    write_answer(tmp_path, "s", "second", question="q2")
+    assert open_count() == 1
+    write_answer(tmp_path, "s", "third", question="q3")
+    assert open_count() == 0
+
+
+def test_a_story_answer_is_journalled_where_product_will_look(tmp_path: Path) -> None:
+    """write_answer keyed the journal off the digits in the card id. A story
+    slug has none, so "".zfill(4) sent every answer to review/0000.md: lost to
+    the story that asked, and appended to a task that asked nothing."""
+    from factory.api import thread, write_answer
+    _product_journal(tmp_path, "add-reranking", 1)
+    target = write_answer(tmp_path, "add-reranking", "the same top_k", question="qx")
+    assert target.name == "add-reranking.md", target
+    assert not (tmp_path / "review" / "0000.md").exists(), "answer went to card 0000"
+    journal = (tmp_path / "review" / "product-add-reranking.md").read_text(encoding="utf-8")
+    assert "[ANSWER]" in journal and "add-reranking.md" in journal
+
+    # Settled, so it keeps its text and loses its ask — it is the record of a
+    # decision now, not a question. That is _settle's existing contract and the
+    # reason the screen stops offering an answer box for it.
+    entries = [e for e in thread(tmp_path, "add-reranking") if e["kind"] == "CLARIFY"]
+    assert len(entries) == 1
+    assert entries[0]["ask"] == "", "an answered question still asked to be answered"
+
+
+def test_a_story_question_reads_as_plain_line_plus_technical_detail(tmp_path: Path) -> None:
+    """The shape asked for: one line anyone can read, with the file paths and
+    REQ-IDs behind it rather than in front of it."""
+    from factory.api import thread
+    _product_journal(tmp_path, "add-reranking", 1)
+    entries = [e for e in thread(tmp_path, "add-reranking") if e["kind"] == "CLARIFY"]
+    assert len(entries) == 1
+    assert entries[0]["ask"] == "plain language 1?"
+    assert "src/thing.py:10" not in entries[0]["ask"], "technical scope leaked into the line"
+    assert "src/thing.py:10" in entries[0]["detail"]
+    assert entries[0]["id"], "a question with no id cannot be answered individually"

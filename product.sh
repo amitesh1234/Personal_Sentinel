@@ -64,6 +64,145 @@ cat > "$SETTINGS" <<JSON
 }
 JSON
 
+# --- hardening the ask: question first, write later -----------------------
+#
+# Product used to write the whole story in one shot and append an [ASK] line if
+# the ask had been thin. By then the story was already on disk, so anything the
+# person would have clarified had already been written down — and, worse, the
+# role was forbidden to read src/ at all, so it could not see that the thing
+# being asked for half-exists or contradicts REQ-012.
+#
+# This round reads the built system and asks. It writes no requirements; the
+# settings below make that a permission error rather than a matter of trust.
+if [ "$MODE" = "--interrogate" ]; then
+  INBOX="inbox/$STORY.md"
+  [ -f "$INBOX" ] || { echo "FAIL: no $INBOX — nothing has been asked for" >&2; exit 1; }
+  if [ -f "requirements/$STORY.md" ]; then
+    echo "$STORY: already written — nothing to harden"; exit 0
+  fi
+
+  # Rounds, not questions, are what is bounded. "Ask everything at once" is in
+  # the role prompt; this is what stops a second thought becoming a third and a
+  # fourth. ROUND is derived by counting, so it cannot drift from the journal.
+  ROUND=$(grep -c '^\[ASSIGN\] spec round=' "$JOURNAL" 2>/dev/null | head -1)
+  ROUND="${ROUND:-0}"
+  MAX_ROUNDS="${MAX_SPEC_ROUNDS:-2}"
+  if [ "$ROUND" -ge "$MAX_ROUNDS" ]; then
+    record "[ASK] product has asked $ROUND rounds of questions and is still not clear — decide this one by hand"
+    notify waiting "$STORY: $ROUND rounds of questions and still not clear — needs you"
+    echo "$STORY: round cap ($MAX_ROUNDS) reached"; exit 4
+  fi
+
+  # Everything already settled, so round 2 can see what round 1 was told and
+  # must justify any new question against it.
+  PRIOR=""
+  if [ -f "answers/$STORY.md" ]; then
+    PRIOR="You already asked, and were told this. A new question is allowed ONLY if
+one of these answers opened it, and you must say which. Do not re-ask what is
+settled here.
+
+$(cat "answers/$STORY.md")"
+  fi
+
+  # A narrower grant than the drafting round: it may read anything and write
+  # NOTHING. The questions reach the journal through this script, not through
+  # the model's own file writes, so there is no path by which this round can
+  # leave a requirement behind.
+  ISETTINGS="spec/product-intake-settings.json"
+  cat > "$ISETTINGS" <<JSON
+{
+  "permissions": {
+    "allow": [
+      "Read", "Glob", "Grep", "TodoWrite",
+      "Bash(git log:*)", "Bash(git show:*)", "Bash(git diff:*)", "Bash(git grep:*)",
+      "Bash(ls:*)", "Bash(find:*)"
+    ],
+    "deny": [
+      "Edit", "Write", "MultiEdit", "NotebookEdit",
+      "Bash(git commit:*)", "Bash(git push:*)"
+    ]
+  }
+}
+JSON
+
+  record "[ASSIGN] spec round=$((ROUND + 1)) :: product is hardening the ask"
+  out=$(timeout "${MAX_SECONDS:-3600}" claude -p "${MODEL_ARGS[@]}" --settings "$ISETTINGS" \
+    "$(cat .agents/roles/product-intake.md)
+
+Story slug: $STORY
+This is round $((ROUND + 1)) of at most $MAX_ROUNDS.
+
+What was asked for, in the person's own words:
+
+$(cat "$INBOX")
+
+$PRIOR
+
+Requirements that already exist, in full — so you can spot a contradiction or a
+duplicate. Do not renumber or restate them:
+
+$(for f in requirements/*.md; do [ -f "$f" ] && printf '\n===== %s =====\n%s\n' "$f" "$(cat "$f")"; done)
+
+What is already built, for finding questions and NEVER for answering them:
+
+$(ls -1 src/**/*.py src/*.py 2>/dev/null | head -40)
+$(ls -1 knowledge/**/*.md 2>/dev/null | head -20)
+
+Output ONLY question blocks in the documented three-line shape, or the single
+[READY] line if there is genuinely nothing to ask. Write no files." \
+    --output-format json < /dev/null 2>>"$LOG")
+  rc=$?
+  if [ "$rc" -ne 0 ]; then
+    { printf '\n--- product --interrogate exited %s ---\n' "$rc"
+      printf '%s\n' "$out" | head -c 2000; } >> "$LOG"
+    record "[STOP] product exited $rc during interrogation — see $LOG"
+    notify failed "$STORY: product exited $rc while hardening the ask"; exit 1
+  fi
+
+  # The model's reply is the questions. Lift the signal lines out of it and
+  # into the journal ourselves: a question that reached only stdout is a
+  # question nobody sees, which is the single failure this factory keeps
+  # re-learning.
+  TEXT="$(printf '%s' "$out" | python3 -c '
+import json, sys
+raw = sys.stdin.read()
+try:
+    d = json.loads(raw)
+except Exception:
+    print(raw); raise SystemExit
+print(d.get("result") or d.get("text") or raw)
+')"
+  printf '%s\n' "$TEXT" >> "$LOG"
+
+  ASKED=$(printf '%s\n' "$TEXT" | grep -cE '^[[:space:]]*\[CLARIFY\]' | head -1)
+  ASKED="${ASKED:-0}"
+  if [ "$ASKED" -eq 0 ]; then
+    if printf '%s\n' "$TEXT" | grep -qE '^[[:space:]]*\[READY\]'; then
+      record "[READY] product :: nothing to ask — the ask is decidable as written"
+      notify ready "$STORY: no questions — the ask is clear"
+      echo "$STORY: no questions"; exit 0
+    fi
+    record "[STOP] product asked nothing and did not say the ask was clear — see $LOG"
+    notify failed "$STORY: interrogation produced no verdict"; exit 1
+  fi
+
+  # Keep the blocks whole: prose, then [CLARIFY], then [ASK]. The board reads
+  # the prose above a signal as its detail and the [ASK] below it as the
+  # human-facing line, so the order is load-bearing, not cosmetic.
+  printf '%s\n' "$TEXT" \
+    | sed -n '/^[[:space:]]*\[CLARIFY\]/,$p' \
+    | grep -vE '^[[:space:]]*$' >> "$JOURNAL" || true
+  if ! grep -qE '^[[:space:]]*\[CLARIFY\]' "$JOURNAL"; then
+    printf '%s\n' "$TEXT" >> "$JOURNAL"
+  fi
+  chmod 0666 "$JOURNAL" 2>/dev/null || true
+
+  notify waiting "$STORY: product has $ASKED question(s) for you"
+  echo "$STORY: $ASKED question(s) raised — waiting on a human"
+  exit 4
+fi
+
+
 # --- answering a question from the floor ----------------------------------
 if [ "$MODE" = "--answer" ]; then
   [ -n "$CARD" ] || { echo "FAIL: --answer needs a card number" >&2; exit 1; }
@@ -178,6 +317,28 @@ fi
 INBOX="inbox/$STORY.md"
 [ -f "$INBOX" ] || { echo "FAIL: no $INBOX — nothing has been asked for" >&2; exit 1; }
 
+# Drafting is the SECOND half of the spec stage. The first half asked the
+# questions; refusing to draft while one is open is what makes the order mean
+# anything. Without this the dispatcher's ordering is the only guard, and a
+# hand-run ./product.sh would walk straight past it.
+if [ -f "$JOURNAL" ]; then
+  # Count, do not read the last line. Product raises everything in one round,
+  # so several questions are normally open at once and one [ANSWER] settles
+  # exactly one of them. Reading the last mark let the first answer unblock
+  # drafting while the rest were still unanswered.
+  _asked=$(grep -cE '^[[:space:]]*\[CLARIFY' "$JOURNAL" | head -1); _asked="${_asked:-0}"
+  _ansd=$(grep -cE '^[[:space:]]*\[ANSWER'  "$JOURNAL" | head -1); _ansd="${_ansd:-0}"
+  if [ "$_asked" -gt "$_ansd" ]; then
+    echo "$STORY: $((_asked - _ansd)) open question(s) — answer them before drafting" >&2
+    exit 4
+  fi
+fi
+
+# What the person decided, so the draft is built on answers and not on the
+# guesses the questions existed to prevent.
+ANSWERS="(no questions were raised)"
+[ -f "answers/$STORY.md" ] && ANSWERS="$(cat "answers/$STORY.md")"
+
 record "[ASSIGN] spec cycle=0 :: writing the story"
 out=$(timeout "${MAX_SECONDS:-3600}" claude -p "${MODEL_ARGS[@]}" --settings "$SETTINGS" \
   "$(cat .agents/roles/product.md)
@@ -187,8 +348,15 @@ What was asked for, in the person's own words:
 
 $(cat "$INBOX")
 
-Existing requirements, so you do not renumber or contradict them:
-$(find requirements -maxdepth 1 -name '*.md' -printf '  - %f\n' 2>/dev/null)
+You already asked about this ask, and were told the following. These are
+DECISIONS: build on them, and do not re-open or re-decide them. Anything they
+do not cover is still a gap you must [ASK] about rather than fill.
+
+$ANSWERS
+
+Existing requirements, in full, so you do not renumber or contradict them:
+
+$(for f in requirements/*.md; do [ -f "$f" ] && printf '\n===== %s =====\n%s\n' "$f" "$(cat "$f")"; done)
 
 Write requirements/$STORY.md and the tasks under tasks/$STORY/.
 Then run ./scripts/check-intake.sh $STORY and fix what it refuses.

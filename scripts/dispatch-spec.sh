@@ -45,18 +45,49 @@ tried() {                           # tried <repo> <kind> <slug>
 sweep_one() {                       # sweep_one <repo> -> 0 if it ran something
   local repo="$1" f slug num last
 
-  # 1. an ask that is not yet a story
+  # 1. an ask nobody has interrogated yet — question BEFORE writing
+  #
+  # This runs ahead of drafting on purpose. Product used to write the story in
+  # one shot and append an [ASK] if the ask had been thin, which meant the
+  # guess was already on disk by the time anyone was asked about it.
   for f in "$repo"/inbox/*.md; do
     [ -f "$f" ] || continue
     slug="$(basename "$f" .md)"
     [ -f "$repo/requirements/$slug.md" ] && continue
+    [ -f "$repo/review/product-$slug.md" ] && continue   # already asked
+    tried "$repo" harden "$slug" && continue
+    log "$slug: product is hardening the ask"
+    ( cd "$repo" && ./product.sh "$slug" --interrogate ) 2>&1 | sed "s/^/  [harden $slug] /"
+    return 0
+  done
+
+  # 2. an ask that has been interrogated and settled — now write the story
+  for f in "$repo"/inbox/*.md; do
+    [ -f "$f" ] || continue
+    slug="$(basename "$f" .md)"
+    [ -f "$repo/requirements/$slug.md" ] && continue
+    # Hardened? Either product had nothing to ask, or every question it raised
+    # has been answered. An unanswered question means it is the human's turn,
+    # not product's, so drafting must not start.
+    if [ -f "$repo/review/product-$slug.md" ]; then
+      j="$repo/review/product-$slug.md"
+      # Count asked against answered. Several questions are open at once by
+      # design, and one answer settles one question.
+      a=$(grep -cE '^[[:space:]]*\[CLARIFY' "$j" | head -1); a="${a:-0}"
+      b=$(grep -cE '^[[:space:]]*\[ANSWER'  "$j" | head -1); b="${b:-0}"
+      [ "$a" -gt "$b" ] && continue                   # waiting on a human
+      grep -qE '^[[:space:]]*\[ASK' "$j" && continue  # escalated; a human decides
+      grep -qE '^[[:space:]]*\[(CLARIFY|READY)' "$j" || continue  # unreadable
+    else
+      continue                           # not interrogated yet; step 1 owns it
+    fi
     tried "$repo" ask "$slug" && continue
     log "$slug: product is writing the story"
     ( cd "$repo" && ./product.sh "$slug" ) 2>&1 | sed "s/^/  [product $slug] /"
     return 0
   done
 
-  # 2. a question the floor raised that nobody has answered
+  # 3. a question the floor raised that nobody has answered
   for f in "$repo"/review/[0-9]*.md; do
     [ -f "$f" ] || continue
     last="$(grep -oE '^\[(CLARIFY|SCOPE|ANSWER)' "$f" | tail -1)"
@@ -68,7 +99,7 @@ sweep_one() {                       # sweep_one <repo> -> 0 if it ran something
     return 0
   done
 
-  # 3. a story the QA lead refused, which product has not yet answered
+  # 4. a story the QA lead refused, which product has not yet answered
   #
   # Before judging anything new: a story stuck between the two is the one
   # thing here that nobody else will move. qa-lead ends with "back to product"
@@ -87,7 +118,7 @@ sweep_one() {                       # sweep_one <repo> -> 0 if it ran something
     return 0
   done
 
-  # 4. a story written but not yet judged answerable
+  # 5. a story written but not yet judged answerable
   for f in "$repo"/requirements/*.md; do
     [ -f "$f" ] || continue
     slug="$(basename "$f" .md)"

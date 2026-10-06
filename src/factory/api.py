@@ -401,6 +401,31 @@ def _story_desk_work(repo: Path, board_state: dict[str, Any]) -> dict[str, list[
             # finds the question and lights the desk the right colour by itself.
             out["spec"].append({"id": thread.stem, "title": f"question on {thread.stem}",
                                 "status": "review", "story": "", "review_cycles": 0})
+
+    # product's OWN questions, raised while hardening an ask before any task
+    # exists. These live in review/product-<slug>.md, which the glob above
+    # cannot match — it is deliberately numeric, because a task thread is
+    # numbered. So product could raise ten questions and the office showed it
+    # idle with an empty desk, which is the oldest failure in this codebase:
+    # the right output produced and the harness unable to receive it.
+    for thread in sorted((repo / "review").glob("product-*.md")) if (repo / "review").is_dir() else []:
+        slug = thread.stem[len("product-"):]
+        body = thread.read_text(encoding="utf-8", errors="replace")
+        lines = [ln.strip() for ln in body.splitlines()]
+        # COUNT them, do not look at the last one. Product raises everything it
+        # needs in one round, so a story routinely has several questions open at
+        # once — and answering the first one appended an [ANSWER] that made the
+        # last mark an answer, which cleared the desk while four questions were
+        # still unanswered. One answer settles one question.
+        asked = sum(1 for ln in lines if ln.startswith("[CLARIFY"))
+        answered = sum(1 for ln in lines if ln.startswith("[ANSWER"))
+        if asked <= answered:
+            continue
+        open_n = asked - answered
+        out["spec"].append({"id": slug, "status": "review", "story": slug,
+                            "review_cycles": 0,
+                            "title": f"{open_n} question{'s' if open_n != 1 else ''}"
+                                     f" on {slug.replace('-', ' ')}"})
     return out
 
 
@@ -1197,12 +1222,21 @@ def thread(repo: Path, card: str) -> list[dict[str, Any]]:
     findings and *then* its verdict, so the text preceding a [DEFECT] is the
     reasoning for it.
     """
-    num = "".join(ch for ch in str(card) if ch.isdigit()).zfill(4)
-    # The live copy, which is in the worker's worktree while the task is in
-    # flight. Reading the repo's copy showed one hand-off for a task that had
-    # already been through a full review and a defect — the same blind spot
-    # the board had, in a third place.
-    path = _live_review(repo, num)
+    digits = "".join(ch for ch in str(card) if ch.isdigit())
+    if digits:
+        # The live copy, which is in the worker's worktree while the task is in
+        # flight. Reading the repo's copy showed one hand-off for a task that
+        # had already been through a full review and a defect — the same blind
+        # spot the board had, in a third place.
+        path = _live_review(repo, digits.zfill(4))
+    else:
+        # A story slug: product's own questions, raised before any task exists.
+        # There is no worktree to consult — the spec stage runs in the project
+        # checkout, not in a feature branch.
+        slug = str(card).strip().strip("/")
+        if not slug or "/" in slug or slug.startswith("."):
+            return []
+        path = repo / "review" / f"product-{slug}.md"
     if not path.is_file():
         return []
 
@@ -1460,16 +1494,27 @@ def write_answer(repo: Path, card: str, text: str, question: str = "") -> Path:
     which is the whole difference between two open questions being answerable
     and being confusable.
     """
-    num = "".join(ch for ch in card if ch.isdigit())
-    if not num:
-        raise ValueError(f"not a card id: {card!r}")
     if not text.strip():
         raise ValueError("an empty answer is not an answer")
-    target = repo / "answers" / f"CARD-{num}.md"
+
+    # A story-slug target, for the questions product raises while hardening an
+    # ask. Those come before any task exists, so there is no number to key them
+    # by — this used to raise "not a card id" and there was no way at all to
+    # answer product. A slug is anything with no digits in it; a card is
+    # "CARD-0007" or "7". Both land in answers/, which is the one place every
+    # loop already looks.
+    num = "".join(ch for ch in card if ch.isdigit())
+    if num:
+        label, target = f"CARD-{num}", repo / "answers" / f"CARD-{num}.md"
+    else:
+        slug = card.strip().strip("/")
+        if not slug or "/" in slug or slug.startswith("."):
+            raise ValueError(f"not a card id or story slug: {card!r}")
+        label, target = slug, repo / "answers" / f"{slug}.md"
     target.parent.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
 
-    head = f"# Answers — CARD-{num}\n"
+    head = f"# Answers — {label}\n"
     body = target.read_text(encoding="utf-8", errors="replace") if target.is_file() else head
     if not body.startswith("# Answers"):
         # An older single-answer file. Keep it; it is somebody's decision.
@@ -1486,7 +1531,13 @@ def write_answer(repo: Path, card: str, text: str, question: str = "") -> Path:
     # already answered, so the card went on offering an Answer button for a
     # question the human had just answered, and the dispatcher never picked it
     # up because it, too, saw an open question.
-    journal = repo / "review" / f"{num.zfill(4)}.md"
+    #
+    # A story answer goes to the journal product is actually reading —
+    # review/product-<slug>.md. Keyed off `num` alone this was "".zfill(4) ==
+    # "0000", so every answer to product landed in card 0000's thread: lost to
+    # the story that asked, and appended to a task that never asked anything.
+    journal = (repo / "review" / f"{num.zfill(4)}.md" if num
+               else repo / "review" / f"product-{label}.md")
     try:
         journal.parent.mkdir(parents=True, exist_ok=True)
         with journal.open("a", encoding="utf-8") as fh:
