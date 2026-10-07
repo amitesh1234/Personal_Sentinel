@@ -122,8 +122,69 @@ verdict="$(grep -E '^[[:space:]]*\[(READY|AMBIGUOUS|INCOMPLETE|UNREACHABLE)' "$V
            | sed 's/^[[:space:]]*//' | tail -1)"
 case "$verdict" in
   \[READY\]*)
-    notify pr "$STORY: the requirements are answerable — ready for tasks"
-    echo "$STORY: [READY]"; exit 0 ;;
+    # The requirements are testable. Now write the tests-in-prose, because the
+    # role that judges whether something can be tested is the role that should
+    # say what the test is. Product used to write the criteria its own
+    # requirements were measured against, which is marking your own homework.
+    #
+    # These criteria become a CONTRACT: phase 3 partitions them across tasks and
+    # the arithmetic has to balance, so they cannot be quietly reworded later.
+    CRITDRAFT="spec/criteria-$STORY.md"
+    CRITFILE="review/criteria-$STORY.md"
+    if [ -f "$CRITFILE" ]; then
+      echo "  criteria already written: $CRITFILE"
+    else
+      : > "$CRITDRAFT"
+      cout=$(timeout "${MAX_SECONDS:-3600}" claude -p "${MODEL_ARGS[@]}" --settings "$SETTINGS" \
+        "$(cat .agents/roles/qa-design.md)
+
+You have already judged requirements/$STORY.md [READY]. Now write the acceptance
+criteria, which is the only thing you write that others must obey.
+
+$(cat "$REQFILE")
+
+Write to $CRITDRAFT, that file and nothing else, in exactly this shape:
+
+# Acceptance criteria — $STORY
+
+**REQ-###** <the requirement, quoted verbatim from the story>
+- <one criterion, one line, phrased as the assertion you would write>
+- <another>
+
+RULES, and the first is the one that matters:
+
+1. Every REQ-ID in the story gets at least one criterion. A requirement with
+   none cannot be claimed by a task and would ship untested.
+2. A criterion is a line you could turn into ONE assert today. If you cannot
+   name the right-hand side of the comparison, it is not ready — and you already
+   said this story was, so if you cannot write it now, say so with [AMBIGUOUS]
+   instead of writing a criterion you know is untestable.
+3. Never \"is fast\", \"is correct\", \"works\". Name the observable.
+4. Cover the cases the happy path misses: empty input, a duplicate, the
+   boundary, the second call, the failure. You counted these when you judged it.
+5. Invent no requirement. You are saying how to test what is written, not adding
+   to it. If the story does not cover something, that is product's to fix." \
+        --output-format json < /dev/null 2>>"$LOG")
+      crc=$?
+      if [ "$crc" -ne 0 ] || [ ! -s "$CRITDRAFT" ]; then
+        record "[STOP] qa-lead judged $STORY ready but wrote no criteria (exit $crc)"
+        notify failed "$STORY: judged ready but the criteria are missing"; exit 1
+      fi
+      cp "$CRITDRAFT" "$CRITFILE"
+      chmod 0666 "$CRITFILE" 2>/dev/null || true
+      echo "  criteria written to $CRITFILE"
+    fi
+
+    # Mechanical check, no model: every REQ has at least one criterion, each
+    # names an observable, and none names code that is not on the branch.
+    if ! ./scripts/check-criteria.sh "$STORY" >> "$LOG" 2>&1; then
+      record "[INCOMPLETE:$STORY] the criteria qa-lead wrote do not pass check-criteria.sh"
+      notify failed "$STORY: criteria written but check-criteria.sh refuses them — see $LOG"
+      echo "$STORY: criteria refused"; exit 1
+    fi
+    record "[READY] qa-lead :: requirements answerable and criteria written"
+    notify pr "$STORY: the requirements are answerable and the criteria are written"
+    echo "$STORY: [READY] + criteria"; exit 0 ;;
   "")
     record "[STOP] qa-lead ended with no verdict line"
     notify failed "$STORY: qa-lead gave no verdict"; exit 1 ;;

@@ -65,32 +65,6 @@ for r in $REQS; do
   esac
 done
 
-# --- 2. every requirement has acceptance criteria -------------------------
-# Gate 6 demands an acceptance test per claimed REQ. A requirement with no
-# criteria gives QA nothing to write one FROM, so it either guesses or stops.
-for r in $REQS; do
-  n=$(awk -v req="**$r**" '
-    index($0, req) { on = 1; next }
-    on && /^\*\*REQ-/ { exit }
-    on && /^- / { c++ }
-    END { print c + 0 }' "$REQFILE")
-  if [ "$n" -eq 0 ]; then
-    err "$r has no acceptance criteria — QA would have to invent them"
-  else
-    ok "$r: $n criteria"
-  fi
-done
-
-# --- 3. a criterion must name something observable ------------------------
-# "is fast", "is robust", "works well" cannot be failed, so a test written from
-# them passes by construction and gate 6 then counts it as coverage.
-VAGUE='^- *(it )?(is |should be |must be )?(fast|robust|correct|good|clean|reliable|efficient|performant|intuitive|simple)\.?$'
-while IFS= read -r c; do
-  [ -n "$c" ] || continue
-  printf '%s\n' "$c" | grep -qiE "$VAGUE" &&
-    err "criterion names no observable: ${c# - }"
-done <<< "$(grep -E '^- ' "$REQFILE")"
-
 # --- 4. every requirement is claimed by exactly one task ------------------
 # Claimed twice and two tasks both own it, so neither is the one that failed.
 # Claimed never and gate 6 never asks for it: the requirement ships untested.
@@ -113,63 +87,11 @@ for f in "$TASKDIR"/*.md; do
   done
 done
 
-# --- 6. a criterion must not name code that is not there yet --------------
-# CARD-0005 shipped a criterion about `search()` onto a branch cut before
-# search.py existed. Neither agent could test it and both escalated — the
-# worker twice. Backticked identifiers are checked against the branch the work
-# will actually run on, which is the only place it matters.
-REF="${BRANCH:-HEAD}"
-MISSING=""
-
-# Candidates: every word in a criterion that could name code. Backticked or
-# bare — RAG-5's criterion said "search no longer returns chunks" in plain
-# prose, with no backticks, and a check that only read `identifier()` sailed
-# past it.
-#
-# A word counts as a code reference ONLY if this repository defines it
-# somewhere — on any branch — and not on the branch the work will run on. That
-# is what makes it precise: "search", "document" and "chunks" are ordinary
-# English until the repo turns one of them into a `def`, and then the absence
-# of it HERE is exactly the RAG-5 failure. No wordlist, no guessing.
-# git grep has no -s. It was there out of habit from grep(1), and it made every
-# symbol check exit 129 straight into /dev/null and answer "not found" — so the
-# whole check silently always passed. Found by testing it against the branch
-# point of a run it should have caught.
-CANDS=$(grep -E '^- ' "$REQFILE" \
-        | tr -c 'A-Za-z0-9_' '\n' \
-        | grep -E '^[a-z][a-z0-9_]{3,}$' | sort -u)
-for sym in $CANDS; do
-  git grep -qE "^[[:space:]]*(def|class) +${sym}\b" "$REF" -- 'src/*.py' 2>/dev/null && continue
-  # Against the TRUNK, not "any ref": the trunk is where finished work
-  # lands, so a symbol on it and not here means a branch simply behind.
-    # This said `main`, hardcoded. Once TRUNK exists that is no longer true:
-    # a story merged to the trunk and not shipped is finished work this check
-    # could not see. TRUNK defaults to main, so older projects are unchanged.
-    # `git grep --all`
-  # is not that — it means --all-match — and was failing silently into 2>/dev/null.
-  if git grep -qE "^[[:space:]]*(def|class) +${sym}\b" "$TRUNK" -- 'src/*.py' 2>/dev/null; then
-    MISSING="$MISSING $sym"
-  fi
-  # NOTE: a name that exists on NO branch is not flagged here, deliberately.
-  # Most words in a criterion are English, and demanding that every one resolve
-  # to code would refuse every story that describes something not built yet —
-  # which is most of them. The product agent found this hole itself and said so
-  # plainly: "this is NOT the usual unmerged case; the code exists on no branch
-  # at all, so check-intake will pass this story while the work is unbuildable."
-  # That judgement is qa-lead's, and it made exactly that call: four
-  # [UNREACHABLE] findings on a story this script had passed.
-done
-if [ -n "$MISSING" ]; then
-  err "criteria name code this repo HAS, but not on $REF:$MISSING"
-  echo "        Either the story defining it is unmerged — catch this branch up" >&2
-  echo "        with $TRUNK — or this requirement is ahead of the code." >&2
-else
-  ok "every code name in a criterion exists on $REF"
-fi
 
 echo
 if [ "$ERRS" -gt 0 ]; then
   echo "FAIL: $STORY is not ready for work — $ERRS problem(s)" >&2
   exit 1
 fi
-echo "PASS — $STORY is answerable"
+echo "PASS — $STORY is well-formed. Criteria are checked after the QA lead
+       writes them: scripts/check-criteria.sh"
