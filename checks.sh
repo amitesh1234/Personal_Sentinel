@@ -287,4 +287,22 @@ else
 ./scripts/check-handover.sh || fail "this task's log in logs/tasks/ is missing, incomplete, or drops something STATUS.md recorded"
 fi
 
+# ---------------------------------------------------------------------------
+# 11. an acceptance test must be able to fail
+#
+# Gate 6 asks whether a test names the requirement; gate 5 asks whether it
+# passes. Neither asks whether it asserts anything, so `assert True` under a
+# REQ-ID docstring satisfied both — and that is exactly how this repo's own
+# REQ-000 baseline was written. A requirement certified by a test that cannot
+# fail is worse than one with no test, because the board reports it as covered.
+#
+# The command lives in factory.conf like every other gate command, so the one
+# oracle still serves every project.
+step "11 acceptance tests can fail"
+if [ -n "${WEAK_TEST_CMD:-}" ]; then
+  eval "$WEAK_TEST_CMD" || fail "an acceptance test cannot fail — it does not cover its requirement"
+else
+  echo "  skip no WEAK_TEST_CMD in factory.conf"
+fi
+
 echo; echo "PASS — mergeable"
