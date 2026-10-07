@@ -4,7 +4,7 @@ title: The project layer
 description: A project is a directory with a factory.conf; discovery reads the disk, never a registry.
 tags: [projects, board, api, phase-2]
 resource: src/factory/projects.py
-timestamp: 2026-09-29T05:59:30+00:00
+timestamp: 2026-10-07T08:44:49Z
 ---
 
 # The project layer
@@ -47,8 +47,8 @@ factory itself" is a branch that only the factory ever exercises.
 
 The `?project=` query parameter is matched against discovered ids. The string is **never used to
 build a path**, so traversal has nothing to traverse — `../../etc` resolves to nothing and the
-caller falls back to the factory. Keep it that way: the moment this becomes
-`root / project_id` it is a path-traversal bug wearing a helpful API.
+caller falls back to the factory. The moment this becomes `root / project_id` it is a
+path-traversal bug wearing a helpful API.
 
 ## `create()` shells out to `setup/scaffold.sh`
 
@@ -60,5 +60,8 @@ drift, and the one that drifts is the one with no test watching it. Consequences
 - The new repo is owned by whoever runs the API — `product`. **An agent cannot work in it until
   `setup/10-ownership.sh` has run there as root.** Creating a project is not the same as staffing
   one.
+
+- `remote` is optional and cannot block: `git remote add` is a local write, so a wrong or
+  not-yet-created URL warns and keeps the scaffold. None means `PUSH_ON_MERGE=0` — merge on disk.
 
 Related: [[modules/status.md]], [[terms/factory-vocabulary.md]]
