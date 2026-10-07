@@ -3,7 +3,7 @@
 #  lib/notify.sh — one-way Telegram notifier.
 #
 #  Usage: notify.sh <card-id> <reason> [excerpt-file-or-string]
-#  Reasons: clarify · stalled · failed · timeout · too-big · pr
+#  Reasons: clarify · stalled · failed · timeout · too-big · pr · waiting · ready
 #
 #  ralph.sh calls this on EVERY exit path, always as `notify ... || true`.
 #  A broken notifier must never swallow a card failure, so: it is a child
@@ -47,7 +47,13 @@ case "$reason" in
   timeout) subject="TIMEOUT — the wall clock cap was reached" ;;
   too-big) subject="TOO BIG — split this card" ;;
   pr)      subject="PR OPEN — ready for review" ;;
-  *) fail "notify: unknown reason '$reason' (clarify stalled failed timeout too-big pr)" ;;
+    # The spec stage speaks the office's own vocabulary — docs/OFFICE-STATES.md
+    # has `waiting` and `ready` as first-class states — and product.sh used both
+    # before they existed here. notify failed closed and printed a warning that
+    # nobody reads, so product raised nine questions and sent no message at all.
+    waiting) subject="WAITING — product has questions for you" ;;
+    ready)   subject="READY — nothing to ask, the ask is clear" ;;
+  *) fail "notify: unknown reason '$reason' (clarify stalled failed timeout too-big pr waiting ready)" ;;
 esac
 
 # The path override is honoured ONLY in dry-run. ralph.sh runs as `delivery`
