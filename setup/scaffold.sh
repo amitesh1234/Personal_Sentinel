@@ -176,11 +176,29 @@ REQ-000: WHEN the oracle runs on a freshly scaffolded repository
 
 Acceptance criteria:
   1. The repository scaffold is present and the oracle can execute end to end.
+
+This was `assert True`, which passed whether or not the scaffold existed — so
+the one test whose job is to say the scaffold is there certified a repository
+missing checks.sh entirely. Gate 11 refuses that now. The criterion names
+something observable, so the test looks.
 """
+
+from pathlib import Path
+
+SCAFFOLD = (
+    "checks.sh",
+    "factory.conf",
+    "scripts/lib.sh",
+    "src",
+    "tests/unit",
+    "tests/acceptance",
+)
 
 
 def test_req_000_baseline_repository_is_sound() -> None:
-    assert True
+    root = Path(__file__).resolve().parents[3]
+    missing = [p for p in SCAFFOLD if not (root / p).exists()]
+    assert not missing, f"the scaffold is incomplete: {missing}"
 PY
 
 # --- baseline task log, so gate 10 passes on a fresh main -------------
