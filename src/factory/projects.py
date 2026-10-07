@@ -165,6 +165,12 @@ def resolve(project_id: str, self_repo: Path, root: Path | None = None) -> Path:
     raise ValueError(f"no such project: {project_id}")
 
 
+#: A git remote we are willing to write into a config. Deliberately narrow:
+#: this string ends up in `git remote add`, and a value starting with `-` or
+#: containing a shell metacharacter has no business there. ssh and https only.
+REMOTE_RE = re.compile(r"^(https://[\w.-]+/[\w./~-]+?|git@[\w.-]+:[\w./~-]+?)(\.git)?$")
+
+
 def create(
     name: str,
     *,
@@ -172,6 +178,7 @@ def create(
     root: Path | None = None,
     kind: str = "python",
     scaffold: Path | None = None,
+    remote: str | None = None,
 ) -> dict[str, Any]:
     """Scaffold a new project and return it.
 
@@ -186,6 +193,18 @@ def create(
         )
     if kind not in TYPES:
         raise ValueError(f"project type must be one of: {', '.join(TYPES)}")
+
+    # A remote is optional and must never be a blocker. Someone starting a
+    # project has usually not made the GitHub repo yet, and refusing to create
+    # the project until they do would stop work for a reason that has nothing to
+    # do with the work. No remote means the project commits and merges on disk,
+    # which is the whole of what the factory needs.
+    remote = (remote or "").strip() or None
+    if remote and not REMOTE_RE.match(remote):
+        raise ValueError(
+            "a remote must be an https:// or git@ URL — got something this "
+            "refuses to hand to `git remote add`"
+        )
 
     slug = slugify(name)
     base = Path(root) if root is not None else projects_root()
@@ -230,8 +249,41 @@ def create(
             f'PROJECT_NAME="{name}"\n'
         )
 
+    # The remote, if there is one. `git remote add` is a local config write and
+    # makes no network call, so an unreachable or not-yet-created URL does not
+    # fail here — which is the point. PUSH_ON_MERGE is what later decides
+    # whether anything is sent, and it is off unless a remote exists.
+    remote_set = False
+    if remote:
+        rc = subprocess.run(
+            ["git", "-C", str(target), "remote", "add", "origin", remote],
+            capture_output=True, text=True, timeout=30, check=False,
+        )
+        remote_set = rc.returncode == 0
+        if not remote_set:
+            # Not fatal. The project exists and works locally; say so and let
+            # the person fix the URL rather than losing the scaffold.
+            made = describe(target)
+            made["adopted"] = adopted
+            made["warning"] = (
+                f"the project was created, but `git remote add` refused: "
+                f"{(rc.stderr or rc.stdout).strip()[:200]}"
+            )
+            return made
+
+    with (target / "factory.conf").open("a", encoding="utf-8") as fh:
+        fh.write(
+            "\n# Where a finished story lands so later stories can see it. main\n"
+            "# means merging also means shipping; a separate trunk splits the two.\n"
+            'TRUNK="main"\n'
+            "\n# Push to origin when a story merges. Off without a remote, because a\n"
+            "# missing remote must never be able to block a merge.\n"
+            f'PUSH_ON_MERGE={1 if remote_set else 0}\n'
+        )
+
     made = describe(target)
     made["adopted"] = adopted
+    made["remote"] = remote if remote_set else None
     return made
 
 

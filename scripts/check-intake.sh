@@ -29,6 +29,11 @@ STORY="${1:?usage: check-intake.sh <story-slug> [--branch <ref>]}"
 BRANCH=""
 [ "${2:-}" = "--branch" ] && BRANCH="${3:-}"
 
+# Where finished work lands. From the project conf, defaulting to main so a
+# project that never set TRUNK behaves exactly as it did before.
+TRUNK="$(sed -n 's/^TRUNK=//p' ./factory.conf 2>/dev/null | head -1 | tr -d "\"'")"
+TRUNK="${TRUNK:-main}"
+
 ROOT="$(cd "$(dirname "$(git rev-parse --git-common-dir 2>/dev/null || echo .git)")" && pwd)"
 cd "$ROOT" || exit 1
 
@@ -135,10 +140,14 @@ CANDS=$(grep -E '^- ' "$REQFILE" \
         | grep -E '^[a-z][a-z0-9_]{3,}$' | sort -u)
 for sym in $CANDS; do
   git grep -qE "^[[:space:]]*(def|class) +${sym}\b" "$REF" -- 'src/*.py' 2>/dev/null && continue
-  # Against main, not "any ref": main is where finished work lands, so a symbol
-  # on main and not here means a branch that is simply behind. `git grep --all`
+  # Against the TRUNK, not "any ref": the trunk is where finished work
+  # lands, so a symbol on it and not here means a branch simply behind.
+    # This said `main`, hardcoded. Once TRUNK exists that is no longer true:
+    # a story merged to the trunk and not shipped is finished work this check
+    # could not see. TRUNK defaults to main, so older projects are unchanged.
+    # `git grep --all`
   # is not that — it means --all-match — and was failing silently into 2>/dev/null.
-  if git grep -qE "^[[:space:]]*(def|class) +${sym}\b" main -- 'src/*.py' 2>/dev/null; then
+  if git grep -qE "^[[:space:]]*(def|class) +${sym}\b" "$TRUNK" -- 'src/*.py' 2>/dev/null; then
     MISSING="$MISSING $sym"
   fi
   # NOTE: a name that exists on NO branch is not flagged here, deliberately.
@@ -153,7 +162,7 @@ done
 if [ -n "$MISSING" ]; then
   err "criteria name code this repo HAS, but not on $REF:$MISSING"
   echo "        Either the story defining it is unmerged — catch this branch up" >&2
-  echo "        with main — or this requirement is ahead of the code." >&2
+  echo "        with $TRUNK — or this requirement is ahead of the code." >&2
 else
   ok "every code name in a criterion exists on $REF"
 fi

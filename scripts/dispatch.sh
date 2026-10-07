@@ -117,12 +117,28 @@ reqs_for() {                        # reqs_for <project-dir> <num>
 # A story with no verdict file is NOT ready. Absence of judgement is not
 # approval — that is the direction this factory errs in everywhere else.
 story_ready() {                     # story_ready <project-dir> <num>
-  local repo="$1" num="$2" brief story
+  local repo="$1" num="$2" brief story trunk dep
   brief="$(find "$repo/tasks" -name "$num-*.md" -print -quit 2>/dev/null)"
   [ -n "$brief" ] || return 1
   story="$(sed -n 's/^story: *//p' "$brief" | head -1)"
   [ -n "$story" ] || return 1
-  grep -qE '^[[:space:]]*\[READY\]' "$repo/review/design-$story.md" 2>/dev/null
+  grep -qE '^[[:space:]]*\[READY\]' "$repo/review/design-$story.md" 2>/dev/null || return 1
+
+  # A story may name another it needs. Starting work on it before that one has
+  # landed is how a worker ends up building against code it cannot see — the
+  # failure arrives as check-intake refusing a criterion, three steps from the
+  # cause. Saying it out loud lets the dispatcher wait instead.
+  trunk="$(sed -n 's/^TRUNK=//p' "$repo/factory.conf" 2>/dev/null | tr -d '"'"'"'' | head -1)"
+  trunk="${trunk:-main}"
+  for dep in $(sed -n 's/^depends: *//p' "$repo/requirements/$story.md" 2>/dev/null \
+               | tr -d '[],'); do
+    [ -n "$dep" ] || continue
+    if ! git -C "$repo" merge-base --is-ancestor "story/$dep" "$trunk" 2>/dev/null; then
+      log "$num: its story depends on '$dep', which is not on $trunk yet"
+      return 1
+    fi
+  done
+  return 0
 }
 
 start_task() {                      # start_task <project-dir> <num>

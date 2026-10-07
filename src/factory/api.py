@@ -655,10 +655,15 @@ class _Handler(BaseHTTPRequestHandler):
                     str(body.get("agent", "")),
                 )
             elif path == "/api/projects":
+                # `remote` is optional on purpose. A project with no GitHub repo
+                # yet must still be creatable — it commits and merges on disk,
+                # which is all the factory needs. Refusing to start until a URL
+                # exists would block work for a reason unrelated to the work.
                 proj = create_project(
                     str(body.get("name", "")),
                     self_repo=self.repo,          # a project is created BESIDE us
                     kind=str(body.get("type", "python") or "python"),
+                    remote=str(body.get("remote", "") or "") or None,
                 )
                 self._json(200, {"ok": True, "project": proj})
                 return

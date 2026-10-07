@@ -36,9 +36,35 @@ cd "$REPO" || exit 1
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
+# Where a finished story lands. Merging used to mean two different things at
+# once — "other agents may now see this" and "this is blessed to ship" — and
+# welding them together put a human merge on the critical path of every later
+# story: story B cuts from main, story A is done but unmerged, so B cannot see
+# A's code and check-intake correctly refuses B's criteria as UNREACHABLE.
+#
+# TRUNK is the first meaning. It defaults to main, so a project that never sets
+# it behaves exactly as before; set it to `integration` and a green story is
+# visible to every later story at once while main stays what a human blessed.
+[ -f ./factory.conf ] && . ./factory.conf
+TRUNK="${TRUNK:-main}"
+git rev-parse --verify -q "$TRUNK" >/dev/null 2>&1 ||
+  fail "TRUNK is '$TRUNK' and that branch does not exist — create it or unset TRUNK"
+
 git rev-parse --verify -q "$BRANCH" >/dev/null 2>&1 || fail "no branch $BRANCH"
-AHEAD=$(git rev-list --count "main..$BRANCH")
-[ "$AHEAD" -gt 0 ] || fail "$BRANCH is not ahead of main — nothing to merge"
+AHEAD=$(git rev-list --count "$TRUNK..$BRANCH")
+[ "$AHEAD" -gt 0 ] || fail "$BRANCH is not ahead of $TRUNK — nothing to merge"
+
+# A story may say it needs another. Without this the only signal was a worker
+# failing to find code that exists on a branch nobody merged.
+BRIEF_REQ="requirements/$STORY.md"
+if [ -f "$BRIEF_REQ" ]; then
+  for dep in $(sed -n 's/^depends: *//p' "$BRIEF_REQ" | tr -d '[],' ); do
+    [ -n "$dep" ] || continue
+    if ! git merge-base --is-ancestor "story/$dep" "$TRUNK" 2>/dev/null; then
+      fail "$STORY depends on '$dep', which is not on $TRUNK yet — merge that first"
+    fi
+  done
+fi
 
 WT="${WORKTREE_ROOT:-$HOME}/wt-story-$STORY"
 cleanup() { git worktree remove --force "$WT" >/dev/null 2>&1 || true; }
@@ -75,10 +101,10 @@ done < <(ls "$WT/tasks/$STORY" 2>/dev/null)
 # catch up, then merge up.
 #
 # A conflict here is the human's to resolve. This script will not guess.
-echo "── catching $BRANCH up with main ──"
+echo "── catching $BRANCH up with $TRUNK ──"
 if ! git -C "$WT" -c user.name=product -c user.email=product@factory \
-     merge --no-ff -q main -m "Catch $BRANCH up with main before merging it back"; then
-  fail "$BRANCH conflicts with main — resolve it yourself, this script will not guess"
+     merge --no-ff -q "$TRUNK" -m "Catch $BRANCH up with $TRUNK before merging it back"; then
+  fail "$BRANCH conflicts with $TRUNK — resolve it yourself, this script will not guess"
 fi
 git update-ref "refs/heads/$BRANCH" "$(git -C "$WT" rev-parse HEAD)"
 
@@ -91,8 +117,8 @@ if [ "$DRY" = "--dry-run" ]; then
   exit 0
 fi
 
-MAIN="${WORKTREE_ROOT:-$HOME}/wt-main-$STORY"
-git worktree add -q --detach "$MAIN" main || fail "cannot check out main"
+MAIN="${WORKTREE_ROOT:-$HOME}/wt-trunk-$STORY"
+git worktree add -q --detach "$MAIN" "$TRUNK" || fail "cannot check out $TRUNK"
 if ! git -C "$MAIN" -c user.name=product -c user.email=product@factory \
      merge --no-ff -q "$BRANCH" -m "Story: $STORY
 
@@ -105,5 +131,9 @@ files the stamper committed onto it."; then
 fi
 NEW=$(git -C "$MAIN" rev-parse HEAD)
 git worktree remove --force "$MAIN" >/dev/null 2>&1
-git update-ref refs/heads/main "$NEW"
-echo "merged $BRANCH into main ($NEW)"
+git update-ref "refs/heads/$TRUNK" "$NEW"
+echo "merged $BRANCH into $TRUNK ($NEW)"
+if [ "$TRUNK" != "main" ]; then
+  echo "NOTE: $TRUNK is not main. Later stories see this now; shipping it is a"
+  echo "      separate human step — git merge $TRUNK into main when you choose."
+fi
