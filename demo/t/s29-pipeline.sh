@@ -228,8 +228,8 @@ done
 
 # ...and a real consequence in the prose must still stand, or the fix would
 # have made the verdict unreachable rather than honest.
-OUT="$(g '[REWORK:0010] src/broken/x.py:3 — breaks when the term is blank')"
-contains "S29.33 a real consequence beside such a path still stands" \
+OUT="$(g '[REWORK:0010] src/broken/x.py:3 — a blank term → returns every chunk')"
+contains "S29.33 a real finding beside such a path still stands" \
          "[REWORK:0010]" "$OUT"
 
 # An unclosed bracket used to discard the reviewer's entire sentence: body was

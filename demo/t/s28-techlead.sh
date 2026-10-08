@@ -76,8 +76,15 @@ is "S28.8  reordering the criteria file renumbers nothing" "$same" "$now"
 
 # --- the review verdict format --------------------------------------------
 g() { printf '%s\n' "$1" | python3 scripts/grade-review.py 2>/dev/null; }
+# A send-back is graded on STRUCTURE now, not on keywords: <locus> — <trigger>
+# → <observable>. This assertion used to pin the keyword rule, and that rule
+# could not work — `wrong`, `lost` and `broken` are ordinary adjectives, so
+# "the variable name is wrong" blocked a merge while naming no defect. Same
+# finding, in the shape the grader can actually check.
+out=$(g '[REWORK:0010] src/rag/search.py:49 — the term has a trailing space → returns [] instead of the chunk')
+has "S28.9  a REWORK naming locus, trigger and observable stands" "$out" "[REWORK:0010]"
 out=$(g '[REWORK:0010] src/rag/search.py:49 — breaks when the term has a trailing space')
-has "S28.9  a REWORK naming file, line and consequence stands" "$out" "[REWORK:0010]"
+has "S28.9b ...and prose with no arrow does not" "$out" "[PREFERENCE]"
 out=$(g '[REWORK:0010] this breaks when the term is blank')
 has "S28.10 a REWORK with no file:line is downgraded" "$out" "[PREFERENCE]"
 out=$(g '[REWORK:0010] src/rag/search.py:49 is not very tidy')
@@ -86,8 +93,13 @@ out=$(g '[REWORK:0010] src/rag/search.py:49 is not very tidy')
 has "S28.12 ...and says which part was missing" "$out" "no consequence"
 out=$(g '[APPROVE] checked all three criteria against their assertions')
 has "S28.13 APPROVE passes through untouched" "$out" "[APPROVE]"
+# WEAK-TEST and SPLIT-WRONG used to bypass grade() entirely, so the rule was
+# one word away from bypassable: identical taste blocked as two verdicts and was
+# downgraded as the third. All three are graded now.
+out=$(g '[WEAK-TEST:REQ-007] tests/acceptance/s/test_req_007.py — asserts the result is not None → must compare the chunk found by "ALPHA" with the one stored as "Alpha"')
+has "S28.14 a WEAK-TEST naming a test file and both halves stands" "$out" "[WEAK-TEST:REQ-007]"
 out=$(g '[WEAK-TEST:REQ-007] asserts not-None, never asserts case')
-has "S28.14 WEAK-TEST passes through untouched" "$out" "[WEAK-TEST:REQ-007]"
+has "S28.14b ...and one naming no test file does not" "$out" "[PREFERENCE]"
 out=$(g '[REWORK:0010] src/x.py:1 — breaks when "quoted" and \back\slashed')
 has "S28.15 a verdict carrying quotes and backslashes survives" "$out" 'back\slashed'
 

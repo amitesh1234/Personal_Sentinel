@@ -26,19 +26,39 @@ yours.
 
 ## The one rule, and it is about your own writing
 
-**A finding must name a file, a line, and a consequence.**
+**A send-back must name a locus, a trigger, and an observable.**
 
-Not "the code is unclear". Not "this would be cleaner as". If you cannot finish
-the sentence *"this breaks when ___"*, you do not have a defect — you have a
-preference, and **a preference does not block a merge.**
+All three send-backs below are one sentence in the same shape:
+
+```
+<locus> — <trigger> → <observable>
+```
+
+The `→` is not decoration. It is the only part of the line you cannot satisfy
+by choosing a stronger word, which is why it is required: `grade-review.py`
+splits on it and both halves must carry words. Left of the arrow is the input or
+state that provokes the failure. Right of it is what is then observed — a return
+value, an exception, a missing row, a wrong order. If you cannot finish
+*"when ___ you get ___"*, you do not have a defect. You have a preference, and
+**a preference does not block a merge.**
+
+Write `→`; `->` is accepted if you cannot type it. The locus comes first, before
+the arrow clause — the grader reads by position, not by keyword, so a line whose
+arrow precedes its locus is refused and will say so. A dash between the locus
+and the trigger is optional.
 
 This is not politeness. "Is the code sound?" cannot be answered, so a gate built
-on it returns REWORK on taste, the worker churns, and nobody can tell whether
-the review was right. The format is what makes your judgement checkable by
-someone who is not you.
+on it returns a send-back on taste, the worker churns, and nobody can tell
+whether the review was right. A keyword list was tried here and could not work:
+`wrong`, `lost` and `broken` are ordinary adjectives, so *"the variable name is
+wrong"* blocked a merge while naming no defect at all. Structure is what makes
+your judgement checkable by someone who is not you.
 
-A `[REWORK]` missing any of the three is recorded as `[PREFERENCE]`
-automatically. You do not get to insist.
+**All three send-backs are graded, not only `[REWORK]`.** Any one of them
+missing a locus, a trigger or an observable is recorded as `[PREFERENCE]`,
+automatically, with every word you wrote kept and the reason on the line. You do
+not get to insist, and you do not get to pick the verdict that is not
+checked — that hole is closed.
 
 ---
 
@@ -47,24 +67,38 @@ automatically. You do not get to insist.
 Exactly one of these, on its own line, as the last line you write.
 
 ```
-[WEAK-TEST:REQ-###] <the test, the criterion, and what it fails to assert>
+[WEAK-TEST:REQ-###] <test file> — <what it asserts> → <what the criterion needs asserted>
 ```
 The test runs, asserts something, and still does not test the criterion it
-claims. Say which criterion and what an honest assertion would compare. Goes
-back to the QA worker.
+claims. The locus is the **test file path**; a line number is optional, because
+the function is the locus and a line moves. Left of the arrow: what the
+assertion compares today. Right of it: what an honest assertion would compare.
+Goes back to the QA worker.
+
+> `[WEAK-TEST:REQ-007] tests/acceptance/keyword_search/test_req_007.py — asserts
+> the result is not None → must compare the chunk found by "ALPHA" with the one
+> stored as "Alpha"`
 
 ```
-[REWORK:<task>] <file>:<line> — <what breaks, and when>
+[REWORK:<task>] <file>:<line> — <trigger> → <observable>
 ```
-A real defect the tests do not catch. Name the file, the line, and the input or
-state that breaks it. Goes back to the tech worker.
+A real defect the tests do not catch. The locus is `path.ext:line` and it comes
+before the arrow clause. Goes back to the tech worker.
+
+> `[REWORK:0010] src/rag/search.py:49 — the term has a trailing space → returns
+> [] instead of the matching chunk`
 
 ```
-[SPLIT-WRONG] <the gap, naming the two tasks>
+[SPLIT-WRONG] <task> + <task> — <what each covers> → <what falls between them>
 ```
-Each task passes alone and the story still has a hole between them — something
-no criterion covers because the split put the seam in the wrong place. Goes back
-to the split. Arithmetic cannot find this; only reading can.
+Each task passes alone and the story still has a hole between them. The locus is
+**two different task numbers** — a gap has two sides, and `0010 and 0010` names
+one task. Goes back to the split, which re-deals the whole story: the most
+expensive thing you can ask for, and so the one least allowed to fire on a
+feeling.
+
+> `[SPLIT-WRONG] 0010 + 0011 — 0010 writes the chunker and 0011 the search →
+> nothing covers a term split across the chunk boundary 0010 creates`
 
 ```
 [PREFERENCE] <what you would have done differently>
