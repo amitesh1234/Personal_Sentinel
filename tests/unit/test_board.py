@@ -885,7 +885,7 @@ def test_everything_the_tech_lead_sends_back_reads_as_defect() -> None:
     """Three verdicts, three different agents, one meaning to the board: an
     agent has it, not a human."""
     from factory.board import _derive_status
-    base = dict(log_status="", review_cycles=0, on_a_branch=True, max_cycles=3)
+    base = {"log_status": "", "review_cycles": 0, "on_a_branch": True, "max_cycles": 3}
     for v in ("[WEAK-TEST:REQ-007] no assertion",
               "[REWORK:0010] src/x.py:3 — breaks when empty",
               "[SPLIT-WRONG] a gap between 0010 and 0012"):
@@ -898,7 +898,7 @@ def test_approved_is_its_own_status_not_review() -> None:
     should not be the first to read the code, so the board has to show that the
     reading happened."""
     from factory.board import _derive_status
-    base = dict(log_status="", review_cycles=0, on_a_branch=True, max_cycles=3)
+    base = {"log_status": "", "review_cycles": 0, "on_a_branch": True, "max_cycles": 3}
     assert _derive_status(verdict="[APPROVE] all three checked", **base) == "approved"
     assert _derive_status(verdict="[READY] qa passed it", **base) == "review"
 
@@ -907,7 +907,7 @@ def test_a_preference_does_not_block_the_merge() -> None:
     """A finding the tech lead could not tie to a file, a line and a
     consequence is recorded and carries no authority."""
     from factory.board import _derive_status
-    base = dict(log_status="", review_cycles=0, on_a_branch=True, max_cycles=3)
+    base = {"log_status": "", "review_cycles": 0, "on_a_branch": True, "max_cycles": 3}
     assert _derive_status(verdict="[PREFERENCE] I would have named it x",
                           **base) == "approved"
 
