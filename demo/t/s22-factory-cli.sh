@@ -280,13 +280,25 @@ eq       "S22.50 a sourced 644 library is a PASS, not a FAIL" \
 contains "S22.51 ...and says why +x is not required" "+x is not required" "$rout"
 
 # --- doctor on the real repository ---------------------------------------
-# The finding this check exists for: this clone has never pushed anywhere.
-eq       "S22.52 the real repo has no remote, and doctor FAILs it" \
-         "FAIL" "$(rowof "$rout" 'a remote is configured')"
-contains "S22.53 ...and says plainly that nothing has left this box" \
-         "HAS EVER LEFT THIS BOX" "$rout"
-contains "S22.54 ...and that there is no backup"        "no backup" "$rout"
-contains "S22.55 ...and how to fix it"                  "setup/30-remote.sh" "$rout"
+# This asserted "the real repo has no remote, and doctor FAILs it", which locked
+# a temporary condition in as the expected one: it failed the moment somebody
+# ran setup/30-remote.sh and pushed, which is the correct end state. What doctor
+# owes us is that it reports whichever state is TRUE, so that is what is checked.
+rrow="$(rowof "$rout" 'a remote is configured')"
+if git -C "$ROOT" remote get-url origin >/dev/null 2>&1; then
+  eq       "S22.52 with a remote configured, doctor PASSes it" "PASS" "$rrow"
+  nrem=$(git -C "$ROOT" ls-remote --heads origin 2>/dev/null | wc -l)
+  if [ "$nrem" -gt 0 ]; then
+    ok "S22.53 ...and the remote actually has refs"
+  else
+    no "S22.53 ...and the remote actually has refs (none)"
+  fi
+else
+  eq       "S22.52 with no remote, doctor FAILs it" "FAIL" "$rrow"
+  contains "S22.53 ...and says nothing has left this box" "HAS EVER LEFT THIS BOX" "$rout"
+  contains "S22.54 ...and that there is no backup"        "no backup" "$rout"
+  contains "S22.55 ...and how to fix it"                  "setup/30-remote.sh" "$rout"
+fi
 contains "S22.56 the oracle is one of the checks"       "./checks.sh exits 0" "$rout"
 contains "S22.57 doctor points at verify-ownership rather than repeating it" \
          "setup/verify-ownership.sh" "$rout"

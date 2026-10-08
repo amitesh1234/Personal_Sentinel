@@ -65,3 +65,28 @@ Check every project at once:
       printf "%-12s " "$(basename "$d")"
       sudo -u product grep -hE '^(WORKER|LEAD)_MODEL' "$d/factory.conf" | tr '\n' ' '; echo
     done
+
+## NEVER sync factory.conf between projects
+
+Every other machine file is byte-identical across projects by design — that is
+what makes one oracle serve them all. factory.conf is the exception and the
+whole point: it carries PROJECT_KEY and PROJECT_NAME.
+
+Copying the factory's conf into rag-api overwrote its identity with
+PROJECT_KEY="FAC" / PROJECT_NAME="Factory", so the board showed the project as
+the factory and would have prefixed its issues FAC-. It also silently dropped
+TRUNK, because the factory's conf did not have it yet.
+
+Sync the scripts. Add conf KEYS one at a time, only when absent:
+
+    for k in 'MAX_CRITERIA_PER_TASK=4' 'MERGE_BY="human"'; do
+      key="${k%%=*}"
+      grep -q "^$key=" "$proj/factory.conf" || printf '%s\n' "$k" >> "$proj/factory.conf"
+    done
+
+Check identity after any conf work:
+
+    for p in /home/product/.factory/projects/*/; do
+      printf '%-12s %s\n' "$(basename "$p")" \
+        "$(grep -hE '^PROJECT_(KEY|NAME)=' "$p/factory.conf" | tr '\n' ' ')"
+    done
