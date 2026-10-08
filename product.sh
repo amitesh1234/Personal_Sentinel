@@ -212,6 +212,27 @@ if [ "$MODE" = "--answer" ]; then
   Q="$(grep -E '^\[(CLARIFY|SCOPE)' "$THREAD" | tail -1)"
   [ -n "$Q" ] || { echo "no open question on $NUM"; exit 0; }
 
+  # The hardening answers — product's whole reason for being in this chain.
+  # Without them it reasoned from requirements/ alone, which is the same artefact
+  # the tech lead already has, so it had nothing extra to decide with and
+  # escalated. Task 0005's question reached a human asking whether to wait for a
+  # dependency or ship a narrower check: exactly what the hardening conversation
+  # settles, and product was never shown it.
+  #
+  # The story comes from the task brief, because a task knows its story and a
+  # question does not.
+  _brief="$(find tasks -name "$NUM-*.md" -print -quit 2>/dev/null)"
+  _story="$(sed -n 's/^story: *//p' "$_brief" 2>/dev/null | head -1)"
+  HARDENING="(this story was never hardened — no answers were recorded)"
+  if [ -n "$_story" ] && [ -f "answers/$_story.md" ]; then
+    HARDENING="$(cat "answers/$_story.md")"
+  elif [ -n "$_story" ] && [ -f "review/product-$_story.md" ]; then
+    # Raised and unanswered. Say so rather than showing nothing: "nobody
+    # answered these" is itself information about whether escalating is fair.
+    HARDENING="This story's questions were raised and NOT answered:
+$(grep -E '^\[ASK\]' "review/product-$_story.md" 2>/dev/null | head -12)"
+  fi
+
   record "[ASSIGN] spec cycle=0 :: product is looking at the question"
   out=$(timeout "${MAX_SECONDS:-3600}" claude -p "${MODEL_ARGS[@]}" --settings "$SETTINGS" \
     "$(cat .agents/roles/product.md)
@@ -224,6 +245,14 @@ $Q
 
 The whole thread: $THREAD
 The story's requirements are in requirements/.
+
+WHAT YOU WERE TOLD WHEN THIS STORY WAS HARDENED, in the person's own words.
+This is the thing you have that nobody below you has. The tech lead can read
+the code and the criteria, and did, and still could not settle this. If the
+answer exists anywhere short of asking again, it is here. Read it before
+deciding you must escalate.
+
+$HARDENING
 
 Decide which of these it is, and say which in your reply:
   ANSWERED   — you wrote answers/CARD-$NUM.md and the work can continue
