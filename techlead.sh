@@ -56,7 +56,6 @@ if [ "$MODE" = "--review" ]; then
   ST="$(sed -n 's/^story: *//p' "$BRIEF" | head -1)"
   RJOURNAL="review/$NUM.md"
   RLOG="spec/techlead-review-$NUM.log"
-  CRIT="review/criteria-$ST.md"
 
   # A task's work is its feature branch measured against its STORY branch, not
   # against the trunk.
@@ -210,6 +209,34 @@ fi
 grep -qE '^[[:space:]]*\[READY\]' "review/design-$STORY.md" 2>/dev/null || {
   echo "FAIL: $STORY has no [READY] verdict — the QA lead has not passed it" >&2; exit 1; }
 
+# A SHIPPED STORY IS NOT SPLIT AGAIN.
+#
+# This is the one that bit. keyword-search was built, reviewed and merged before
+# the tech lead existed, so its tasks carry no `criteria:` line and
+# check-decomp.py therefore refuses the split — which read, to the loop below,
+# as "needs splitting". The dispatcher duly ran this, and it rewrote the brief
+# of a task whose log says merged and invented nine more beside it. Rewriting
+# the record of work that has already shipped is worse than refusing to touch
+# it, and gate 8 caught it only because the file happened to be product-owned.
+#
+# A merged task log is the evidence, because it is what merge-task.sh stamps and
+# what gate 10 reads.
+for _lg in logs/tasks/*.md; do
+  [ -f "$_lg" ] || continue
+  _n="$(basename "$_lg" | cut -d- -f1)"
+  # A glob inside [ -f ] does not expand — shellcheck SC2144, and it would have
+  # tested the literal pattern and silently never matched, so the guard would
+  # have let every shipped story straight through.
+  _briefs=( "tasks/$STORY/$_n-"*.md )
+  [ -f "${_briefs[0]}" ] || continue
+  if grep -qE '^status: *merged' "$_lg" 2>/dev/null; then
+    echo "$STORY: task $_n has already merged — a shipped story is not re-split." >&2
+    echo "  Its tasks predate the criteria format, which is why check-decomp" >&2
+    echo "  refuses them. That is history, not work to do." >&2
+    exit 0
+  fi
+done
+
 # Already split and balanced? Then there is nothing to do, and re-running must
 # not deal the same criteria out a second time.
 if [ -d "tasks/$STORY" ] && [ -n "$(ls -A "tasks/$STORY" 2>/dev/null)" ]; then
@@ -294,7 +321,7 @@ if ! python3 scripts/check-decomp.py "$STORY" "$CAP" >> "$LOG" 2>&1; then
   echo "$STORY: split refused"; exit 1
 fi
 
-N=$(ls -1 "tasks/$STORY"/*.md 2>/dev/null | wc -l)
+N=$(find "tasks/$STORY" -name '*.md' -type f 2>/dev/null | wc -l)
 record "[READY] techlead :: $STORY split into $N task(s), every criterion claimed once"
 notify pr "$STORY: split into $N task(s) — ready for work"
 echo "$STORY: split into $N task(s)"
