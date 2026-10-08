@@ -24,6 +24,11 @@
 #  delivery so product cannot write objects. No single user can do it there.
 #  A worktree under the runner's own home is theirs throughout.
 #
+#  WHO MAY RUN IT
+#  MERGE_BY delegates the merge: `techlead` lets the tech lead land a green
+#  story, `human` — the default — keeps it. Delegating it onto main is refused,
+#  and the guard below says why at length, because the reason is not local.
+#
 #  IT DOES NOT PUSH AND IT DOES NOT DECIDE. The human runs it.
 # ============================================================================
 set -uo pipefail
@@ -47,6 +52,43 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 # visible to every later story at once while main stays what a human blessed.
 [ -f ./factory.conf ] && . ./factory.conf
 TRUNK="${TRUNK:-main}"
+
+# Who merges comes from the same file, and is READ THE SAME WAY — the source
+# above has already defined it. merge-task.sh has never sourced factory.conf
+# and parses the key with sed instead; the note there explains why. What must
+# not happen is one script reading one key two ways.
+MERGE_BY="${MERGE_BY:-human}"
+
+# A DELEGATED MERGE MAY NOT LAND ON MAIN.
+#
+# The merge at the end of this script is a local `git update-ref`.
+# hooks/pre-receive is the thing that stops `delivery` writing refs/heads/main,
+# and it runs only on a push to the bare remote — an update-ref in the project
+# checkout never goes near it. So with MERGE_BY=techlead and TRUNK=main the one
+# guard that encodes "only the human merges to main" is not in this path at
+# all, and the tech lead, which runs as delivery, would review the work and
+# then land it: invariant 2, the agent that writes an artifact never accepts
+# it, broken by a config key rather than by code.
+#
+# TRUNK exists precisely so this is not a trade-off. Point it at `integration`
+# and the tech lead's merge does the job it is for — later stories can see the
+# work at once — while main stays what a human blessed.
+if [ "$MERGE_BY" = "techlead" ] && [ "$TRUNK" = "main" ]; then
+  {
+    echo "FAIL: factory.conf sets MERGE_BY=techlead and TRUNK=main. Refusing."
+    echo
+    echo "  This script merges with a local 'git update-ref'. The pre-receive"
+    echo "  hook that forbids delivery from writing refs/heads/main only sees"
+    echo "  pushes to the bare remote, so it would never see this one — and the"
+    echo "  tech lead runs as delivery. It would be accepting its own work."
+    echo
+    echo "  Change one of the two keys in factory.conf:"
+    echo "    TRUNK=integration   the tech lead lands there; main stays yours"
+    echo "    MERGE_BY=human      you keep the merge; main stays the trunk"
+  } >&2
+  exit 1
+fi
+
 git rev-parse --verify -q "$TRUNK" >/dev/null 2>&1 ||
   fail "TRUNK is '$TRUNK' and that branch does not exist — create it or unset TRUNK"
 
@@ -76,14 +118,17 @@ MISSING=0
 while IFS= read -r t; do
   [ -n "$t" ] || continue
   num="$(basename "$t" | cut -d- -f1)"
-  log="$WT/logs/tasks/$num"-*.md
-  # shellcheck disable=SC2086
-  if ! ls $log >/dev/null 2>&1; then
+  # An array, so the glob expands at the assignment. Held as a string it is
+  # literal there and only worked by being left unquoted at both use sites,
+  # which cost the only two shellcheck suppressions in this file. A number with
+  # no log leaves the pattern itself in logs[0], which is not a file, so the
+  # FAIL below still fires — the same answer `ls` gave.
+  logs=( "$WT/logs/tasks/$num"-*.md )
+  if [ ! -f "${logs[0]}" ]; then
     echo "  FAIL  task $num has no log on this branch — it did not finish here" >&2
     MISSING=1; continue
   fi
-  # shellcheck disable=SC2086
-  st=$(sed -n 's/^status: *//p' $log | head -1)
+  st=$(sed -n 's/^status: *//p' "${logs[0]}" | head -1)
   case "$st" in
     merged|landed|completed) echo "  ok    task $num ($st)" ;;
     *) echo "  FAIL  task $num is '$st', not merged" >&2; MISSING=1 ;;

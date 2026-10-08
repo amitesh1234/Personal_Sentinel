@@ -31,6 +31,76 @@ LOG="logs/tasks/${NUM}-$(basename "$BRIEF" .md | cut -d- -f2-).md"
 
 git rev-parse --verify -q "$BRANCH" >/dev/null || { echo "FAIL: no $BRANCH" >&2; exit 1; }
 
+# The tech lead's verdict — required only where the tech lead is the merger.
+#
+# techlead.sh --review writes exactly one of [APPROVE] [PREFERENCE]
+# [WEAK-TEST:REQ-###] [REWORK:<task>] [SPLIT-WRONG] into review/<NNNN>.md once
+# QA has passed the task. The first two let it proceed; the other three send it
+# back. Nothing stopped a sent-back task being merged anyway, which makes the
+# whole review advice rather than a gate — the same defect grade-review.py
+# exists to close one level down, where a REWORK that named nothing used to
+# block a merge on taste.
+#
+# WHY IT IS CONDITIONAL AND NOT SIMPLY ON
+# Tasks 0001-0005 in the live projects landed before the tech lead existed.
+# They have no verdict and never will, so an unconditional requirement refuses
+# every one of them the next time anyone re-runs this. And invariant 2 holds
+# either way: under MERGE_BY=human the acceptance is the human's own, made
+# outside this script, and a script that starts answering "no" to the human
+# holding the keyboard gets worked around, which costs more than the check
+# buys. So — under `techlead` the verdict is the only acceptance there is and
+# is required; under `human` it is reported and never fatal.
+#
+# MERGE_BY is PARSED here, not sourced. This file has never read factory.conf,
+# and sourcing it under `set -e` would pull ~15 unrelated names (TRUNK,
+# MAX_SECONDS, WORKER_MODEL, ...) into a script half-way through computing
+# BRANCH/PARENT/LOG, and would turn a typo in the conf into a failed merge.
+# merge-story.sh already sources it, so its guard reads the sourced value
+# instead. One convention per file, each the one the file already had.
+MERGE_BY="$(sed -n 's/^[[:space:]]*MERGE_BY=//p' ./factory.conf 2>/dev/null | tail -1 || true)"
+MERGE_BY="${MERGE_BY%%#*}"                               # a trailing comment
+MERGE_BY="${MERGE_BY%"${MERGE_BY##*[![:space:]]}"}"      # and the space before it
+MERGE_BY="${MERGE_BY//\"/}"                              # the quotes a source would have eaten
+MERGE_BY="${MERGE_BY//\'/}"
+MERGE_BY="${MERGE_BY:-human}"
+
+# Captured, then matched. Piping this into `grep -q` SIGPIPEs the upstream
+# grep, pipefail reports 141, and under `set -e` a sound task would die here
+# with no message at all. `tail -1` because the LAST verdict is the live one:
+# a task sent back and re-reviewed carries both.
+RJOURNAL="review/$NUM.md"
+VERDICT="$(grep -E '^[[:space:]]*\[(APPROVE|PREFERENCE|WEAK-TEST|REWORK|SPLIT-WRONG)[]:]' \
+             "$RJOURNAL" 2>/dev/null | tail -1 || true)"
+VERDICT="${VERDICT#"${VERDICT%%[![:space:]]*}"}"   # ltrim — QA indents, grade-review.py does not
+# Just the bracketed tag, for the one-line messages below. Meaningless when
+# VERDICT is empty, and the branch that handles that never reads it. An
+# assignment and not `[ -n ... ] && TAG=...`: that form returns 1 on an empty
+# verdict and `set -e` would end the run there, silently, on the one path that
+# is supposed to be the quiet legacy case.
+TAG="${VERDICT%%]*}]"
+
+case "$VERDICT" in
+  \[APPROVE\]*|\[PREFERENCE\]*)
+    echo "  tech lead: $TAG" ;;
+  "")
+    if [ "$MERGE_BY" = "techlead" ]; then
+      echo "FAIL: $NUM has no tech lead verdict in $RJOURNAL, and factory.conf" >&2
+      echo "      says MERGE_BY=techlead — here that review IS the acceptance." >&2
+      echo "      Run ./techlead.sh --review $NUM first." >&2
+      exit 1
+    fi ;;
+  *)
+    if [ "$MERGE_BY" = "techlead" ]; then
+      echo "FAIL: the tech lead sent $NUM back — $TAG" >&2
+      echo "      $VERDICT" >&2
+      echo "      MERGE_BY=techlead, so that is the last word. Fix what it names," >&2
+      echo "      then re-run ./techlead.sh --review $NUM." >&2
+      exit 1
+    fi
+    echo "  note: the tech lead sent $NUM back ($TAG) and MERGE_BY=human, so" >&2
+    echo "        overruling it is yours to do. Merging." >&2 ;;
+esac
+
 WT="${WORKTREE_ROOT:-$HOME}/wt-merge-$NUM"
 rm -rf "$WT"
 git worktree add -q "$WT" "$PARENT"
