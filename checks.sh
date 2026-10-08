@@ -305,4 +305,24 @@ else
   echo "  skip no WEAK_TEST_CMD in factory.conf"
 fi
 
+# ---------------------------------------------------------------------------
+# 12. the machine's own tests
+#
+# These existed and nothing ran them. demo/run.sh executes three of nineteen
+# suites and checks.sh mentioned demo/ only in a comment, so sixteen suites —
+# including every one written this session to hold the spec stage — ran only
+# when somebody remembered to type the command. Three defects reached committed
+# code with their tests sitting green and unexecuted on disk, which is the most
+# expensive kind of test there is: it costs the writing and buys nothing.
+#
+# Measured at 114s for the full set against a 300s budget, with the other
+# eleven gates taking 21s. It fits, and if it stops fitting that is worth
+# knowing rather than worth hiding behind a subset.
+step "12 the machine's own tests"
+if [ -n "${MACHINE_TEST_CMD:-}" ]; then
+  eval "$MACHINE_TEST_CMD" || fail "a demo/t suite failed — the machine's own rules are broken"
+else
+  echo "  skip no MACHINE_TEST_CMD in factory.conf"
+fi
+
 echo; echo "PASS — mergeable"

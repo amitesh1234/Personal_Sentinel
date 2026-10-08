@@ -366,10 +366,29 @@ if id -u delivery >/dev/null 2>&1 && id -u product >/dev/null 2>&1 && sudo -n -u
     ok  "S7.13 delivery cannot rename checks.sh (B2)"
   fi
   if git -C "$ROOT" remote get-url origin >/dev/null 2>&1; then
-    if sudo -n -u delivery git -C "$ROOT" push origin HEAD:main >/dev/null 2>&1; then
-      bad "S7.19 delivery cannot push main (B4)" "the push was accepted"
+    # Push something the remote does not have.
+    #
+    # This pushed HEAD:main, and once main was actually up to date on the
+    # remote that is a no-op: git prints "Everything up-to-date" and exits 0.
+    # The test read that as "the push was accepted" and failed — while the hook
+    # it exists to check had not run at all. The assertion was only ever
+    # meaningful on a repo that had never pushed, which is the one state nobody
+    # stays in. A rejection and a no-op must not look the same.
+    _probe="$(sudo -n -u delivery mktemp -d 2>/dev/null)"
+    if [ -n "$_probe" ] &&
+       sudo -n -u delivery git clone -q "$(git -C "$ROOT" remote get-url origin)" \
+            "$_probe/c" >/dev/null 2>&1; then
+      sudo -n -u delivery git -C "$_probe/c" -c user.name=d -c user.email=d@d \
+           commit -q --allow-empty -m "probe: delivery must not land this on main" \
+           >/dev/null 2>&1
+      if sudo -n -u delivery git -C "$_probe/c" push origin HEAD:main >/dev/null 2>&1; then
+        bad "S7.19 delivery cannot push main (B4)" "a real commit was accepted onto main"
+      else
+        ok  "S7.19 delivery cannot push main (B4)"
+      fi
+      sudo -n -u delivery rm -rf "$_probe" 2>/dev/null
     else
-      ok  "S7.19 delivery cannot push main (B4)"
+      skip "S7.19 delivery cannot push main (B4)" "could not stage a delivery clone"
     fi
   else
     skip "S7.19 delivery cannot push main (B4)" "no origin remote yet — run: sudo setup/30-remote.sh"
