@@ -78,12 +78,21 @@ if [ "$MODE" = "--review" ]; then
   fi
   DIFF_STAT="$(git diff --stat "$DIFF_REF" 2>/dev/null)"
   if [ -z "$DIFF_STAT" ]; then
-    # Refuse rather than ask a reviewer to judge nothing. A reviewer handed an
-    # empty diff either approves blindly or invents a finding, and both are
-    # worse than saying the task is not in a reviewable state.
-    echo "FAIL: $DIFF_REF is empty — feature/CARD-$NUM adds nothing to" >&2
-    echo "      story/$ST. Either the work has not started, or it has already" >&2
-    echo "      merged and there is nothing left to review." >&2
+    # Nothing to review. Which of the two reasons it is decides whether this is
+    # a failure, and the first version called both a failure — so every
+    # already-merged task logged a review failure on every restart, and four of
+    # them did on the first sweep after this shipped. An expected state
+    # reported as an error is how a log stops being read.
+    if grep -qE '^[[:space:]]*\[MERGED\]' "$RJOURNAL" 2>/dev/null ||
+       grep -qE '^status: *merged' logs/tasks/"$NUM"-*.md 2>/dev/null; then
+      echo "$NUM: already merged — nothing left to review"
+      exit 0
+    fi
+    # Not merged and still empty: the branch exists but adds nothing to its
+    # story, so the work has not actually started. Dispatching a review for it
+    # was wrong, and that IS worth a failure.
+    echo "FAIL: $DIFF_REF is empty and $NUM has not merged — feature/CARD-$NUM" >&2
+    echo "      adds nothing to story/$ST, so there is no work to review yet." >&2
     exit 1
   fi
 
