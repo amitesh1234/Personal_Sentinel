@@ -19,7 +19,11 @@
 #  The check is a live process, not a flag: a flag left behind by a crash
 #  blocks the queue forever, and a process either exists or it does not.
 #
-#  IT NEVER MERGES. `run.sh` hands a finished task to the human and stops.
+#  IT MERGES ONLY WHEN factory.conf SAYS SO, AND NOT ONTO main.
+#  `MERGE_BY=human` is the default and the behaviour this loop has always had:
+#  run.sh hands a finished task to the human and nothing here goes further.
+#  `MERGE_BY=techlead` delegates task->story and story->TRUNK to the tech
+#  lead — and is still refused while TRUNK is main. See merge_ready().
 # ============================================================================
 set -uo pipefail
 
@@ -30,6 +34,78 @@ ONCE=0
 [ "${1:-}" = "--once" ] && ONCE=1
 
 log() { printf '%s  %s\n' "$(date -u +%H:%M:%S)" "$*"; }
+
+# Every line prefix that is a decision in review/<NNNN>.md, and the subset the
+# tech lead writes. Named once because "the last verdict" is read by two of the
+# steps below, and a set that drifted between them would give one step a task
+# the other had already dealt with.
+VERDICTS='READY|DEFECT|CLARIFY|SCOPE|APPROVE|PREFERENCE|WEAK-TEST|REWORK|SPLIT-WRONG|ASK|STOP'
+LEAD_VERDICTS='APPROVE|PREFERENCE|WEAK-TEST|REWORK|SPLIT-WRONG'
+
+# The last decision in a task's journal, as a bare tag like `[READY`.
+#
+# Leading whitespace is tolerated because techlead.sh's own gate is
+# `^[[:space:]]*\[READY\]`. Reading it more strictly here would park a task for
+# ever that the reviewer it feeds would have accepted without complaint.
+#
+# The result is captured and then matched, never piped into `grep -q`: with
+# pipefail on, `grep -q` exits the moment it matches and the SIGPIPE it sends
+# upstream comes back as 141 — the pipeline reports failure exactly when the
+# match succeeded.
+last_verdict() {                    # last_verdict <journal> <alternation>
+  grep -oE "^[[:space:]]*\[($2)" "$1" 2>/dev/null | tr -d '[:blank:]' | tail -1
+}
+
+# Read one key out of factory.conf WITHOUT sourcing it.
+#
+# factory.conf is product's, and this loop is delivery. Sourcing it would run
+# product's config as delivery on every sweep, which hands a config file the
+# dispatcher's privileges — and product-owned config exists here precisely so
+# that delivery cannot reach it.
+#
+# The LAST assignment wins, not the first. merge-story.sh *does* source the
+# conf, so a key written twice resolves there to the last one; reading the
+# first here would let this script and the script it delegates to disagree
+# about which branch is the trunk, and the safety refusal below turns entirely
+# on the two of them agreeing. Trailing comments and quotes are stripped for
+# the same reason: `TRUNK=main  # for now` must not read as a branch named
+# "main  # for now", because that is not equal to main and would wave the
+# refusal through.
+conf_val() {                        # conf_val <project-dir> <key>
+  sed -n "s/^[[:space:]]*$2=//p" "$1/factory.conf" 2>/dev/null \
+    | sed -e 's/[[:space:]]*#.*$//' -e 's/^["'\'']//' -e 's/["'\'']$//' \
+          -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' \
+    | tail -1
+}
+
+# Something already tried is not tried again until a human has looked, the same
+# discipline scripts/dispatch-spec.sh uses. The marker is a file, so it
+# survives a restart, and deleting it is how a human says "try again".
+#
+# It lives in .board/ and not in the spec/ the other dispatcher uses. That one
+# runs as `product`, which owns the project root; this one runs as `delivery`,
+# which cannot mkdir there — so `mkdir -p "$repo/spec"` fails, the marker is
+# never written, and a review that failed is re-run on every single sweep.
+# .board/ is delivery's own directory in every project.
+#
+# A marker that cannot be written at all means "already tried". Not acting is
+# recoverable and the line below says so out loud; a review loop spending a
+# lead-model call every ${DISPATCH_INTERVAL}s is neither.
+tried() {                           # tried <project-dir> <tag>
+  local m="$1/.board/.tried-$2"
+  [ -f "$m" ] && return 0
+  mkdir -p "$1/.board" 2>/dev/null
+  # 2>/dev/null BEFORE the truncation, not after. Redirections are applied left
+  # to right, so with the usual `: > "$m" 2>/dev/null` the open fails while
+  # stderr is still the terminal and bash prints its own "Not a directory" on
+  # top of the line below — the same failure reported twice, once in this
+  # script's voice and once in bash's.
+  if ! : 2>/dev/null > "$m"; then
+    log "cannot write $m — skipping rather than retrying it for ever"
+    return 0
+  fi
+  return 1
+}
 
 # Is a loop already running for this task, anywhere?
 busy_task() {                       # busy_task <num>
@@ -128,7 +204,7 @@ story_ready() {                     # story_ready <project-dir> <num>
   # landed is how a worker ends up building against code it cannot see — the
   # failure arrives as check-intake refusing a criterion, three steps from the
   # cause. Saying it out loud lets the dispatcher wait instead.
-  trunk="$(sed -n 's/^TRUNK=//p' "$repo/factory.conf" 2>/dev/null | tr -d '"'"'"'' | head -1)"
+  trunk="$(conf_val "$repo" TRUNK)"
   trunk="${trunk:-main}"
   for dep in $(sed -n 's/^depends: *//p' "$repo/requirements/$story.md" 2>/dev/null \
                | tr -d '[],'); do
@@ -158,6 +234,183 @@ start_task() {                      # start_task <project-dir> <num>
   log "$num: loop finished (rc ${PIPESTATUS[0]})"
 }
 
+# A task QA has passed that the tech lead has not looked at.
+#
+# This is the step that was missing, not a refinement of one. QA writing
+# [READY] was the end of the line: techlead.sh --review existed, merge-task.sh
+# and merge-story.sh existed, and no dispatcher called any of them, so a task
+# that passed QA sat in review/ until a human happened to look.
+#
+# QA cannot be the last word on its own work. QA writes the acceptance test AND
+# its passing is the signal, so nothing checked that the test was a test — gate
+# 11 catches a test that asserts nothing, never one that asserts the wrong
+# thing. That is what this review is for; see techlead.sh's header.
+review_one() {                      # review_one <project-dir> -> 0 if it ran one
+  local repo="$1" j num last n rc
+  [ -d "$repo/review" ] || return 1
+  for j in "$repo"/review/[0-9]*.md; do
+    [ -f "$j" ] || continue
+    num="$(basename "$j" .md)"
+    busy_task "$num" && continue
+
+    # The last decision of ANY kind has to be QA's [READY]. Matching [READY]
+    # anywhere in the file instead would re-review a task QA passed, the tech
+    # lead sent back, and the worker has since broken again — and would do it
+    # against a journal whose newest entry says so.
+    #
+    # [ASK] and [STOP] count as decisions here deliberately. Both mean the task
+    # is parked on a human, and reviewing something a human has been asked
+    # about is how this factory would end up answering its own questions.
+    last="$(last_verdict "$j" "$VERDICTS")"
+    [ "$last" = "[READY" ] || continue
+
+    # Keyed on how many times QA has passed it, not on the task number. The
+    # task goes back, the worker fixes it, QA passes it again — and that is a
+    # new thing to review. A marker keyed on the number alone would review each
+    # task once in its life and ignore every later cycle in silence.
+    n=$(grep -cE '^[[:space:]]*\[READY\]' "$j" | head -1); n="${n:-0}"
+    tried "$repo" "review-$num-ready$n" && continue
+
+    log "$num: QA passed it — the tech lead is reviewing it"
+    ( cd "$repo" && ./techlead.sh --review "$num" ) 2>&1 | sed "s/^/  [review $num] /"
+    rc=${PIPESTATUS[0]}
+    case "$rc" in
+      0) log "$num: the tech lead approves it" ;;
+      3) log "$num: sent back — its verdict is in review/$num.md" ;;
+      4) log "$num: the tech lead cannot settle this — it is a human's now" ;;
+      *) log "$num: the review exited $rc — see spec/techlead-review-$num.log" ;;
+    esac
+    return 0
+  done
+  return 1
+}
+
+# Land what the tech lead has approved — but only if factory.conf delegates it.
+#
+# WHY THIS REFUSES WHILE TRUNK IS main
+# The bare remote has a pre-receive hook forbidding `delivery` from pushing
+# refs/heads/main, and this loop runs as delivery. The hook is not enough on
+# its own: merge-story.sh finishes with a local `git update-ref
+# refs/heads/$TRUNK`, and a ref written in the repository is never offered to a
+# pre-receive hook, which only ever sees a push. So with TRUNK unset or set to
+# main, delegating the merge would have delivery write main directly — delivery
+# landing and accepting its own work, which is constitution.md invariant 2, and
+# it would do it past a guard that looks like it is covering exactly this.
+#
+# TRUNK pointing at an integration branch is the configuration this was built
+# for: a green story becomes visible to every later story at once, and main
+# stays whatever a human blessed. Anything else waits for the human.
+#
+# merge-story.sh refuses the same pair itself, and that is not redundant: this
+# one keeps the combination out of the log and out of the `tried` markers, that
+# one holds even when a human runs the script by hand with no dispatcher
+# anywhere. Neither is the other's backstop.
+merge_ready() {                     # merge_ready <project-dir> -> 0 if it ran one
+  local repo="$1" by raw trunk why j num last slug brief d t tnum n pending rc
+
+  by="$(conf_val "$repo" MERGE_BY)"
+  case "$by" in
+    ''|human)  return 1 ;;          # the default, and what this loop did before
+    techlead)  ;;
+    *) log "$repo: MERGE_BY is '$by', which is neither human nor techlead" \
+           "— reading it as human and merging nothing"
+       return 1 ;;
+  esac
+
+  raw="$(conf_val "$repo" TRUNK)"
+  trunk="${raw:-main}"
+  if [ "$trunk" = main ]; then
+    why="TRUNK=main"; [ -n "$raw" ] || why="no TRUNK set, which means main"
+    log "$repo: REFUSING TO MERGE — MERGE_BY=techlead with $why." \
+        "merge-story.sh lands the trunk with a local 'git update-ref', which the" \
+        "remote's pre-receive hook never sees, so the hook that stops delivery" \
+        "pushing refs/heads/main cannot stop delivery writing it. Delegating the" \
+        "merge here would have delivery land and accept its own work on main." \
+        "Point TRUNK at an integration branch, or leave MERGE_BY=human."
+    return 1
+  fi
+
+  # A task the tech lead approved that is not on its story branch yet.
+  for j in "$repo"/review/[0-9]*.md; do
+    [ -f "$j" ] || continue
+    num="$(basename "$j" .md)"
+    busy_task "$num" && continue
+
+    # "Already merged" is read from the journal and from git below, never from
+    # logs/tasks/ in this checkout. A task's log is committed on the task's own
+    # branch and this checkout sits on the trunk, so the file is not there to
+    # read — merge-task.sh found that out by silently skipping its own stamp,
+    # and appends [MERGED] to the project's journal for exactly this reason.
+    grep -qE '^[[:space:]]*\[MERGED\]' "$j" 2>/dev/null && continue
+
+    # [APPROVE] or [PREFERENCE], and only as the newest thing the tech lead said.
+    #
+    # [PREFERENCE] MUST land. It reads like a reviewer asking for a change it
+    # could not justify, and treating that as a soft block is the intuitive
+    # call — but it breaks the mechanism one level down. grade-review.py
+    # rewrites a [REWORK] that cannot name a file, a line and a consequence
+    # INTO a [PREFERENCE]. If a preference stops the merge then that rewrite
+    # takes nothing away: the tech lead still blocks on taste, by one extra
+    # step, and the downgrade is decoration.
+    #
+    # So a preference is recorded, reaches nobody's queue, and does not hold
+    # the work. board.py and merge-task.sh already read the two as one green;
+    # this is the third place agreeing rather than the odd one out.
+    last="$(last_verdict "$j" "$LEAD_VERDICTS")"
+    case "$last" in
+      '[APPROVE'|'[PREFERENCE') ;;
+      *) continue ;;
+    esac
+
+    brief="$(find "$repo/tasks" -name "$num-*.md" -print -quit 2>/dev/null)"
+    [ -n "$brief" ] || continue
+    slug="$(sed -n 's/^story: *//p' "$brief" | head -1)"
+    [ -n "$slug" ] || continue
+    git -C "$repo" merge-base --is-ancestor \
+        "feature/CARD-$num" "story/$slug" 2>/dev/null && continue
+
+    tried "$repo" "merge-task-$num" && continue
+    log "$num: approved — the tech lead is landing it on story/$slug"
+    ( cd "$repo" && ./merge-task.sh "$num" ) 2>&1 | sed "s/^/  [merge $num] /"
+    rc=${PIPESTATUS[0]}
+    [ "$rc" -eq 0 ] || log "$num: merge-task.sh exited $rc — nothing landed"
+    return 0
+  done
+
+  # A story every one of whose tasks has landed on it.
+  for d in "$repo"/tasks/*/; do
+    [ -d "$d" ] || continue
+    slug="$(basename "$d")"
+    git -C "$repo" rev-parse --verify -q "story/$slug" >/dev/null 2>&1 || continue
+
+    # Already on the trunk? Then merge-story.sh would fail with "not ahead of
+    # $trunk — nothing to merge" on this and every later sweep, and the marker
+    # would be spent on a story that had in fact shipped.
+    git -C "$repo" merge-base --is-ancestor "story/$slug" "$trunk" 2>/dev/null && continue
+
+    # EVERY task, not any: merge-story.sh refuses a story with an unfinished
+    # task, and it is right to. Counting here keeps that refusal out of the log
+    # on every sweep of a story that is simply still being worked on.
+    n=0; pending=0
+    for t in "$d"*.md; do
+      [ -f "$t" ] || continue
+      tnum="$(basename "$t" | cut -d- -f1)"
+      n=$((n + 1))
+      grep -qE '^[[:space:]]*\[MERGED\]' "$repo/review/$tnum.md" 2>/dev/null ||
+        pending=$((pending + 1))
+    done
+    if [ "$n" -eq 0 ] || [ "$pending" -gt 0 ]; then continue; fi
+
+    tried "$repo" "merge-story-$slug" && continue
+    log "$slug: all $n task(s) landed — the tech lead is taking the story to $trunk"
+    ( cd "$repo" && ./merge-story.sh "$slug" ) 2>&1 | sed "s/^/  [merge $slug] /"
+    rc=${PIPESTATUS[0]}
+    [ "$rc" -eq 0 ] || log "$slug: merge-story.sh exited $rc — $trunk is unchanged"
+    return 0
+  done
+  return 1
+}
+
 # The story roles are NOT run from here. This dispatcher is `delivery`, and
 # product and qa-lead write requirements/ and tasks/, which belong to
 # `product` — delivery cannot write there, cannot sudo to product, and is not
@@ -172,6 +425,15 @@ sweep() {
   local repo num
   for repo in "$ROOT"/*/ "$FACTORY"; do
     [ -f "$repo/factory.conf" ] || continue
+
+    # Finish what is in flight before starting anything new. A task QA has
+    # passed is the one thing here nobody else will move — the same reason
+    # dispatch-spec.sh puts the story stuck between product and qa-lead ahead
+    # of judging anything fresh. Starting first instead grows a pile of
+    # QA-passed tasks nothing reviews while the queue drains.
+    review_one "$repo" && return 0
+    merge_ready "$repo" && return 0
+
     while read -r num; do
       [ -n "$num" ] || continue
       busy_task "$num" && continue

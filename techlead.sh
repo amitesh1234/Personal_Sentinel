@@ -57,7 +57,35 @@ if [ "$MODE" = "--review" ]; then
   RJOURNAL="review/$NUM.md"
   RLOG="spec/techlead-review-$NUM.log"
   CRIT="review/criteria-$ST.md"
-  TRUNK_REF="${TRUNK:-main}"
+
+  # A task's work is its feature branch measured against its STORY branch, not
+  # against the trunk.
+  #
+  # This said `git diff ${TRUNK:-main}...HEAD`, and the review runs in the
+  # project checkout, which sits on the trunk — so HEAD *was* the trunk and the
+  # diff was empty. The reviewer was handed no code whatsoever. It still found a
+  # real missing assertion on task 0004, because the criteria and the test file
+  # are readable on their own, but [REWORK] names a defect in the
+  # implementation and could therefore never honestly fire. Half the role was
+  # theatre.
+  #
+  # Three dots against the story branch is what the branch ADDED, which is the
+  # question a reviewer is answering. It is non-empty exactly while the task is
+  # between QA and its merge, which is where this review belongs.
+  DIFF_REF="story/$ST...feature/CARD-$NUM"
+  if ! git rev-parse --verify -q "feature/CARD-$NUM" >/dev/null 2>&1; then
+    echo "FAIL: no feature/CARD-$NUM — nothing to review" >&2; exit 1
+  fi
+  DIFF_STAT="$(git diff --stat "$DIFF_REF" 2>/dev/null)"
+  if [ -z "$DIFF_STAT" ]; then
+    # Refuse rather than ask a reviewer to judge nothing. A reviewer handed an
+    # empty diff either approves blindly or invents a finding, and both are
+    # worse than saying the task is not in a reviewable state.
+    echo "FAIL: $DIFF_REF is empty — feature/CARD-$NUM adds nothing to" >&2
+    echo "      story/$ST. Either the work has not started, or it has already" >&2
+    echo "      merged and there is nothing left to review." >&2
+    exit 1
+  fi
 
   grep -qE '^[[:space:]]*\[READY\]' "$RJOURNAL" 2>/dev/null || {
     echo "FAIL: $NUM has no [READY] from QA — not ready for review" >&2; exit 1; }
@@ -104,7 +132,12 @@ $(python3 scripts/list-criteria.py "$ST" 2>/dev/null)
 The brief above lists the ids THIS task claims. Review only those; the rest
 belong to sibling tasks.
 
-The diff to read:  git diff $TRUNK_REF...HEAD
+The diff to read — this is what this task ADDED to its story, and it is the
+only code you are judging:
+
+  git diff $DIFF_REF
+
+$DIFF_STAT
 
 QA's review of it:
 $(cat "$RJOURNAL")
