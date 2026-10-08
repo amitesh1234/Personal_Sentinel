@@ -832,7 +832,17 @@ def _derive_assignee(
 
     Everything else is ``delivery``: the work is not finished.
     """
-    if status in ("review", "blocked") or (verdict or "").startswith(_SCOPE_PREFIX):
+    # `approved` belongs here, and leaving it out was a straight regression.
+    # Before the tech lead existed, [APPROVE] was not a verdict this module
+    # recognised, so the last verdict was the [READY] above it, the status was
+    # `review`, and this returned "human" — the card sat in the board's "On
+    # your desk". Teaching _VERDICT the new words moved it to `approved`,
+    # which this had never heard of, so it fell through to the qa branch: the
+    # desk that had just passed it got it back, and claim() would re-dispatch
+    # it to QA. A status strictly LATER in the pipeline than `review` cannot
+    # be assigned earlier than `review` is.
+    if status in ("review", "approved", "blocked") or (verdict or "").startswith(
+            _SCOPE_PREFIX):
         return "human"
     checks_are_green = bool(commits) and status not in ("defect", "merged")
     if on_a_branch and checks_are_green:

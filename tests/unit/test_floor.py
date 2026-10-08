@@ -1536,3 +1536,82 @@ def test_no_counted_value_can_come_out_empty() -> None:
             continue
         if "grep -c" in line:
             assert ":-0}" in line or "_defects" in line, f"uncounted default: {line.strip()[:70]}"
+
+
+# --- the status vocabulary, and everything that reads it ------------------
+#: The outcome ids the installed app styles and counts. `scripts/` is the
+#: machine and not ours to extend, so a sixth id renders grey and is counted by
+#: nothing — the whole reason the tech lead's five verdicts reuse these.
+HOP_OUTCOMES = {"defect", "ready", "asked", "scope", "holding"}
+
+
+def _derived_statuses() -> set[str]:
+    """Every status board._derive_status can return, read from its own source.
+
+    Read rather than listed, because a list here would be one more place to
+    forget. `approved` was added to the derivation and to two of its consumers,
+    and the ones it missed drew a fully reviewed task as "not started, nobody
+    has it" — the tech lead's whole output, invisible.
+    """
+    import inspect
+
+    from factory import board
+    return set(re.findall(r'return "(\w+)"', inspect.getsource(board._derive_status)))
+
+
+def test_every_derivable_status_is_known_to_every_consumer() -> None:
+    """One vocabulary, five tables, no single definition — so adding the sixth
+    word reached two of them. This is the check that was missing."""
+    statuses = _derived_statuses()
+    assert "approved" in statuses, "read the wrong function"
+    from factory.floor import IN_FLIGHT, NEXT_ACTION
+
+    for name, table in (("DISPLAY", DISPLAY), ("ISSUE_STATUS", ISSUE_STATUS),
+                        ("NEXT_ACTION", NEXT_ACTION)):
+        assert statuses <= set(table), f"{name} is missing {sorted(statuses - set(table))}"
+    # IN_FLIGHT is a subset by design — a status may legitimately not be a
+    # status where the loop is running. It may not contain a word nothing
+    # derives, which would be a silent typo.
+    assert IN_FLIGHT <= statuses, f"IN_FLIGHT holds {sorted(IN_FLIGHT - statuses)}"
+
+    # The board's own list, which both sorts the cards and filters the tally
+    # chips. A status missing from it is counted by the server and shown by
+    # neither — and indexOf() returns -1, which sorts it above `blocked`.
+    html = (REPO / "ui" / "index.html").read_text(encoding="utf-8")
+    order = set(re.findall(
+        r'"([a-z]+)"', re.search(r"const ORDER = \[(.*?)\]", html, re.DOTALL).group(1)))
+    body = re.search(r"const LABEL = \{(.*?)\n\};", html, re.DOTALL).group(1)
+    # Comments stripped first: the prose in there names statuses too, and a
+    # test that counts a word in a comment as a label passes on documentation.
+    body = re.sub(r"//[^\n]*", "", body)
+    labels = set(re.findall(r"(\w+):", body))
+    assert statuses <= order, f"ui ORDER is missing {sorted(statuses - order)}"
+    assert statuses <= labels, f"ui LABEL is missing {sorted(statuses - labels)}"
+
+
+def test_every_verdict_ends_a_hop() -> None:
+    """A verdict the hop list does not know leaves the hop `still holding it`:
+    a task sent back three times summarised as "passed review", 0 defects."""
+    from factory.api import _OUTCOME
+    from factory.board import _VERDICT
+
+    kinds = set(re.findall(r"[A-Z][A-Z-]+", _VERDICT.pattern))
+    assert {"REWORK", "WEAK-TEST", "SPLIT-WRONG", "APPROVE", "PREFERENCE"} <= kinds
+    assert kinds <= set(_OUTCOME), f"_OUTCOME is missing {sorted(kinds - set(_OUTCOME))}"
+    for kind, (outcome, label) in _OUTCOME.items():
+        assert outcome in HOP_OUTCOMES, f"{kind} renders as an unstyled, uncounted {outcome}"
+        assert label, kind
+
+
+def test_every_desk_has_a_name_on_a_card() -> None:
+    """`board.assign()` validates nothing, so any desk id can reach _owner. A
+    desk missing from ASSIGNEE serves `assignee: null` — a card the journal
+    says the tech lead holds, shown as held by nobody."""
+    from factory.api import _DESK_LABEL, CREW
+    from factory.floor import ASSIGNEE
+
+    for desk in CREW:
+        assert desk["id"] in ASSIGNEE, f"no desk entry for {desk['id']}"
+        assert ASSIGNEE[desk["id"]]["label"] == _DESK_LABEL[desk["id"]], (
+            f"{desk['id']} is called two things in two files"
+        )

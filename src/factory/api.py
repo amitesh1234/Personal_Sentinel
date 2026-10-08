@@ -1345,11 +1345,38 @@ def thread(repo: Path, card: str) -> list[dict[str, Any]]:
 
 #: How a hop ended. The verdict a hop closes on is the only thing that says
 #: what happened while it held the task.
+#:
+#: The tech lead's five verdicts belong here, and without them a hop that ended
+#: in a [REWORK] kept `holding`/"still holding it" — so the office summarised a
+#: task sent back three times as "4 hand-offs · passed review", with 0 defects,
+#: reading the [READY] above the send-backs. The reviewer did its job and the
+#: screen reported the opposite.
+#:
+#: The first element is NOT free text. It is written out as a CSS class
+#: (`.fx-hop.defect`, `.fx-step-out.ready`) and counted by name in the installed
+#: app — `hops.filter(h => h.outcome === "defect").length` is the defect count,
+#: `hops.some(h => h.outcome === "ready")` is what makes the summary say
+#: "passed review" — and that app lives under scripts/, which is the machine and
+#: not ours to extend. A sixth id would render grey and count as nothing. So the
+#: five reuse the two existing ids and carry the distinction in the LABEL, which
+#: is the same trade board._derive_status makes when all three send-backs derive
+#: `defect`: one colour, three sentences.
 _OUTCOME = {
     "DEFECT": ("defect", "sent back"),
     "READY": ("ready", "passed review"),
     "CLARIFY": ("asked", "asked a question"),
     "SCOPE": ("scope", "out of scope"),
+    # Named ends, because the three go to three different desks and a hop list
+    # whose whole purpose is to be readable unread must say which.
+    "REWORK": ("defect", "sent back to the worker"),
+    "WEAK-TEST": ("defect", "sent back to QA"),
+    "SPLIT-WRONG": ("defect", "sent back to the split"),
+    # Approved, and the hop really did pass review — the lead read the diff.
+    # PREFERENCE is an approval with a note the lead could not tie to a file, a
+    # line and a consequence: recorded, and explicitly not a blocker. Flattening
+    # it to plain "approved" would lose the one thing it exists to say.
+    "APPROVE": ("ready", "approved"),
+    "PREFERENCE": ("ready", "approved, with a preference noted"),
 }
 
 #: Desk id -> what to call it on screen. Same names as the office.

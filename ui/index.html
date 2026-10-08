@@ -196,10 +196,35 @@ async function post(url, body) {
   return j;
 }
 
-const ORDER = ["blocked", "review", "defect", "working", "draft", "merged"];
+// Every status the factory can derive, most urgent first. This array is the
+// board's whole opinion about status: it orders the cards inside a story, it
+// filters the tally chips, and anything missing from it is counted by the
+// server and shown by neither.
+//
+// `approved`, `landed` and `queued` were all absent. Two consequences, and the
+// second is the dangerous one: the chips stopped summing to the board, and
+// indexOf() returned -1 for them, which is lower than index 0 and therefore
+// sorts them AHEAD of everything real — so reviewed cards led every story and
+// pushed "blocked — needs you" down the page. The one card that needed a person
+// was the hardest one to find, on a page whose only job is to find it.
+//
+// `approved` and `landed` sit above `review`: nothing moves on either until
+// someone merges it, which outranks work that is still underway. `queued` sits
+// below `working` — it is work that has not begun.
+//
+// This list must hold EVERY status board._derive_status can return;
+// test_floor.py reads both and fails on a mismatch, and
+// knowledge/terms/task-status.md names the other consumers.
+const ORDER = ["blocked", "approved", "landed", "review", "defect", "working",
+               "queued", "draft", "merged"];
 const LABEL = {
-  blocked: "blocked — needs you", review: "with QA", defect: "defect, back to worker",
-  working: "in progress", draft: "not started", merged: "merged",
+  // `defect` is also what the tech lead's [WEAK-TEST] (back to the QA worker)
+  // and [SPLIT-WRONG] (back to the split) derive, so "back to worker" named the
+  // wrong desk on two of the four verdicts that reach this word.
+  blocked: "blocked — needs you", review: "with QA", defect: "sent back",
+  approved: "approved, ready to merge", landed: "merged into its story",
+  working: "in progress", queued: "queued for a worker",
+  draft: "not started", merged: "merged",
 };
 
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) =>
@@ -243,8 +268,14 @@ function render(s) {
   const counts = s.counts || {};
   document.getElementById("tally").innerHTML = ORDER
     .filter((k) => counts[k])
+    // The lamp must agree with the card's, which the server sets from
+    // api.ANDON. `approved` is amber there, so it is amber here; `landed` and
+    // the rest are absent there and fall to "off", which is no lamp. A chip
+    // and a card showing different colours for one status is the board
+    // disagreeing with itself about the same task.
     .map((k) => `<span class="chip"><span class="lamp ${
-      { blocked: "red", review: "amber", defect: "amber", working: "green" }[k] || ""
+      { blocked: "red", review: "amber", defect: "amber", approved: "amber",
+        working: "green" }[k] || ""
     }"></span>${esc(LABEL[k])} <b>${counts[k]}</b></span>`)
     .join("") || `<span class="chip">no tasks yet</span>`;
 

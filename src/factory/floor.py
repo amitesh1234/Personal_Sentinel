@@ -33,6 +33,13 @@ PROJECT = {"id": "factory", "key": "FAC", "name": "Factory"}
 
 #: The factory's status vocabulary -> the app's displayState.
 #:
+#: Four of this module's tables are keyed on that vocabulary and none of them
+#: defines it; board._derive_status does. When `approved` was minted there it
+#: was added to api.ANDON and api.DEPARTMENT and to nothing else — so every
+#: table here still called a fully reviewed task "not started, nobody has it".
+#: The vocabulary and the full list of things that read it live in
+#: knowledge/terms/task-status.md. Add a status, walk that list.
+#:
 #: Every value here must be a key of the app's sprite table
 #: (idle / working / verifying / blocked / stopping / failed). It indexes that
 #: table directly, so a value outside the set is not a cosmetic mismatch — it
@@ -44,6 +51,18 @@ DISPLAY = {
     "working": "working",
     "defect": "working",
     "review": "verifying",
+    # Nobody is at a keyboard on an approved task: QA has finished, the tech
+    # lead has read the diff, and the only move left is a merge. Same answer as
+    # `landed` and `merged`, because this sprite says whether work is HAPPENING,
+    # not whether the card is done. `verifying` would light QA's desk as though
+    # the review were still running, which is the confusion the tech lead was
+    # added to end.
+    #
+    # Spelled out even though `_cards` already defaults to "idle": the default
+    # is a guess that happened to be right, and the next status added will not
+    # be so lucky. A decision in the table is checkable; a decision in a
+    # `.get()` fallback is invisible.
+    "approved": "idle",
     "blocked": "blocked",
     "merged": "idle",
 }
@@ -56,6 +75,20 @@ ISSUE_STATUS = {
     "defect": "working",
     "review": "review",
     "landed": "review",
+    # The app has no word between `review` and `completed`, so `approved` lands
+    # on the same one `landed` does: past the work, not yet off your plate.
+    #
+    # NOT `completed`. That word is load-bearing in three places — `_attention`
+    # skips completed cards, `_card_acceptance` calls their requirements
+    # `passing`, and the app greys them out — so an approved task would have
+    # dropped off the attention list and claimed its acceptance tests passed
+    # while nothing had been merged anywhere.
+    #
+    # Missing from here, `_cards`' `.get(..., "draft")` called a fully reviewed
+    # task a draft: no branch (`_cards` nulls it for drafts), `pending`
+    # acceptance, and "not started" on the chip. That is the whole of the
+    # "nobody has it" bug.
+    "approved": "review",
     "blocked": "stopped",
     "merged": "completed",
 }
@@ -103,18 +136,57 @@ NEXT_ACTION = {
     "draft": ("start", "Start", "Nothing has begun. This queues it for the worker."),
     "queued": (None, None, "Queued. The orchestrator picks it up; nothing for you until it does."),
     "working": (None, None, "The worker has it. Nothing for you until it stops or asks."),
-    "defect": (None, None, "QA sent it back. Back with the worker."),
+    # Four verdicts derive `defect` and they do NOT share a desk: [DEFECT] is
+    # QA sending it to the worker, [REWORK] is the tech lead sending it to the
+    # worker, [WEAK-TEST] is the tech lead sending it to the QA worker, and
+    # [SPLIT-WRONG] sends the split itself back. This sentence used to read
+    # "QA sent it back. Back with the worker.", which is a false statement of
+    # fact on three of the four — it names the wrong desk on both ends of a
+    # [WEAK-TEST]. Sharing a colour with `defect` is defensible; sharing a
+    # sentence that points at the wrong person is not, so the sentence now says
+    # only what is true of all four. Which desk it actually is cannot be said
+    # from here: see _next_step.
+    "defect": (None, None, "Sent back with findings. An agent has it, not you."),
     "review": (None, None, "With QA. It comes back to you as [READY] or [DEFECT]."),
     "landed": (None, None,
                "Merged into its story branch. Waiting on you to take the story to main."),
+    # No button, and that is not an oversight: the app wires exactly two verbs,
+    # `start` and `answer`, and DISABLES the button for anything else
+    # (install-office-app.py: `if (c.nextAction !== "answer") go.disabled`). A
+    # "merge" action here would render a dead control on the one card whose
+    # whole point is that it is ready to move.
+    #
+    # Who merges depends on factory.conf: MERGE_BY=techlead lets the dispatcher
+    # land it on the story branch, otherwise you do. The sentence names both
+    # rather than picking one, because this module cannot see that setting and
+    # guessing it is how a board starts lying.
+    "approved": (None, None,
+                 ("QA passed it and the tech lead approved the code. Next it lands on its "
+                  "story branch — the dispatcher if factory.conf delegates merges, else you.")),
     "blocked": ("answer", "Answer", "Stopped and waiting on you."),
     "merged": (None, None, "Merged."),
 }
 
 #: assignee id -> how the app names the desk.
+#:
+#: Every desk in api.CREW needs a row here, not just the three that were built
+#: first. `board.assign()` validates nothing — it appends `[ASSIGN] <whatever>`
+#: to the journal and writes it to the index — and techlead.sh already journals
+#: `[ASSIGN] techlead`. A desk missing from this table makes `_owner` return
+#: None, which the app renders as `assignee: null`: the card shows nobody
+#: holding it while the journal beside it names the tech lead on the line above.
+#: Exactly the bug `_desk`'s docstring describes, one desk further along.
+#:
+#: Labels are api._DESK_LABEL's, letter for letter. The two cannot be imported
+#: from one another — api imports floor — so this is the same deliberate
+#: duplication CAPABILITIES carries, and the same obligation: change one, change
+#: both, or the hop list and the card call the same desk two names.
 ASSIGNEE: dict[str, dict[str, Any]] = {
     "work": {"kind": "agent", "label": "Tech worker", "role": "work"},
     "qa-exec": {"kind": "agent", "label": "QA worker", "role": "qa-exec"},
+    "techlead": {"kind": "agent", "label": "Tech lead", "role": "techlead"},
+    "spec": {"kind": "agent", "label": "Product", "role": "spec"},
+    "qa-design": {"kind": "agent", "label": "QA lead", "role": "qa-design"},
     "human": {"kind": "human", "label": "You", "role": None},
 }
 
@@ -296,10 +368,26 @@ def _next_step(status: str, cycles: int, cap: int) -> dict[str, Any]:
     A task sent back by QA is still `working` to the app. Saying which cycle
     it is on is the only place the count of arguments-so-far appears at all,
     and it is the number that decides when this lands on a human.
+
+    It cannot name the desk the task went back to, and does not try. Four
+    verdicts derive `defect` and they point at three different desks, but the
+    only inputs here are the status and the cycle count: the task rows come out
+    of the SQLite index, whose `tasks` table has no verdict column —
+    `board._review_state` reads the verdict, derives the status from it and
+    drops it. So "QA sent it back", which this said on every one of them, was
+    wrong on three. See the module docstring's rule: where the factory does not
+    know something, say less.
     """
     action, label, why = NEXT_ACTION.get(status, (None, None, ""))
     if status == "defect" and cycles:
-        why = f"QA sent it back — cycle {cycles} of {cap}. At {cap} it comes to you."
+        # `cycles` is QA's clock specifically — board._review_state counts
+        # `[DEFECT` lines and nothing else, while techlead.sh counts its own
+        # sends-back separately and greps for REWORK/WEAK-TEST/SPLIT-WRONG. A
+        # task with one QA defect and one [REWORK] reads "cycle 1 of 3" here,
+        # which is true of the number shown and would be a lie if this
+        # sentence claimed it covered every send-back. Hence "QA defect
+        # cycle": the count is named for the thing that is actually counted.
+        why = f"Sent back — QA defect cycle {cycles} of {cap}. At {cap} it comes to you."
     return {"nextAction": action, "nextLabel": label, "nextWhy": why}
 
 
@@ -317,7 +405,16 @@ def _owner(status: str, desk: str) -> dict[str, Any] | None:
     button — so this asks it rather than keeping a second list in step.
     """
     action, _, _ = NEXT_ACTION.get(status, (None, None, ""))
-    if action or status in ("landed", "merged"):
+    # `approved` joins landed and merged: the three statuses with no button
+    # whose next move is still a person's. An approved task has nobody working
+    # on it — QA is done, the tech lead is done — so leaving it on the worker's
+    # desk reproduces the exact complaint in this docstring: "Tech worker ·
+    # idle" on a card whose only remaining move is a merge, and merging is the
+    # human's by constitution (invariant 2). Where factory.conf sets
+    # MERGE_BY=techlead the dispatcher lands it instead, and this will have said
+    # "You" for the minutes in between — an over-report of one card, against an
+    # under-report that hid every approved card from the attention list.
+    if action or status in ("landed", "merged", "approved"):
         return ASSIGNEE["human"]
     return ASSIGNEE.get(desk)
 
@@ -327,6 +424,19 @@ def _card_acceptance(card: dict[str, Any], reqs_tested: dict[str, bool]) -> list
 
     `pending` rather than `failing` while a card is still draft or submitted —
     a test that has not been run yet has not failed.
+
+    The statuses here are the APP's, not the factory's, which is why `approved`
+    does not appear in the tuple and must not be added to it: ISSUE_STATUS maps
+    approved -> `review`, so an approved card is already on the started side of
+    this line, which is the right answer — the oracle has run on it, repeatedly.
+    While approved was missing from ISSUE_STATUS it fell to `draft` and every
+    requirement on a fully reviewed card read `pending`, i.e. "not run yet".
+
+    It therefore reads `failing` until the card merges, the same as `review`.
+    That is this module's existing coarseness, not a new claim: `_requirements`
+    defines passing as "the test exists and every claiming card has merged",
+    and nothing short of a merge is allowed to assert a requirement is met.
+    Naming the right desk is this card's job; redefining passing is not.
     """
     started = card["status"] not in ("draft", "submitted")
     out = []
@@ -625,6 +735,12 @@ def _max_iter(repo: Path) -> int | None:
 #: Statuses where a round log describes what is happening rather than what
 #: happened. The log is append-only and outlives the work, so a merged task
 #: went on reporting the gate it failed on three rounds before it went green.
+#:
+#: `approved` is deliberately absent, which is a decision and not the oversight
+#: that put it out of the other four tables. The loop has stopped by the time a
+#: tech lead approves anything, so "round 4 of 5, gate 5 acceptance tests"
+#: beside an approved card describes work that finished before the review
+#: started — the same stale read `merged` and `landed` are kept out for.
 IN_FLIGHT = frozenset({"queued", "working", "defect", "review"})
 
 
