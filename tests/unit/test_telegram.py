@@ -8,13 +8,17 @@ from typing import Any
 import pytest
 
 from factory import projects
+from factory.api import question_id
 from factory.telegram import (
+    DISPATCHERS,
     ICON_COLOURS,
     MAX_MESSAGE,
     MENU_MARKUP,
     NAME_PROMPT,
     Bot,
+    project_tally,
     read_conf,
+    story_tally,
 )
 
 REPO = Path(__file__).resolve().parents[2]
@@ -509,3 +513,528 @@ def test_a_task_with_no_story_is_shown_not_hidden(repo: Path) -> None:
     detail = bot.cmd_task(proj, "0042")
     assert "Lost task" in detail
     assert "no requirements file" in detail
+
+
+# --- product's questions ---------------------------------------------------
+def _asks(project: Path, slug: str,
+          pairs: list[tuple[str, str, str]]) -> list[str]:
+    """Write a product journal the way product.sh writes one; return the ids.
+
+    Three lines per question, in product's own shape: the technical scope as
+    prose, the `[CLARIFY]` for the record, the `[ASK]` a person reads.
+    """
+    body = ["[ASSIGN] spec round=1 :: product is hardening the ask"]
+    ids = []
+    for scope, clarify, ask in pairs:
+        body += [scope, f"[CLARIFY] product :: {clarify}", f"[ASK] {ask}"]
+        ids.append(question_id(clarify))
+    out = project / "review"
+    out.mkdir(parents=True, exist_ok=True)
+    (out / f"product-{slug}.md").write_text("\n".join(body) + "\n", encoding="utf-8")
+    return ids
+
+
+#: One question's three lines, as product writes them about a real file.
+CACHE = [
+    (
+        ("The cache key is undecided. `search.py:49` does not strip, so a "
+         "padded term is a different search."),
+        "Is the cache key the case-folded term or the term exactly as given?",
+        ("If someone searches cat and then CAT, should the second one come back "
+         "from the cache? I'd assume yes for capitalisation only."),
+    ),
+    (
+        ("No size is named. An unbounded cache grows with every distinct term "
+         "ever searched, which on a long-running process is a leak."),
+        "How many distinct queries may the cache hold, and which is discarded?",
+        ("Is there a limit on how many past queries we remember? I'd assume a "
+         "configurable one, dropping the least recently used."),
+    ),
+]
+
+
+def _ask_project(bot: Bot, slug: str = "cache-search-results") -> tuple[Path, list[str]]:
+    proj = bot.projects()[0]
+    (Path(proj["path"]) / "inbox").mkdir(exist_ok=True)
+    (Path(proj["path"]) / "inbox" / f"{slug}.md").write_text(
+        f"# Ask — {slug}\n\nMake repeated searches fast.\n", encoding="utf-8"
+    )
+    return Path(proj["path"]), _asks(Path(proj["path"]), slug, CACHE)
+
+
+def test_a_story_question_reaches_the_owner_in_plain_language(repo: Path) -> None:
+    """The [ASK] line, not the prose above it.
+
+    The prose names files and REQ-IDs and is written for whoever edits the code.
+    On a phone it is the wall of text that makes a question go unanswered.
+    """
+    fake = Fake()
+    bot = _bot(repo, fake)
+    _, ids = _ask_project(bot)
+
+    bot.handle(_msg("/questions"))
+    body = "\n".join(fake.sent())
+    assert "If someone searches cat and then CAT" in body
+    assert "search.py:49" not in body, "the technical scope reached the chat"
+    for qid in ids:
+        assert qid in body, "a question with no id cannot be answered"
+
+
+def test_the_detail_is_one_command_away(repo: Path) -> None:
+    fake = Fake()
+    bot = _bot(repo, fake)
+    _, ids = _ask_project(bot)
+
+    bot.handle(_msg(f"/why {ids[0]}"))
+    assert "search.py:49" in fake.last(), "the detail is nowhere at all"
+    assert "case-folded term" in fake.last(), "product's own words are lost"
+
+
+def test_answering_a_story_question_settles_only_that_one(repo: Path) -> None:
+    """Product raises a whole round at once, so an answer must name one of them."""
+    fake = Fake()
+    bot = _bot(repo, fake)
+    path, ids = _ask_project(bot)
+
+    bot.handle(_msg(f"/answer {ids[0]} fold the case, nothing else"))
+    answers = (path / "answers" / "cache-search-results.md").read_text()
+    assert "fold the case" in answers
+    assert ids[0] in answers, "the answer is not tied to a question"
+    journal = (path / "review" / "product-cache-search-results.md").read_text()
+    assert f"[ANSWER] q={ids[0]}" in journal, "nothing downstream can tell"
+
+    fake2 = Fake()
+    Bot(repo, bot.conf, fake2).handle(_msg("/questions"))
+    body = "\n".join(fake2.sent())
+    assert ids[0] not in body, "an answered question is still being asked"
+    assert ids[1] in body, "the other question vanished with it"
+
+
+def test_the_confirmation_says_which_question_was_settled(repo: Path) -> None:
+    fake = Fake()
+    bot = _bot(repo, fake)
+    _, ids = _ask_project(bot)
+    bot.handle(_msg(f"/answer {ids[1]} a configurable limit, LRU"))
+    assert "how many past queries" in fake.last(), "which one? unanswerable"
+
+
+def test_a_stranger_cannot_answer_a_question(repo: Path) -> None:
+    """A write behind the whitelist. A bot is reachable by anyone who finds it."""
+    fake = Fake()
+    bot = _bot(repo, fake)
+    path, ids = _ask_project(bot)
+    bot.handle(_msg(f"/answer {ids[0]} whatever I like", user="7"))
+    assert "Not authorised" in fake.last()
+    assert not (path / "answers" / "cache-search-results.md").exists()
+
+
+def test_a_reply_to_one_question_answers_it(repo: Path) -> None:
+    """The id is read back out of the quoted text, so nothing is remembered."""
+    fake = Fake()
+    bot = _bot(repo, fake)
+    path, ids = _ask_project(bot)
+    bot.handle(_msg(f"/why {ids[0]}"))
+    bot.handle(_msg("yes, capitalisation only", reply=fake.sent()[-1]))
+    assert "fold" not in fake.last()
+    answers = (path / "answers" / "cache-search-results.md").read_text()
+    assert "capitalisation only" in answers and ids[0] in answers
+
+
+def test_a_reply_to_the_whole_list_refuses_to_guess(repo: Path) -> None:
+    """Replying to a message holding nine questions cannot say which one.
+
+    Taking the first would file the answer under the wrong question in silence,
+    which is worse than no answer: the worker then builds to it.
+    """
+    fake = Fake()
+    bot = _bot(repo, fake)
+    path, _ = _ask_project(bot)
+    bot.handle(_msg("/questions"))
+    bot.handle(_msg("yes to all of them", reply=fake.sent()[0]))
+    assert "cannot say which one" in fake.last()
+    assert not (path / "answers" / "cache-search-results.md").exists()
+
+
+def test_an_unknown_question_id_is_not_invented(repo: Path) -> None:
+    fake = Fake()
+    _bot(repo, fake).handle(_msg("/answer q0000000 sure"))
+    assert "No open question" in fake.last()
+
+
+def test_a_question_id_is_never_read_as_a_task_number(repo: Path) -> None:
+    """`/answer q1234abc` must not land in answers/CARD-1234.md."""
+    fake = Fake()
+    bot = _bot(repo, fake)
+    path, ids = _ask_project(bot)
+    bot.handle(_msg(f"/answer {ids[0]} yes"))
+    assert not list((path / "answers").glob("CARD-*.md"))
+
+
+def test_a_long_round_of_questions_is_split_not_truncated(repo: Path) -> None:
+    """Truncation would drop the last questions — silently, at MAX_MESSAGE."""
+    fake = Fake()
+    bot = _bot(repo, fake)
+    proj = bot.projects()[0]
+    many = [
+        (f"Scope {n}: src/x.py:{n}",
+         f"Question number {n} about the thing it does",
+         f"Question {n} in plain words. " + "Padding that makes it long. " * 6)
+        for n in range(40)
+    ]
+    ids = _asks(Path(proj["path"]), "big-story", many)
+
+    bot.handle(_msg("/questions"))
+    assert len(fake.sent()) > 1, "forty questions in one message means truncation"
+    body = "\n".join(fake.sent())
+    assert all(len(m) <= MAX_MESSAGE for m in fake.sent())
+    for qid in ids:
+        assert qid in body, "a question was lost between messages"
+
+
+def test_a_numbered_product_journal_is_not_read_as_a_story(repo: Path) -> None:
+    """`review/product-0005.md` is product's journal on a TASK, not a story.
+
+    `api.thread` keys on digits, so asking it for "0005" returns the WORKER's
+    thread out of review/0005.md — somebody else's question, filed under
+    product, with the wrong answer target.
+    """
+    fake = Fake()
+    bot = _bot(repo, fake)
+    proj = Path(bot.projects()[0]["path"])
+    review = proj / "review"
+    review.mkdir(parents=True, exist_ok=True)
+    (review / "product-0005.md").write_text(
+        "[ASSIGN] spec cycle=0 :: product is looking at the question\n"
+        "[CLARIFY] product :: a question product never actually asked\n",
+        encoding="utf-8",
+    )
+    (review / "0005.md").write_text(
+        "[ASSIGN] work cycle=0 :: implementing\n"
+        "[CLARIFY] worker :: should the token be refused twice or once\n"
+        "[ASK] Should a used reset token be refused the second time?\n",
+        encoding="utf-8",
+    )
+    found = bot.questions(bot.projects()[0])
+    assert [q["where"] for q in found] == ["task 0005"]
+    assert found[0]["target"] == "0005", "an answer would go to the wrong file"
+    assert "never actually asked" not in "\n".join(q["ask"] for q in found)
+
+
+# --- progress --------------------------------------------------------------
+def test_progress_uses_the_boards_own_figures(repo: Path) -> None:
+    """One opinion about how far along a story is, and it is the board's."""
+    story = {
+        "slug": "login",
+        "tasks": [{"id": "0001", "status": "merged"}],
+        "progress": {"tasks": 7, "done": 3, "in_flight": 2, "waiting": 1,
+                     "pending": 1, "percent": 42},
+    }
+    assert story_tally(story)["percent"] == 42
+    assert story_tally(story)["tasks"] == 7
+
+
+def test_progress_is_counted_when_the_board_does_not_publish_it() -> None:
+    """A board that does not count yet must not take the message down with it."""
+    story = {
+        "slug": "login",
+        "tasks": [
+            {"id": "0001", "status": "merged"},
+            {"id": "0002", "status": "working"},
+            {"id": "0003", "status": "blocked"},
+            {"id": "0004", "status": "draft"},
+        ],
+    }
+    tally = story_tally(story)
+    assert tally == {"tasks": 4, "done": 1, "in_flight": 1, "waiting": 1,
+                     "pending": 1, "percent": 25}
+
+
+def test_a_status_nobody_taught_the_table_is_pending_not_a_crash() -> None:
+    """Pending under-reports progress; it cannot invent an alarm."""
+    tally = story_tally({"slug": "x", "tasks": [{"id": "1", "status": "sideways"}]})
+    assert tally["pending"] == 1
+
+
+def test_a_rollup_missing_a_key_reads_as_zero() -> None:
+    """Half a contract still renders. A KeyError answers nothing at all."""
+    roll = project_tally({"project_progress": {"tasks": 4, "tasks_done": 1}})
+    assert roll["tasks_done"] == 1
+    assert roll["stories_ready"] == 0
+
+
+def test_a_rollup_is_summed_from_the_stories_when_absent() -> None:
+    data = {"stories": [
+        {"slug": "a", "tasks": [{"id": "1", "status": "merged"}]},
+        {"slug": "b", "tasks": [{"id": "2", "status": "draft"},
+                                {"id": "3", "status": "working"}]},
+    ]}
+    roll = project_tally(data)
+    assert roll["stories"] == 2
+    assert roll["stories_done"] == 1
+    assert roll["stories_active"] == 1
+    assert roll["tasks"] == 3 and roll["tasks_done"] == 1
+    assert roll["percent"] == 33
+
+
+def test_an_empty_story_is_not_a_finished_one() -> None:
+    """`done == tasks` is vacuously true of a story nobody has split yet."""
+    roll = project_tally({"stories": [{"slug": "a", "tasks": []}]})
+    assert roll["stories_done"] == 0
+    assert roll["percent"] == 0
+
+
+def test_progress_shows_a_project_and_then_one_story(repo: Path) -> None:
+    fake = Fake()
+    bot = _bot(repo, fake)
+    proj = bot.projects()[0]
+    base = Path(proj["path"])
+    (base / "requirements").mkdir(exist_ok=True)
+    (base / "requirements" / "login.md").write_text(
+        "---\ntype: Story\ntitle: Login\n---\n\n# Story: Login\n\n"
+        "## Requirements\n\n**REQ-007** — WHEN a token is reused THE SYSTEM "
+        "SHALL refuse it\n",
+        encoding="utf-8",
+    )
+    (base / "tasks" / "login").mkdir(parents=True, exist_ok=True)
+    (base / "tasks" / "login" / "0007-reset-token.md").write_text(
+        '---\ntask: "0007"\nstory: login\ntitle: Reset token\n'
+        "claims: [REQ-007]\nfiles: [src/x.py]\ntier: 1\ndepends_on: []\n---\n",
+        encoding="utf-8",
+    )
+    bot.handle(_msg(f"/progress {proj['key']}"))
+    assert "login" in fake.last()
+    assert "0 of 1 task" in fake.last()
+
+    bot.handle(_msg("/progress login"))
+    assert "0007" in fake.last(), "the story's own tasks are not listed"
+    assert "not started" in fake.last()
+
+
+def test_an_ask_with_no_story_yet_is_still_reported(repo: Path) -> None:
+    """A project in its first days has no stories and is not empty."""
+    fake = Fake()
+    bot = _bot(repo, fake)
+    _ask_project(bot)
+    bot.handle(_msg(f"/progress {bot.projects()[0]['key']}"))
+    assert "Not a story yet" in fake.last()
+    assert "cache-search-results" in fake.last()
+    assert "2 questions for you" in fake.last()
+
+
+def test_a_story_slug_finds_its_own_project(repo: Path) -> None:
+    """The owner types a slug, not a project. Demanding both is friction."""
+    fake = Fake()
+    bot = _bot(repo, fake)
+    other = bot.projects()[1]
+    (Path(other["path"]) / "requirements" / "payments.md").write_text(
+        "---\ntype: Story\ntitle: Payments\n---\n\n# Story: Payments\n", encoding="utf-8"
+    )
+    bot.handle(_msg("/progress payments"))
+    assert other["key"] in fake.last()
+
+
+def test_a_path_is_not_a_story_slug(repo: Path) -> None:
+    """This string is joined onto a path. `../../` must reach nothing."""
+    fake = Fake()
+    _bot(repo, fake).handle(_msg("/progress ../../etc/passwd"))
+    assert "Usage:" in fake.last()
+
+
+# --- filing an ask ---------------------------------------------------------
+def _reply_chain(bot: Bot, fake: Fake, *answers: str, thread: int | None = None) -> None:
+    """Walk a force-reply flow by replying to whatever the bot last sent."""
+    for answer in answers:
+        bot.handle(_msg(answer, thread=thread, reply=fake.sent()[-1]))
+
+
+def test_newstory_files_an_ask_at_the_inbox(repo: Path) -> None:
+    """An ask enters at inbox/ or product never hardens it.
+
+    /newstory used to write requirements/<slug>.md directly, which skipped the
+    whole spec stage: nothing interrogated the ask, no [CLARIFY] was ever
+    raised, and the first thing to read the requirement was the tech lead
+    splitting it into tasks.
+    """
+    fake = Fake()
+    bot = _bot(repo, fake)
+    proj = bot.projects()[0]
+    before = sorted(p.name for p in (Path(proj["path"]) / "requirements").glob("*.md"))
+
+    bot.handle(_msg("/newstory"))
+    _reply_chain(bot, fake, "Rerank with a cross encoder",
+                 "Long questions come back in the wrong order.")
+
+    ask = Path(proj["path"]) / "inbox" / "rerank-with-a-cross-encoder.md"
+    assert ask.is_file(), "the ask never reached the inbox"
+    assert "wrong order" in ask.read_text()
+    after = sorted(p.name for p in (Path(proj["path"]) / "requirements").glob("*.md"))
+    assert after == before, "/newstory wrote a requirement and skipped product"
+    assert "inbox/" in fake.last() and "Product reads it next" in fake.last()
+
+
+def test_an_ask_is_not_filed_until_it_has_a_body(repo: Path) -> None:
+    """dispatch-spec.sh watches inbox/ — a title-only file gets hardened empty."""
+    fake = Fake()
+    bot = _bot(repo, fake)
+    proj = bot.projects()[0]
+    bot.handle(_msg("/newstory"))
+    _reply_chain(bot, fake, "Rerank with a cross encoder")
+    inbox = Path(proj["path"]) / "inbox"
+    assert not inbox.is_dir() or not list(inbox.glob("*.md")), \
+        "a named ask with nothing under it is already on product's desk"
+
+
+def test_a_whole_ask_typed_as_its_name_is_refused_and_re_asked(repo: Path) -> None:
+    fake = Fake()
+    bot = _bot(repo, fake)
+    bot.handle(_msg("/newstory"))
+    _reply_chain(bot, fake, "x" * 200)
+    assert "Refused:" in fake.sent()[-2]
+    assert "short name" in fake.last(), "the flow dead-ends on a long name"
+
+
+def test_an_ask_product_has_already_read_says_so(repo: Path) -> None:
+    """Appending to a hardened ask does nothing: dispatch-spec.sh skips it."""
+    fake = Fake()
+    bot = _bot(repo, fake)
+    _ask_project(bot)
+    bot.handle(_msg("/newstory"))
+    _reply_chain(bot, fake, "Cache search results", "and make it survive a restart")
+    assert "already been through" in fake.last()
+
+
+def test_a_stranger_cannot_file_an_ask(repo: Path) -> None:
+    fake = Fake()
+    bot = _bot(repo, fake)
+    bot.handle(_msg("/newstory", user="7"))
+    assert "Not authorised" in fake.last()
+    inbox = Path(bot.projects()[0]["path"]) / "inbox"
+    assert not inbox.is_dir() or not list(inbox.glob("*.md"))
+
+
+def test_draftstory_still_writes_the_story_by_hand(repo: Path) -> None:
+    """The old path is kept, renamed, and labelled as skipping product."""
+    fake = Fake()
+    bot = _bot(repo, fake)
+    bot.handle(_msg("/draftstory"))
+    assert "product will not harden" in fake.sent()[-2]
+    _reply_chain(bot, fake, "Password reset")
+    assert (Path(bot.projects()[0]["path"]) / "requirements" / "password-reset.md"
+            ).is_file()
+
+
+# --- where are we ----------------------------------------------------------
+def _proc(tmp_path: Path, *cmdlines: str) -> Path:
+    """A fake /proc. The real one is read, never shelled out to."""
+    root = tmp_path / "proc"
+    root.mkdir(exist_ok=True)
+    for n, cmd in enumerate(cmdlines, 100):
+        (root / str(n)).mkdir()
+        (root / str(n) / "cmdline").write_bytes(cmd.replace(" ", "\0").encode())
+    (root / "self").mkdir()  # a non-numeric entry, which /proc is full of
+    return root
+
+
+def test_a_dead_dispatcher_is_named(repo: Path, tmp_path: Path) -> None:
+    """With dispatch-spec.sh down, an ask sits in inbox/ and nobody is told."""
+    fake = Fake()
+    bot = _bot(repo, fake)
+    proc = _proc(tmp_path, "bash ./scripts/dispatch.sh")
+    out = bot.cmd_whoami("42", proc)
+    assert "✅ <code>dispatch.sh</code>" in out
+    assert "❌ <code>dispatch-spec.sh</code>" in out
+    assert "nothing will move" in out
+
+
+def test_a_launcher_is_not_mistaken_for_the_dispatcher(repo: Path,
+                                                       tmp_path: Path) -> None:
+    """`bash -c '… nohup ./scripts/dispatch.sh &'` outlives nothing."""
+    fake = Fake()
+    bot = _bot(repo, fake)
+    proc = _proc(tmp_path, "bash -c cd /x && nohup ./scripts/dispatch.sh > /tmp/l &")
+    assert bot.dispatchers(proc) == dict.fromkeys(DISPATCHERS, False)
+
+
+def test_a_missing_process_table_is_not_reported_as_dead(repo: Path,
+                                                        tmp_path: Path) -> None:
+    """"Cannot tell" and "nothing is running" are different answers."""
+    fake = Fake()
+    bot = _bot(repo, fake)
+    assert bot.dispatchers(tmp_path / "nowhere") is None
+    assert "cannot tell" in bot.cmd_whoami("42", tmp_path / "nowhere")
+
+
+def test_whoami_counts_what_is_waiting_on_you(repo: Path, tmp_path: Path) -> None:
+    fake = Fake()
+    bot = _bot(repo, fake)
+    _ask_project(bot)
+    out = bot.cmd_whoami("42", _proc(tmp_path, "bash ./scripts/dispatch.sh"))
+    assert "2 questions on" in out
+    assert "cache search results" in out
+    assert "/questions" in out
+
+
+def test_whoami_says_when_nothing_is_waiting(repo: Path, tmp_path: Path) -> None:
+    fake = Fake()
+    bot = _bot(repo, fake)
+    out = bot.cmd_whoami("42", _proc(tmp_path))
+    assert "Nothing." in out
+
+
+def test_whoami_names_every_project(repo: Path, tmp_path: Path) -> None:
+    fake = Fake()
+    bot = _bot(repo, fake)
+    out = bot.cmd_whoami("42", _proc(tmp_path))
+    for proj in bot.projects():
+        assert proj["key"] in out
+
+
+def test_where_is_one_message(repo: Path) -> None:
+    """The owner asks in one message and the answer must be one too."""
+    fake = Fake()
+    _bot(repo, fake).handle(_msg("/where"))
+    assert len(fake.sent()) == 1
+    assert len(fake.last()) <= MAX_MESSAGE
+
+
+def test_a_stranger_gets_no_diagnostic(repo: Path) -> None:
+    """It names every project, every desk and everything in flight."""
+    fake = Fake()
+    _bot(repo, fake).handle(_msg("/whoami", user="7"))
+    assert "Not authorised" in fake.last()
+    assert "Dispatchers" not in fake.last()
+
+
+# --- the way in ------------------------------------------------------------
+def test_help_names_the_new_commands(repo: Path) -> None:
+    fake = Fake()
+    _bot(repo, fake).handle(_msg("/help"))
+    for command in ("/questions", "/why", "/progress", "/whoami", "/draftstory"):
+        assert command in fake.last(), f"{command} is not in /help"
+
+
+def test_nothing_open_says_so_rather_than_nothing(repo: Path) -> None:
+    fake = Fake()
+    _bot(repo, fake).handle(_msg("/questions"))
+    assert "No open questions" in fake.last()
+
+
+def test_main_refuses_to_start_without_a_whitelist(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Anyone can find a bot. Without the whitelist, anyone who does drives it."""
+    from factory import telegram
+
+    monkeypatch.setattr(telegram, "read_conf", lambda *a, **k: {"TELEGRAM_TOKEN": "x"})
+    with pytest.raises(SystemExit, match="TELEGRAM_ALLOWED_USERS"):
+        telegram.main()
+
+
+def test_main_refuses_to_start_without_a_token(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from factory import telegram
+
+    monkeypatch.setattr(telegram, "read_conf", lambda *a, **k: {})
+    with pytest.raises(SystemExit, match="TELEGRAM_TOKEN"):
+        telegram.main()

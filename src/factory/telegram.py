@@ -18,6 +18,16 @@ degrading to a flat chat:
 * The bot must be an **administrator with `can_manage_topics`**. Without it
   `createForumTopic` is refused.
 
+**The spec stage talks through here.** Product hardens an ask by asking, and
+every one of those questions terminates at a person — so the chat is where they
+arrive. What the owner sees is the `[ASK]` line, which is the question in plain
+language; the technical scope behind it is one `/why` away rather than in front
+of every question. The round trip is: `/newstory` files an ask at `inbox/`,
+product raises its questions into `review/product-<slug>.md`, `/questions`
+lists them, `/answer <id>` settles one by its content-addressed id. Nothing
+about which question is which is remembered between messages: the id is read
+back out of the text, so a restart loses nothing.
+
 Long polling, not a webhook. A webhook needs the factory to be publicly
 routable and to keep a URL alive; `getUpdates` needs neither, and this box's
 only public face is a tunnel serving a read-only board. Fewer doors.
@@ -38,7 +48,19 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from factory.api import DEFAULT_DB_PATH, append_requirement, reassign, state, write_answer
+# The module as well as the names: `api.thread` is a function and `thread` is a
+# Telegram topic id in nearly every signature in this file, so importing the
+# name would shadow it exactly where it is called. Reading it off the module
+# also means `TASK_BUCKET` can be absent without this import failing.
+from factory import api
+from factory.api import (
+    DEFAULT_DB_PATH,
+    append_requirement,
+    reassign,
+    state,
+    write_answer,
+    write_ask,
+)
 from factory.floor import acceptance_file, criteria
 from factory.intake import (
     add_requirements,
@@ -69,6 +91,62 @@ HTTP_TIMEOUT = POLL_SECONDS + 10
 MAX_MESSAGE = 3800
 
 _CARD_RE = re.compile(r"\b(?:CARD-)?(\d{4})\b")
+
+#: A question id, as `api.question_id` writes it: `q` plus seven hex digits.
+#: Matched in a command argument AND in the text of the message being replied
+#: to, which is how an answer finds its question without the bot keeping a
+#: message table that a restart would lose.
+#:
+#: It cannot collide with _CARD_RE: `\b(\d{4})\b` needs a non-word character
+#: before the digits, and in `q89efc54` the `q` is a word character.
+_QID_RE = re.compile(r"\bq[0-9a-f]{7}\b")
+
+#: The two dispatchers, and what each one moves.
+#:
+#: Both are named because the failure that matters is one of them being dead:
+#: with dispatch-spec.sh down, an ask sits in `inbox/` forever and product never
+#: asks the questions this chat exists to deliver — and nothing anywhere says
+#: so. "The factory is up" is not an answer when only half of it is.
+DISPATCHERS: dict[str, str] = {
+    "dispatch.sh": "runs the worker, QA and the merges",
+    "dispatch-spec.sh": "runs product, the QA lead and the tech lead",
+}
+
+#: Where to read the process table. A directory rather than `pgrep`, so the
+#: diagnostic runs no subprocess, and so a test can point it at a fake one.
+PROC = Path("/proc")
+
+#: Status -> which rollup bucket it counts in. `api.TASK_BUCKET` is the real
+#: table and is used when it exists; this copy is the fallback for a checkout
+#: where the board does not count yet, because a KeyError inside the one command
+#: the owner uses to ask "where are we?" answers nothing at all.
+_FALLBACK_BUCKET: dict[str, str] = {
+    "draft": "pending",
+    "queued": "pending",
+    "working": "in_flight",
+    "defect": "in_flight",
+    "review": "in_flight",
+    "approved": "waiting",
+    "blocked": "waiting",
+    "landed": "waiting",
+    "merged": "done",
+}
+
+BUCKET: dict[str, str] = getattr(api, "TASK_BUCKET", _FALLBACK_BUCKET)
+
+#: The keys of the project rollup, in the order they are read. Listed so a
+#: payload missing one reads as a zero instead of raising.
+_PROJECT_KEYS = (
+    "stories", "stories_done", "stories_pending", "stories_active",
+    "stories_ready", "tasks", "tasks_done", "waiting_on_you", "percent",
+)
+
+_STORY_KEYS = ("tasks", "done", "in_flight", "waiting", "pending", "percent")
+
+#: A bucket -> the mark a story in it carries. Four marks, because the rollup
+#: has four buckets and a fifth symbol would be a judgement the board has not
+#: made.
+MARKS = {"done": "✅", "in_flight": "⚙", "waiting": "⏳", "pending": "◻"}
 
 #: The control channel is **General**, the topic every forum already has.
 #:
@@ -142,6 +220,20 @@ STEPS = {
         "Acceptance criteria for that task — one per line.",
         "Each one observable. These go in the task file the worker reads.",
     ),
+    # The two steps of filing an ask. This is what /newstory does now: an ask
+    # lands in inbox/ and product hardens it, which is the whole spec stage. The
+    # six steps above write requirements/ and tasks/ directly and so skip it —
+    # they are still reachable, under /draftstory, for when you mean to.
+    "ask": (
+        "What do you want? Give it a short name.",
+        "One line. Example: <i>Cache search results</i>",
+    ),
+    "askdetail": (
+        "Now say what you want, in your own words.",
+        ("As much or as little as you like. Product reads this, comes back with "
+         "questions, and writes the requirements from your answers — you are not "
+         "writing the spec here."),
+    ),
 }
 
 #: Inline-keyboard payloads. Telegram caps callback_data at 64 bytes.
@@ -152,14 +244,20 @@ STEPS = {
 #: an "issue" or a "ticket" anywhere a person reads.
 MENU_MARKUP = {
     "inline_keyboard": [
+        # Questions first. It is the only button where somebody is waiting on
+        # you, and a menu whose top row is reading material teaches you to
+        # scroll past the row that was not.
+        [{"text": "❓ Questions", "callback_data": "questions"},
+         {"text": "🧭 Where are we?", "callback_data": "where"}],
         [{"text": "➕ New project", "callback_data": "new"},
          {"text": "📁 Projects", "callback_data": "projects"}],
         [{"text": "📝 New story", "callback_data": "newstory"},
          {"text": "📖 Stories", "callback_data": "stories"}],
-        [{"text": "📋 Tasks", "callback_data": "tasks"},
-         {"text": "🧵 Topics", "callback_data": "topics"}],
+        [{"text": "📊 Progress", "callback_data": "progress"},
+         {"text": "📋 Tasks", "callback_data": "tasks"}],
         [{"text": "✅ Requirements", "callback_data": "requirements"},
-         {"text": "❔ Help", "callback_data": "help"}],
+         {"text": "🧵 Topics", "callback_data": "topics"}],
+        [{"text": "❔ Help", "callback_data": "help"}],
     ]
 }
 
@@ -211,6 +309,166 @@ def https(token: str) -> Transport:
 def _num(raw: str) -> str | None:
     m = _CARD_RE.search(raw or "")
     return m.group(1) if m else None
+
+
+#: A story slug, as `intake.slugify` writes one. Validated rather than trusted,
+#: because the string is joined onto a path: `/progress ../../etc/shadow` must
+#: find no file at all, not one outside the project.
+_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
+
+
+def _slug(raw: str) -> str | None:
+    cleaned = (raw or "").strip().lower()
+    return cleaned if _SLUG_RE.match(cleaned) else None
+
+
+def _qid(raw: str) -> str | None:
+    m = _QID_RE.search(raw or "")
+    return m.group(0) if m else None
+
+
+def _pack_messages(blocks: list[str], limit: int = MAX_MESSAGE) -> list[str]:
+    """Pack blocks into as few messages as fit, never splitting one in half.
+
+    `send` truncates at MAX_MESSAGE, and for a list of open questions that means
+    the last ones silently vanish — the one failure a list of things waiting on
+    you must not have. Packing on block boundaries loses nothing: a block is one
+    question, and a question is either in a message or in the next one.
+    """
+    out: list[str] = []
+    current = ""
+    for block in blocks:
+        if current and len(current) + len(block) + 2 > limit:
+            out.append(current)
+            current = block
+        else:
+            current = f"{current}\n\n{block}" if current else block
+    if current:
+        out.append(current)
+    return out
+
+
+def _short(text: str, limit: int) -> str:
+    """Trim to a word, and say that it was trimmed.
+
+    A confirmation quotes the question back so you can see which of nine was
+    settled; cut mid-word with no mark it reads as a question the bot garbled.
+    """
+    text = " ".join(text.split())
+    if len(text) <= limit:
+        return text
+    return text[:limit].rsplit(" ", 1)[0] + " …"
+
+
+def _bar(percent: int) -> str:
+    """Ten cells. A phone shows this in one glance and a number in two."""
+    full = max(0, min(10, percent // 10))
+    return "█" * full + "░" * (10 - full)
+
+
+def _tally(tasks: list[dict[str, Any]]) -> dict[str, int]:
+    """Count a story's tasks into the four buckets. The fallback path only.
+
+    Used when a story carries no `progress` of its own — an older board, or a
+    checkout mid-upgrade. Counting here is right where raising is not: the owner
+    asked where the work is, and "not available" from a payload that contains
+    every task and its status would be this file refusing to add up.
+    """
+    counts = dict.fromkeys(("done", "in_flight", "waiting", "pending"), 0)
+    for task in tasks:
+        counts[BUCKET.get(str(task.get("status") or "draft"), "pending")] += 1
+    total = len(tasks)
+    return {
+        "tasks": total,
+        **counts,
+        # Floor, not round: 99% must mean "not finished". Same choice the board
+        # makes, and the two must agree or the same story reads two ways.
+        "percent": (counts["done"] * 100 // total) if total else 0,
+    }
+
+
+def story_tally(story: dict[str, Any]) -> dict[str, int]:
+    """One story's progress: the board's own figure if it has one, else counted."""
+    given = story.get("progress")
+    if isinstance(given, dict) and "tasks" in given:
+        return {k: int(given.get(k) or 0) for k in _STORY_KEYS}
+    return _tally(story.get("tasks") or [])
+
+
+def project_tally(data: dict[str, Any]) -> dict[str, int]:
+    """The project rollup: `state()`'s own if it has one, else summed from stories.
+
+    Every key is read with a default, so a payload from a board that publishes
+    four of the nine still renders — and the missing ones read as zero rather
+    than taking the whole message down with a KeyError.
+    """
+    given = data.get("project_progress")
+    if isinstance(given, dict) and "tasks" in given:
+        return {k: int(given.get(k) or 0) for k in _PROJECT_KEYS}
+
+    stories = data.get("stories") or []
+    tallies = [story_tally(s) for s in stories]
+    tasks = sum(t["tasks"] for t in tallies)
+    done = sum(t["done"] for t in tallies)
+    return {
+        "stories": len(stories),
+        # "and at least one task" is the subtlety: `done == tasks` is vacuously
+        # true of a story nobody has split yet, so without it a freshly specced
+        # project reports every story done.
+        "stories_done": sum(1 for t in tallies if t["tasks"] and t["done"] == t["tasks"]),
+        "stories_pending": sum(1 for t in tallies if t["pending"] == t["tasks"]),
+        "stories_active": sum(1 for t in tallies if t["in_flight"]),
+        # Not derivable from the four buckets — `waiting` cannot tell a story
+        # whose branch is complete from one with a blocked task. The board
+        # publishes it; this fallback says nothing rather than guessing.
+        "stories_ready": 0,
+        "tasks": tasks,
+        "tasks_done": done,
+        "waiting_on_you": sum(t["waiting"] for t in tallies),
+        "percent": (done * 100 // tasks) if tasks else 0,
+    }
+
+
+def _processes(proc: Path | None = None) -> list[str] | None:
+    """Every process's argv, one string each. Reads /proc; starts nothing.
+
+    A read rather than `pgrep`, because this is the one command the owner uses
+    when the factory looks stuck, and a diagnostic that needs a subprocess is a
+    diagnostic that can fail for a second reason.
+    """
+    root = Path(proc) if proc is not None else PROC
+    if not root.is_dir():
+        # None, not an empty list. "No process table here" and "nothing is
+        # running" are different answers, and reporting the second for the first
+        # would tell the owner the factory is dead whenever this box is not Linux.
+        return None
+    out: list[str] = []
+    for entry in sorted(root.iterdir()):
+        if not entry.name.isdigit():
+            continue
+        try:
+            raw = (entry / "cmdline").read_bytes()
+        except OSError:
+            continue  # it exited between the listing and the read, or is not ours
+        out.append(raw.replace(b"\0", b" ").decode("utf-8", "replace").strip())
+    return out
+
+
+def _is_running(cmdlines: list[str], script: str) -> bool:
+    """Is a dispatcher itself running — not merely its launcher?
+
+    `nohup ./scripts/dispatch.sh &` is started by a `bash -c …` whose argv names
+    the script too, and that shell can be a leftover of a run that died. So a
+    hit must be a process whose argv names the script as a word, with no `-c`:
+    that is the dispatcher, and the launcher is not mistaken for it.
+    """
+    for cmd in cmdlines:
+        parts = cmd.split()
+        if "-c" in parts:
+            continue
+        if any(part.rsplit("/", 1)[-1] == script for part in parts):
+            return True
+    return False
 
 
 class Bot:
@@ -271,7 +529,38 @@ class Bot:
         lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
 
         try:
-            if step == "title":
+            if step == "ask":
+                title = " ".join(text.split())
+                if len(title) > 80:
+                    raise ValueError(
+                        "that is the whole ask, not a name for it — give it a "
+                        "short name and the detail in the next answer"
+                    )
+                # Nothing is written yet. inbox/<slug>.md is what dispatch-spec.sh
+                # watches, so a file created here would be picked up and hardened
+                # within the minute, with a title and no ask under it. The ask is
+                # written at the END, same rule the task steps follow.
+                self.step(project, "askdetail", _pack(title))
+            elif step == "askdetail":
+                title = _unpack(arg, 1)[0]
+                path = write_ask(repo, title, text)
+                slug = path.stem
+                note = ""
+                if (repo / "review" / f"product-{slug}.md").is_file():
+                    # Appending to an ask product has already read does nothing on
+                    # its own: dispatch-spec.sh skips an ask whose product-<slug>
+                    # journal exists, so it would sit there unread forever.
+                    note = ("\n\n⚠ Product has already been through this ask, so it "
+                            "will not re-read it by itself. Answer its open "
+                            "questions instead — /questions.")
+                self.send(
+                    f"Filed <code>inbox/{path.name}</code>.{note}\n\n"
+                    "Product reads it next and comes back with questions before "
+                    "anything is written as a requirement. /questions shows them "
+                    "when they land.",
+                    self.topic_for(project),
+                )
+            elif step == "title":
                 path = create_story(repo, text)
                 self.step(project, "description", path.stem,
                           f"Started <code>requirements/{path.name}</code>.")
@@ -602,6 +891,359 @@ class Bot:
             )
         return "\n".join(lines)
 
+    # --- questions --------------------------------------------------------
+    def _label(self, project: dict[str, Any]) -> str:
+        return f"{project['key']} · {project['name']}"
+
+    def _questions_in(self, repo: Path, target: str, *, where: str,
+                      kind: str) -> list[dict[str, Any]]:
+        """The unanswered questions in one journal, read by `api.thread`.
+
+        That parser, and not a second one: it is what the board and the office
+        already read these files with, it knows that an indented line continues
+        the question above it, and it is where an `[ASK]` line becomes the
+        question's plain-language form. A private copy here would be a second
+        answer about the same bytes, and the one nobody tested against a real
+        `review/product-<slug>.md`.
+
+        A question `api.thread` reports as settled is left out — being answered
+        is what settles a question, and that judgement belongs in one place.
+        """
+        found: list[dict[str, Any]] = []
+        for entry in api.thread(repo, target):
+            if entry["kind"] not in ("CLARIFY", "SCOPE") or entry.get("settled"):
+                continue
+            qid = str(entry.get("id") or "")
+            if not qid:
+                continue
+            found.append({
+                "id": qid,
+                "target": target,
+                "kind": kind,
+                "where": where,
+                # The [ASK] line — the question in plain language. The technical
+                # text is the fallback and never the first choice: that one is
+                # written for whoever edits the code, and a wall of file paths is
+                # how a question goes unanswered for a week.
+                "ask": entry.get("ask") or entry.get("text") or "",
+                "asked": entry.get("text") or "",
+                "detail": entry.get("detail") or "",
+            })
+        return found
+
+    def questions(self, project: dict[str, Any]) -> list[dict[str, Any]]:
+        """Every unanswered question in one project. Product's stories first."""
+        repo = Path(project["path"])
+        review = repo / "review"
+        if not review.is_dir():
+            return []
+        out: list[dict[str, Any]] = []
+
+        for path in sorted(review.glob("product-*.md")):
+            slug = path.stem[len("product-"):]
+            # `review/product-0005.md` is product's hand-off journal on a TASK,
+            # not a story — and `api.thread` keys on digits, so asking it for
+            # "0005" would silently return the WORKER's thread out of
+            # review/0005.md: somebody else's question, filed under product.
+            # The numbered journals are read below, under their own number.
+            if slug.isdigit():
+                continue
+            kind = "story" if (repo / "requirements" / f"{slug}.md").is_file() else "ask"
+            out += self._questions_in(repo, slug, where=slug.replace("-", " "), kind=kind)
+
+        for path in sorted(review.glob("[0-9]*.md")):
+            out += self._questions_in(repo, path.stem, where=f"task {path.stem}",
+                                      kind="task")
+        return out
+
+    def find_question(self, qid: str) -> tuple[dict[str, Any], dict[str, Any]] | None:
+        """Which project and which question an id names. Searched, never stored."""
+        for project in self.projects():
+            for question in self.questions(project):
+                if question["id"] == qid:
+                    return project, question
+        return None
+
+    def cmd_questions(self, only: dict[str, Any] | None = None) -> list[str]:
+        """Open questions, as few messages as they fit in.
+
+        Grouped by what they are about, because product raises a whole round at
+        once: nine questions under one heading reads as one piece of work, and
+        nine headings reads as nine.
+        """
+        projects = [only] if only else self.projects()
+        groups: list[tuple[dict[str, Any], str, list[dict[str, Any]]]] = []
+        total = 0
+        for project in projects:
+            by_target: dict[str, list[dict[str, Any]]] = {}
+            for question in self.questions(project):
+                by_target.setdefault(question["target"], []).append(question)
+                total += 1
+            groups += [(project, t, qs) for t, qs in by_target.items()]
+
+        if not total:
+            where = f" in {only['key']}" if only else ""
+            return [f"No open questions{where}. Nothing is waiting on you."]
+
+        blocks = [f"<b>{total} question{'s' if total != 1 else ''} waiting on you</b>"]
+        for project, _target, qs in groups:
+            first = qs[0]
+            if first["kind"] == "task":
+                head = f"<b>A question on {first['where']}</b>"
+            else:
+                head = f"<b>Product is asking about “{first['where']}”</b>"
+            note = {
+                "ask": "an ask, not a story yet",
+                "story": "a story",
+                "task": "raised on the floor",
+            }[first["kind"]]
+            blocks.append(
+                f"{head}\n{self._label(project)} · {note} · "
+                f"{len(qs)} question{'s' if len(qs) != 1 else ''}"
+            )
+            for n, q in enumerate(qs, 1):
+                blocks.append(f"{n}. <code>{q['id']}</code>\n{q['ask']}")
+
+        blocks.append(
+            "<i>To settle one:</i>\n"
+            f"<code>/answer {groups[0][2][0]['id']} your answer here</code>\n"
+            f"<code>/why {groups[0][2][0]['id']}</code> — the detail behind it, "
+            "files and all"
+        )
+        return _pack_messages(blocks)
+
+    def cmd_why(self, qid: str) -> str:
+        """One question in full: the plain words, product's words, the evidence.
+
+        The detail is here and not in the listing on purpose. The technical scope
+        is the part that makes a question unanswerable on a phone, and it is also
+        the part you occasionally need — so it is one command away rather than in
+        front of every question you did not ask about.
+        """
+        found = self.find_question(qid)
+        if not found:
+            return (f"No open question <code>{qid}</code>. /questions lists the ones "
+                    "that are open.")
+        project, q = found
+        out = [
+            f"<b>{qid}</b> — {q['where']}\n{self._label(project)}",
+            f"<b>The question</b>\n{q['ask']}",
+        ]
+        if q["asked"] and q["asked"] != q["ask"]:
+            out.append(f"<b>As product put it</b>\n{q['asked']}")
+        if q["detail"]:
+            out.append(f"<b>Why it came up</b>\n{q['detail']}")
+        out.append(f"<i>Answer it:</i> <code>/answer {qid} …</code>")
+        return "\n\n".join(out)
+
+    def answer_question(self, qid: str, text: str) -> str:
+        """Settle one question by its id, wherever it was raised.
+
+        The id carries the project and the story with it, so this works from
+        General as well as from a project's own topic — and the confirmation
+        quotes the question back, because an answer that lands on the wrong one
+        of nine is worse than no answer and must not be silent.
+        """
+        found = self.find_question(qid)
+        if not found:
+            return (f"No open question <code>{qid}</code>. /questions lists the ones "
+                    "that are open.")
+        project, q = found
+        write_answer(Path(project["path"]), q["target"], text, question=qid)
+        return (f"Answered, on {self._label(project)} · {q['where']}:\n"
+                f"<i>{_short(q['ask'], 300)}</i>")
+
+    # --- progress ---------------------------------------------------------
+    def _mark(self, tally: dict[str, int]) -> str:
+        """One mark per story, so a list of twelve reads without being read.
+
+        Strict precedence, not a score: a story with one task in flight is a
+        story that is moving, whatever the other eleven are doing.
+        """
+        if tally["tasks"] and tally["done"] == tally["tasks"]:
+            return MARKS["done"]
+        if tally["in_flight"]:
+            return MARKS["in_flight"]
+        if tally["waiting"]:
+            return MARKS["waiting"]
+        return MARKS["pending"]
+
+    def _asks_not_yet_stories(self, project: dict[str, Any]) -> list[str]:
+        """Asks in `inbox/` with no story written for them yet.
+
+        Shown, because the spec stage is where a project spends its first days
+        and a progress message that counts only stories reports a project nobody
+        has specced yet as empty — which is exactly the state the owner most
+        needs to tell apart from nothing happening.
+        """
+        repo = Path(project["path"])
+        inbox = repo / "inbox"
+        if not inbox.is_dir():
+            return []
+        open_now: dict[str, int] = {}
+        for question in self.questions(project):
+            open_now[question["target"]] = open_now.get(question["target"], 0) + 1
+        out = []
+        for path in sorted(inbox.glob("*.md")):
+            slug = path.stem
+            if (repo / "requirements" / f"{slug}.md").is_file():
+                continue
+            waiting = open_now.get(slug, 0)
+            tail = (f"{waiting} question{'s' if waiting != 1 else ''} for you"
+                    if waiting else "with product")
+            out.append(f"  ✍ <code>{slug}</code> — {tail}")
+        return out
+
+    def projects_with_story(self, slug: str) -> list[dict[str, Any]]:
+        """Which projects hold a story or an ask by this name.
+
+        A slug is typed without a project — "/progress cache-search-results" is
+        what the owner actually sends — so the project is found rather than
+        demanded. Asked across every project because the answer "no such story"
+        from the wrong project is the one reply that teaches you not to ask.
+        """
+        out = []
+        for project in self.projects():
+            base = Path(project["path"])
+            if ((base / "requirements" / f"{slug}.md").is_file()
+                    or (base / "inbox" / f"{slug}.md").is_file()):
+                out.append(project)
+        return out
+
+    def cmd_progress(self, project: dict[str, Any]) -> str:
+        data = self._board(project)
+        roll = project_tally(data)
+        waiting = len(self.questions(project))
+        lines = [
+            f"<b>{self._label(project)}</b>",
+            (f"{_bar(roll['percent'])} {roll['percent']}% — "
+             f"{roll['tasks_done']} of {roll['tasks']} task(s) done"),
+            (f"Stories: {roll['stories_done']} done · {roll['stories_active']} running"
+             f" · {roll['stories_pending']} not started"),
+        ]
+        if roll["stories_ready"]:
+            lines.append(f"✅ {roll['stories_ready']} story branch(es) finished, "
+                         "waiting for you to merge")
+        if roll["waiting_on_you"]:
+            lines.append(f"⏳ {roll['waiting_on_you']} task(s) waiting on you")
+        if waiting:
+            lines.append(f"❓ {waiting} question{'s' if waiting != 1 else ''} "
+                         "waiting on you — /questions")
+
+        stories = data.get("stories") or []
+        if stories:
+            lines.append("")
+            for story in stories:
+                tally = story_tally(story)
+                lines.append(
+                    f"  {self._mark(tally)} <code>{story['slug']}</code> — "
+                    f"{tally['done']}/{tally['tasks']} task(s)"
+                )
+        asks = self._asks_not_yet_stories(project)
+        if asks:
+            lines.append("\n<b>Not a story yet</b>")
+            lines += asks
+        if not stories and not asks:
+            lines.append("\nNothing here yet. /newstory starts one.")
+        lines.append("\n<i>One story: /progress &lt;story-slug&gt;</i>")
+        return "\n".join(lines)
+
+    def cmd_story_progress(self, project: dict[str, Any], slug: str) -> str:
+        data = self._board(project)
+        for story in data.get("stories") or []:
+            if story.get("slug") != slug:
+                continue
+            tally = story_tally(story)
+            out = [
+                f"<b>{story.get('title') or slug}</b> — {self._label(project)}",
+                (f"{_bar(tally['percent'])} {tally['percent']}% — "
+                 f"{tally['done']} of {tally['tasks']} task(s) done"),
+                (f"{tally['in_flight']} with an agent · {tally['waiting']} with you"
+                 f" · {tally['pending']} not started"),
+            ]
+            for task in story.get("tasks") or []:
+                out.append(
+                    f"  <code>{task['id']}</code> {task.get('title', '')} — "
+                    f"{task.get('status')} · {task.get('assignee') or 'unassigned'}"
+                )
+            if not story.get("tasks"):
+                out.append("\n<i>No tasks yet — the tech lead splits the story "
+                           "once the QA lead has passed it.</i>")
+            return "\n".join(out)
+
+        # An ask is not a story and has no tasks, but it is the thing most likely
+        # to be asked about by name while the spec stage is running — so say
+        # where it actually is rather than "no such story".
+        if (Path(project["path"]) / "inbox" / f"{slug}.md").is_file():
+            waiting = [q for q in self.questions(project) if q["target"] == slug]
+            tail = (f"{len(waiting)} question(s) waiting on you — /questions"
+                    if waiting else "product has it")
+            return (f"<b>{slug.replace('-', ' ')}</b> — {self._label(project)}\n"
+                    f"An ask, not a story yet: {tail}")
+        return f"No story <code>{slug}</code> in {project['key']}."
+
+    # --- where are we -----------------------------------------------------
+    def dispatchers(self, proc: Path | None = None) -> dict[str, bool] | None:
+        """Which dispatchers are up. None when there is no process table to read."""
+        cmdlines = _processes(proc)
+        if cmdlines is None:
+            return None
+        return {name: _is_running(cmdlines, name) for name in DISPATCHERS}
+
+    def cmd_whoami(self, user: str = "", proc: Path | None = None) -> str:
+        """One message that answers "where are we?".
+
+        Every project, both dispatchers, every open question and everything else
+        waiting on the owner. One message rather than four commands, because the
+        question is always asked in one.
+        """
+        lines = [f"<b>Where we are</b>\nYou are <code>{user or 'unknown'}</code>"
+                 + (" — authorised." if not self.allowed or user in self.allowed
+                    else " — <b>not</b> authorised.")]
+
+        questions: list[tuple[dict[str, Any], dict[str, Any]]] = []
+        # One board build per project, reused below. Two would be two scans of
+        # the same git repo for one message.
+        tasks_waiting = 0
+        lines.append("\n<b>Projects</b>")
+        for project in self.projects():
+            roll = project_tally(self._board(project))
+            tasks_waiting += roll["waiting_on_you"]
+            questions += [(project, q) for q in self.questions(project)]
+            lines.append(
+                f"  <code>{project['key']}</code> {project['name']} — "
+                f"{roll['percent']}% · {roll['tasks_done']}/{roll['tasks']} task(s) · "
+                f"{roll['stories']} stor{'y' if roll['stories'] == 1 else 'ies'}"
+            )
+
+        lines.append("\n<b>Dispatchers</b>")
+        running = self.dispatchers(proc)
+        if running is None:
+            lines.append("  <i>cannot tell from here — no process table to read</i>")
+        else:
+            for name, what in DISPATCHERS.items():
+                lines.append(
+                    f"  {'✅' if running[name] else '❌'} <code>{name}</code> — {what}"
+                    + ("" if running[name] else "\n     <i>nothing will move on "
+                                                "its own until this is started</i>")
+                )
+
+        lines.append("\n<b>Waiting on you</b>")
+        if questions:
+            by_where: dict[str, int] = {}
+            for project, question in questions:
+                key = f"{project['key']} · {question['where']}"
+                by_where[key] = by_where.get(key, 0) + 1
+            for where, count in by_where.items():
+                lines.append(f"  ❓ {count} question{'s' if count != 1 else ''}"
+                             f" on {where}")
+            lines.append("  <i>/questions shows them, /answer settles one</i>")
+        if tasks_waiting:
+            lines.append(f"  ⏳ {tasks_waiting} task(s) reviewed or blocked — /tasks")
+        if not questions and not tasks_waiting:
+            lines.append("  Nothing. The factory has everything it needs.")
+        return "\n".join(lines)
+
     # --- the loop ---------------------------------------------------------
     def handle(self, message: dict[str, Any]) -> None:
         user = str((message.get("from") or {}).get("id", ""))
@@ -652,6 +1294,31 @@ class Bot:
             except (ValueError, OSError) as exc:
                 self.send(f"Refused: {exc}", thread)
                 self.ask_name()
+            return
+
+        # A reply to a question the bot posted settles that question. The id is
+        # read back out of the quoted text, so nothing is remembered between
+        # messages — and only when the quoted message holds exactly ONE id,
+        # because a reply to the whole /questions list cannot say which of nine
+        # it answers, and guessing the first would file the answer under the
+        # wrong question silently.
+        if not text.startswith("/") and _QID_RE.search(quoted):
+            ids = sorted(set(_QID_RE.findall(quoted)))
+            if len(ids) == 1:
+                # Guarded here because this branch runs BEFORE the command
+                # dispatch's try: a refused write would otherwise leave the poll
+                # loop, and a ValueError would end the process entirely.
+                try:
+                    self.send(self.answer_question(ids[0], text), thread)
+                except (ValueError, OSError) as exc:
+                    self.send(f"Refused: {exc}", thread)
+            else:
+                self.send(
+                    f"That message holds {len(ids)} questions, so a reply cannot "
+                    "say which one this answers. Send "
+                    "<code>/answer &lt;id&gt; your answer</code> instead.",
+                    thread,
+                )
             return
 
         if not text.startswith("/") and "CLARIFY" in quoted:
@@ -708,12 +1375,75 @@ class Bot:
             elif cmd in ("/requirements", "/reqs"):
                 proj = self._project(args[0] if args else None) or here
                 self.send(self.cmd_requirements(proj) if proj else "No such project.", thread)
+            elif cmd in ("/questions", "/q"):
+                # In a project's topic, that project. In General, everything —
+                # the owner's question is "what is waiting on me", and a count
+                # that silently covered one project would answer it wrongly.
+                proj = self._project(args[0]) if args else here
+                for part in self.cmd_questions(proj):
+                    self.send(part, thread)
+            elif cmd in ("/why", "/detail"):
+                qid = _qid(args[0]) if args else None
+                self.send(
+                    self.cmd_why(qid) if qid
+                    else "Usage: /why q1234abc — the id from /questions",
+                    thread,
+                )
+            elif cmd == "/progress":
+                # One argument, two meanings, resolved in the order that cannot
+                # surprise: a project key names a project, anything else is a
+                # story in the project you are talking to.
+                proj = self._project(args[0]) if args else None
+                if proj:
+                    self.send(self.cmd_progress(proj), thread)
+                elif args:
+                    slug = _slug(args[0])
+                    hits = self.projects_with_story(slug) if slug else []
+                    # The topic you are in wins; otherwise the one project that
+                    # has a story by that name. Two of them is a question, not a
+                    # guess — the answer would be about the wrong project.
+                    target = here or (hits[0] if len(hits) == 1 else None)
+                    if not slug:
+                        self.send("Usage: /progress RAG — or /progress "
+                                  "&lt;story-slug&gt;", thread)
+                    elif target:
+                        self.send(self.cmd_story_progress(target, slug), thread)
+                    elif len(hits) > 1:
+                        self.send(
+                            f"<code>{slug}</code> is in "
+                            + ", ".join(p["key"] for p in hits)
+                            + ". Say it in that project's topic, or /progress "
+                            "&lt;KEY&gt; for the whole project.",
+                            thread,
+                        )
+                    else:
+                        self.send(f"No story or ask called <code>{slug}</code> in "
+                                  "any project. /stories lists them.", thread)
+                else:
+                    target = here or self._project(None)
+                    self.send(
+                        self.cmd_progress(target) if target else "No such project.",
+                        thread,
+                    )
+            elif cmd in ("/whoami", "/where"):
+                self.send(self.cmd_whoami(user), thread)
             elif cmd == "/answer":
+                # A question id first: it names the project and the story itself,
+                # so answering product works from General. A four-digit number is
+                # the older form and still means a task in this project.
+                qid = _qid(args[0]) if args else None
                 proj = here or self._project(None)
-                task = _num(args[0]) if args else None
+                task = None if qid else (_num(args[0]) if args else None)
                 body = " ".join(args[1:])
-                if not (task and body and proj):
-                    self.send("Usage: /answer 0002 your answer here", thread)
+                if qid and body:
+                    self.send(self.answer_question(qid, body), thread)
+                elif not (task and body and proj):
+                    self.send(
+                        "Usage: /answer 0002 your answer here\n"
+                        "   or: /answer q1234abc your answer here "
+                        "<i>(the id from /questions)</i>",
+                        thread,
+                    )
                 else:
                     write_answer(Path(proj["path"]), task, body)
                     self.send(f"Answered task {proj['key']}-{task}.", thread)
@@ -738,10 +1468,29 @@ class Bot:
                     append_requirement(Path(proj["path"]), args[0], args[1], " ".join(args[2:]))
                     self.send(f"Added {args[1]} to {args[0]}.", thread)
             elif cmd in ("/newstory", "/story"):
+                # The ask flow, NOT the six-step one below it. /newstory used to
+                # write requirements/<slug>.md directly, which skipped product
+                # entirely: nothing ever hardened the ask, nobody asked the
+                # questions, and the first thing to read the requirement was the
+                # tech lead splitting it into tasks. An ask enters at inbox/.
                 proj = here or self._project(args[0] if args else None)
                 if not proj:
                     self.send("Say that inside a project's topic.", thread)
                 else:
+                    self.step(proj, "ask")
+            elif cmd == "/draftstory":
+                # The old path, kept and renamed: you write the requirements and
+                # the acceptance criteria yourself, and product never sees it.
+                # That is occasionally what you want and never the default.
+                proj = here or self._project(args[0] if args else None)
+                if not proj:
+                    self.send("Say that inside a project's topic.", thread)
+                else:
+                    self.send(
+                        "<i>Writing the story by hand — product will not harden "
+                        "this one. /newstory is the usual way.</i>",
+                        self.topic_for(proj),
+                    )
                     self.step(proj, "title")
             elif cmd == "/newproject":
                 if not args:
@@ -770,7 +1519,17 @@ class Bot:
         elif data == "newstory":
             proj = self._project_for_thread(thread) or self._project(None)
             if proj:
-                self.step(proj, "title")
+                self.step(proj, "ask")
+        elif data == "questions":
+            for part in self.cmd_questions(self._project_for_thread(thread)):
+                self.send(part, thread)
+        elif data == "where":
+            self.send(self.cmd_whoami(user), thread)
+        elif data == "progress":
+            proj = self._project_for_thread(thread) or self._project(None)
+            self.send(
+                self.cmd_progress(proj) if proj else "No projects yet.", thread
+            )
         elif data == "projects":
             self.send(self.cmd_projects(), thread)
         elif data == "help":
@@ -824,20 +1583,36 @@ HELP = """<b>Factory</b>
 A <b>story</b> holds <b>tasks</b>. A task claims <b>requirements</b>.
 A requirement is proved by its <b>acceptance criteria</b>.
 
+<b>Where are we</b>
+/whoami — projects, dispatchers, and everything waiting on you
+/progress [KEY] — a project's stories and tasks
+/progress &lt;story-slug&gt; — one story, task by task
+
+<b>Questions</b>
+/questions — every open question, in plain language
+/why q1234abc — the detail behind one: files, REQ-IDs, why it came up
+/answer q1234abc … — settle that question
+/answer 0002 … — answer a blocked task
+
+<b>Asking for something</b>
+/newstory — say what you want; product hardens it and asks you questions
+/newproject Acme Web
 /menu — buttons, in General
+
+<b>Reading the board</b>
 /projects — every project
-/topics — give each project its own topic
-/newstory — add a story, guided: description, requirements, tasks, criteria
 /stories — stories in this project
 /tasks [KEY] — tasks, under their stories
 /task 0002 — one task and its acceptance criteria
 /requirements — every requirement and its criteria
-/answer 0002 … — answer a blocked task
-/assign 0002 work|qa-exec|human
-/requirement &lt;story&gt; REQ-011 WHEN … THE SYSTEM SHALL …
-/newproject Acme Web
+/topics — give each project its own topic
 
-Reply to a [CLARIFY] message to answer that task."""
+<b>Writing it yourself</b> <i>(skips product)</i>
+/draftstory — requirements and criteria, typed by you
+/requirement &lt;story&gt; REQ-011 WHEN … THE SYSTEM SHALL …
+/assign 0002 work|qa-exec|human
+
+Reply to a question to answer it. Reply to a [CLARIFY] to answer that task."""
 
 
 def main() -> int:

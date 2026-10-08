@@ -125,10 +125,20 @@ class Fake:
         return {"ok": True, "result": {}}
 
 
+#: The command that opens this conversation.
+#:
+#: `/draftstory`, not `/newstory`. These six steps write requirements/ and
+#: tasks/ directly, which skips product and so skips the whole spec stage —
+#: nothing hardens the ask, no [CLARIFY] is ever raised. `/newstory` now files
+#: an ask at inbox/ for product to interrogate; this path is the deliberate one,
+#: for when you mean to write the requirements yourself.
+BY_HAND = "/draftstory"
+
+
 def _run(repo: Path, answers: list[str]) -> Fake:
     fake = Fake()
     bot = Bot(repo, {"TELEGRAM_CHAT_ID": "-1", "TELEGRAM_ALLOWED_USERS": "42"}, fake)
-    bot.handle({"from": {"id": 42}, "chat": {"id": -1}, "text": "/newstory"})
+    bot.handle({"from": {"id": 42}, "chat": {"id": -1}, "text": BY_HAND})
     for answer in answers:
         bot.handle({
             "from": {"id": 42}, "chat": {"id": -1}, "text": answer,
@@ -192,7 +202,7 @@ def test_nothing_is_remembered_between_messages(repo: Path) -> None:
     """A fresh Bot resumes a half-finished intake: the draft on disk is the state."""
     fake = Fake()
     first = Bot(repo, {"TELEGRAM_CHAT_ID": "-1", "TELEGRAM_ALLOWED_USERS": "42"}, fake)
-    first.handle({"from": {"id": 42}, "chat": {"id": -1}, "text": "/newstory"})
+    first.handle({"from": {"id": 42}, "chat": {"id": -1}, "text": BY_HAND})
     for answer in FULL[:3]:
         first.handle({"from": {"id": 42}, "chat": {"id": -1}, "text": answer,
                       "reply_to_message": {"text": fake.last}})
