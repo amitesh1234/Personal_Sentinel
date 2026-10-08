@@ -2,7 +2,11 @@
 # ============================================================================
 #  techlead.sh — deal the QA lead's criteria out into tasks.
 #
-#  Usage: techlead.sh <story-slug>
+#  Usage: techlead.sh <story-slug>          deal the criteria out into tasks
+#         techlead.sh --review <task-num>  the last read before a human
+#         techlead.sh --answer <task-num>  a worker asked something; settle it
+#                                          from what is written down, or send it
+#                                          up to product
 #
 #  ONE PASS, NO JUDGE. Measured on this machine, a qa-lead judging pass costs
 #  ~61k output tokens and 1.2M cache-read — three times a drafting pass and the
@@ -17,11 +21,11 @@
 #  mis-counted — two tasks that each pass alone with a gap between them. That is
 #  phase 6's [SPLIT-WRONG], and that review was happening anyway.
 #
-#  Exit codes: 0 ready · 1 failure · 4 a human must decide
+#  Exit codes: 0 ready · 1 failure · 3 back to an agent · 4 a human must decide
 # ============================================================================
 set -uo pipefail
 
-STORY="${1:?usage: techlead.sh <story-slug> | techlead.sh --review <task-num>}"
+STORY="${1:?usage: techlead.sh <story-slug> | --review <task-num> | --answer <task-num>}"
 MODE="${1}"; TASK="${2:-}"
 ROOT="$(cd "$(dirname "$(git rev-parse --git-common-dir 2>/dev/null || echo .git)")" && pwd)"
 cd "$ROOT" || exit 1
@@ -31,7 +35,7 @@ cd "$ROOT" || exit 1
 # The model this role runs on, from factory.conf.
 MODEL_ARGS=(); [ -n "${LEAD_MODEL:-}" ] && MODEL_ARGS=(--model "$LEAD_MODEL")
 
-mkdir -p spec tasks review
+mkdir -p spec tasks review answers
 LOG="spec/techlead-$STORY.log"
 JOURNAL="review/techlead-$STORY.md"
 CRITFILE="review/criteria-$STORY.md"
@@ -40,8 +44,11 @@ notify() { ./lib/notify.sh "techlead-$STORY" "$1" "${2:-}" 2>/dev/null ||
            echo "warn: notify failed ($1)" >&2; }
 record() { printf '%s\n' "$1" >> "$JOURNAL"; chmod 0666 "$JOURNAL" 2>/dev/null || true; }
 
-if [ "${1}" = "--review" ]; then echo "── tech lead review: ${2:-?} ──"
-else echo "── tech lead: $STORY ──"; fi
+case "$MODE" in
+  --review) echo "── tech lead review: ${TASK:-?} ──" ;;
+  --answer) echo "── tech lead answering: ${TASK:-?} ──" ;;
+  *)        echo "── tech lead: $STORY ──" ;;
+esac
 
 # --- reviewing a finished task --------------------------------------------
 # After QA has passed it and before a human sees it. The hole this plugs: QA
@@ -201,6 +208,264 @@ print(hits[-1] if hits else "")
       echo "$NUM: back to the split"; exit 3 ;;
   esac
   exit 0
+fi
+
+# --- answering a question from the floor -----------------------------------
+# A worker that cannot proceed writes [CLARIFY] on its task and stops. That
+# question used to go straight to product, and product either answered it or
+# asked a human: two hops for "which abstraction", "where does this belong",
+# "is this the right seam" — questions the criteria and the code already answer.
+# The tech lead is the cheapest reader that can settle those, and the only one
+# that can settle them WITHOUT spending product's context or a human's
+# attention.
+#
+# WHAT IT MAY ANSWER, AND WHY THE LINE IS THERE
+# Only what is already written down: the criteria, the requirements, the brief,
+# the code. Constitution invariant 4 says a requirement question is never
+# answered by a model at any tier, and that is not weakened here — quoting a
+# criterion back at a worker that missed it is reporting, not deciding. The
+# moment an answer would require guessing what the person who asked for the
+# feature wanted, it is an escalation. That rule cannot be left to the prompt,
+# so the harness downgrades an uncited [ANSWERED] below.
+if [ "$MODE" = "--answer" ]; then
+  [ -n "$TASK" ] || { echo "FAIL: --answer needs a task number" >&2; exit 1; }
+  NUM="$(printf '%04d' "$((10#${TASK#CARD-}))")"
+  THREAD="review/$NUM.md"
+  AJOURNAL="review/techlead-answer-$NUM.md"
+  ALOG="spec/techlead-answer-$NUM.log"
+  ANSWERFILE="answers/CARD-$NUM.md"
+  # Its own journal, and NOT the task thread. The dispatcher reads this file to
+  # decide whose turn it is, so the two verdicts have to be greppable — and
+  # `[ANSWERED]` begins with `[ANSWER`, the prefix api.py matches in the thread
+  # to mean "answered". Written there, the tech lead's verdict word would close
+  # the question on the board on the tech lead's own say-so.
+  arecord() { printf '%s\n' "$1" >> "$AJOURNAL"; chmod 0666 "$AJOURNAL" 2>/dev/null || true; }
+
+  [ -f "$THREAD" ] || { echo "FAIL: no $THREAD — no question to answer" >&2; exit 1; }
+
+  # The LAST decision on the thread decides, not whether a [CLARIFY] appears
+  # anywhere: a task normally carries every question it has ever asked, and
+  # matching them all would re-answer a question the worker resumed from weeks
+  # ago. Captured and then matched with `case` — piping into `grep -q` SIGPIPEs
+  # the upstream and pipefail reports 141 exactly when the match succeeded.
+  #
+  # [ANSWERED] is not in this alternation and must not be: it is the tech lead's
+  # own verdict and it lives in $AJOURNAL, not here. `[ANSWER` would match its
+  # prefix and the mode would decide it had already been answered by the worker.
+  LASTQ="$(grep -oE '^[[:space:]]*\[(CLARIFY|SCOPE|ANSWER\]|ASK)' "$THREAD" \
+           2>/dev/null | tr -d '[:blank:]' | tail -1)"
+  case "$LASTQ" in
+    \[CLARIFY|\[SCOPE) ;;
+    \[ASK) echo "$NUM: a human has already been asked about this one"; exit 0 ;;
+    *)     echo "$NUM: no open question"; exit 0 ;;
+  esac
+
+  # Product escalating to a human ends the chain. The tech lead answering after
+  # that would be the factory answering its own question, which is the one thing
+  # invariant 4 forbids outright.
+  if grep -qE '^[[:space:]]*\[ASK' "review/product-$NUM.md" 2>/dev/null; then
+    echo "$NUM: product has already sent this to a human"; exit 0
+  fi
+
+  BRIEF="$(find tasks -name "$NUM-*.md" -print -quit 2>/dev/null)"
+  [ -n "$BRIEF" ] || { echo "FAIL: no task brief for $NUM" >&2; exit 1; }
+  ST="$(sed -n 's/^story: *//p' "$BRIEF" | head -1)"
+
+  # The whole question, and the thread it sits in. A [CLARIFY] wraps over
+  # several lines — RAG-5's ran to twelve — so the thread goes in whole and the
+  # last question line is pointed at rather than extracted.
+  Q="$(grep -E '^[[:space:]]*\[(CLARIFY|SCOPE)' "$THREAD" | tail -1)"
+
+  # Counted from the journal like every other cycle here, so it cannot drift
+  # from what happened. Both verdicts count: a task whose worker has asked three
+  # questions is churning whether they were answered or sent up, and at that
+  # point the thing that needs a human is the task, not the question.
+  CYC=$(grep -cE '^[[:space:]]*\[(ANSWERED|ESCALATE:product)\]' "$AJOURNAL" 2>/dev/null | head -1)
+  CYC="${CYC:-0}"
+  if [ "$CYC" -ge "${MAX_REVIEW_CYCLES:-3}" ]; then
+    arecord "$(printf '[ASK] %s has raised %s question(s) the tech lead has already ruled on — decide this one' \
+      "$NUM" "$CYC")"
+    ./lib/notify.sh "techlead-$NUM" waiting "$NUM: $CYC questions already ruled on — needs you" \
+      2>/dev/null || true
+    echo "$NUM: question cap reached"; exit 4
+  fi
+
+  # The diff so far, which may not exist: a worker often asks before it has
+  # committed anything, and --review's hard refusal on a missing branch would be
+  # wrong here. "Nothing yet" is an answerable state.
+  DIFF_REF=""
+  if git rev-parse --verify -q "feature/CARD-$NUM" >/dev/null 2>&1 &&
+     git rev-parse --verify -q "story/$ST" >/dev/null 2>&1; then
+    DIFF_REF="story/$ST...feature/CARD-$NUM"
+  fi
+  if [ -n "$DIFF_REF" ]; then
+    DIFF_STAT="$(git diff --stat "$DIFF_REF" 2>/dev/null)"
+    DIFF_HINT="  git diff $DIFF_REF"
+  else
+    DIFF_STAT="(no feature/CARD-$NUM yet — the worker has committed nothing)"
+    DIFF_HINT="  (nothing committed yet; read the files in the brief)"
+  fi
+
+  # READ-ONLY, including answers/. The answer is appended by this script from
+  # the verdict line, not written by the agent: $ANSWERFILE is the only record
+  # of what was decided on this task, product writes to it too, and an agent
+  # with Write there can replace that record with one round's opinion. Append is
+  # a property of the harness here, not a request in the prompt.
+  ASET="spec/techlead-answer-settings.json"
+  cat > "$ASET" <<JSON
+{
+  "permissions": {
+    "allow": [
+      "Read", "Glob", "Grep", "TodoWrite",
+      "Bash(git log:*)", "Bash(git show:*)", "Bash(git diff:*)", "Bash(git grep:*)",
+      "Bash(ls:*)", "Bash(find:*)"
+    ],
+    "deny": [
+      "Edit", "Write", "MultiEdit", "NotebookEdit",
+      "Bash(git commit:*)", "Bash(git push:*)"
+    ]
+  }
+}
+JSON
+
+  PRIOR="(nothing has been decided on this task yet)"
+  [ -f "$ANSWERFILE" ] && PRIOR="$(cat "$ANSWERFILE")"
+
+  arecord "[ASSIGN] techlead cycle=$CYC :: the tech lead is reading the question on $NUM"
+
+  aout=$(timeout "${MAX_SECONDS:-3600}" claude -p "${MODEL_ARGS[@]}" --settings "$ASET" \
+    "$(cat .agents/roles/techlead-answer.md)
+
+Task: $NUM
+Story: $ST
+
+The question, as the worker wrote it:
+$Q
+
+The whole thread, for what has already been said about it — $THREAD:
+$(cat "$THREAD")
+
+The task brief:
+$(cat "$BRIEF")
+
+The criteria this story is held to. These are written down, so they are yours to
+quote:
+$(python3 scripts/list-criteria.py "$ST" 2>/dev/null)
+
+The requirements are in requirements/$ST.md.
+
+Already decided on this task, in $ANSWERFILE — do not contradict it and do not
+re-decide it:
+$PRIOR
+
+The work so far:
+$DIFF_HINT
+
+$DIFF_STAT
+
+End with exactly one verdict line, as the last line you write." \
+    --output-format json < /dev/null 2>>"$ALOG")
+  arc=$?
+  if [ "$arc" -ne 0 ]; then
+    { printf '\n--- techlead --answer exited %s ---\n' "$arc"; printf '%s\n' "$aout" | head -c 2000; } >> "$ALOG"
+    arecord "[STOP] the tech lead exited $arc on the question on $NUM"
+    exit 1
+  fi
+  printf '%s\n' "$aout" | head -c 4000 >> "$ALOG"
+
+  # Parse the JSON, then match whole lines — the same bug --review paid for:
+  # a grep over the raw JSON truncates the verdict at the first quote in the
+  # agent's own prose and loses the half that says what was decided.
+  #
+  # AND GRADE IT. An [ANSWERED] that cites no REQ-ID, no criterion id and no
+  # file path is not a report of what is written down — it is this role's one
+  # forbidden move, stated with authority — so it is rewritten as an escalation
+  # with every word kept, exactly as grade-review.py downgrades a [REWORK] that
+  # names no locus. A rule the agent can decline is not a rule.
+  AVERDICT="$(printf '%s' "$aout" | python3 -c '
+import json, re, sys
+raw = sys.stdin.read()
+try:
+    text = json.loads(raw).get("result") or ""
+except Exception:
+    text = raw
+pat = re.compile(r"^\s*\[(ANSWERED|ESCALATE:product)\]\s*(.*)$")
+hits = [m for m in (pat.match(ln) for ln in text.splitlines()) if m]
+if not hits:
+    sys.exit(0)
+kind, body = hits[-1].group(1), hits[-1].group(2).strip()
+cite = re.compile(r"REQ-\d{3}|\bc[0-9a-f]{7,}\b|[\w./-]+\.(?:py|md|sh|toml|json|txt|cfg|ini|sql|ya?ml)\b")
+if kind == "ANSWERED" and not (body and cite.search(body)):
+    print("[ESCALATE:product] " + (body or "(the tech lead wrote no answer)")
+          + " -- downgraded from [ANSWERED]: it cites no REQ-ID, no criterion id"
+          + " and no file, so it is a decision and not a reading")
+    print("no citation in the answer", file=sys.stderr)
+else:
+    print("[" + kind + "] " + body)
+')"
+  if [ -z "$AVERDICT" ]; then
+    arecord "[STOP] the tech lead read the question on $NUM and gave no verdict line"
+    echo "$NUM: no verdict"; exit 1
+  fi
+
+  case "$AVERDICT" in
+    \[ANSWERED\]*)
+      # THE ANSWER LANDS BEFORE THE VERDICT IS RECORDED. The journal line is a
+      # claim that the worker has an answer, and the dispatcher routes on it; a
+      # claim that outlives the thing it claims is how this loop comes to believe
+      # a question was settled while the answer went nowhere. So: write, check,
+      # then record.
+      #
+      # Appended, never overwritten. This file is the whole record of what was
+      # decided on this task and the worker reads it verbatim on its next round,
+      # so only the verdict goes in — the reasoning stays in $ALOG. Loose prose
+      # here is how an aside becomes a requirement nobody asked for.
+      #
+      # The write is checked because this runs as `product` while the answer
+      # lands beside files `delivery` created, and every recurring bug in this
+      # factory is an agent producing the right output into a file the harness
+      # could not write.
+      #
+      # The status is captured on its own line and NOT tested with `if ! {…} >>`.
+      # Bash gives a compound command whose redirection failed a status of 1, but
+      # negated — `if ! { printf a; } >> unwritable` — the branch does not fire,
+      # so the obvious spelling of this guard reports success on exactly the
+      # failure it exists to catch. Measured, on this bash.
+      { printf '\n## %s — the tech lead, on the question in %s\n\n' \
+          "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$THREAD"
+        printf '%s\n' "${AVERDICT#\[ANSWERED\] }"
+        printf '\nAsked: %s\nReasoning: %s\n' "$Q" "$ALOG"
+      } >> "$ANSWERFILE"
+      wrc=$?
+      if [ "$wrc" -ne 0 ] || [ ! -s "$ANSWERFILE" ]; then
+        arecord "[STOP] the tech lead answered $NUM and $ANSWERFILE could not be written"
+        echo "FAIL: cannot write $ANSWERFILE — the answer would be lost" >&2
+        exit 1
+      fi
+      chmod 0666 "$ANSWERFILE" 2>/dev/null || true
+      arecord "$AVERDICT"
+      # One inert breadcrumb on the thread a human reads, best-effort: it is a
+      # pointer, and the answer above is the record. [NOTE] and not [ANSWERED]
+      # because api.py matches the thread's marks by the prefix "[ANSWER", so
+      # the tech lead's own verdict word would read there as the human having
+      # answered — and [NOTE] is documented as moving nothing by accident.
+      printf '[NOTE] techlead :: answered the question from the criteria and the code; see %s\n' \
+        "$ANSWERFILE" >> "$THREAD" 2>/dev/null || true
+      chmod 0666 "$THREAD" 2>/dev/null || true
+      ./lib/notify.sh "techlead-$NUM" pr "$NUM: the tech lead answered the question" 2>/dev/null || true
+      echo "$NUM: answered by the tech lead"; exit 0 ;;
+    \[ESCALATE:product\]*)
+      arecord "$AVERDICT"
+      printf '[NOTE] techlead :: this one belongs to product — see %s\n' \
+        "$AJOURNAL" >> "$THREAD" 2>/dev/null || true
+      chmod 0666 "$THREAD" 2>/dev/null || true
+      echo "$NUM: up to product"; exit 3 ;;
+  esac
+  # Unreachable: the parser above emits one of those two or nothing at all. If a
+  # third verdict is ever added and this is forgotten, it says so rather than
+  # exiting 0 on a verdict nothing acted on.
+  arecord "[STOP] the tech lead gave a verdict this script does not route: $AVERDICT"
+  echo "$NUM: unroutable verdict"; exit 1
 fi
 
 

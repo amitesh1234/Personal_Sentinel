@@ -88,15 +88,57 @@ sweep_one() {                       # sweep_one <repo> -> 0 if it ran something
   done
 
   # 3. a question the floor raised that nobody has answered
+  #
+  # worker -> TECH LEAD -> product -> human, and the tech lead is the hop that
+  # was missing. A worker's question is usually technical — which abstraction,
+  # where does this belong, is this the right seam — and the tech lead can settle
+  # those from the code and the criteria without spending product's context or a
+  # human's attention. Only a question about what the product should DO goes up,
+  # and only a business question reaches a person.
+  #
+  # Whose turn it is comes from arithmetic, not from a flag: how many questions
+  # the thread carries, against how many the tech lead has ruled on. Reading the
+  # last mark instead would give the tech lead one look per TASK rather than one
+  # per question, so a worker that asked twice would be ignored the second
+  # time — the same bug step 2 documents on its own counter.
   for f in "$repo"/review/[0-9]*.md; do
     [ -f "$f" ] || continue
     last="$(grep -oE '^\[(CLARIFY|SCOPE|ANSWER)' "$f" | tail -1)"
     case "$last" in "[CLARIFY"|"[SCOPE") ;; *) continue ;; esac
     num="$(basename "$f" .md)"
-    tried "$repo" q "$num" && continue
-    log "$num: product is looking at the question"
-    ( cd "$repo" && ./product.sh "$num" --answer "$num" ) 2>&1 | sed "s/^/  [product $num] /"
-    return 0
+
+    asked=$(grep -cE '^[[:space:]]*\[(CLARIFY|SCOPE)' "$f" | head -1); asked="${asked:-0}"
+    # The tech lead's verdicts live in their own journal and not in the task
+    # thread: `[ANSWERED]` begins with `[ANSWER`, which is the prefix api.py
+    # reads as "answered", so writing it into the thread would close the
+    # question on the board on the tech lead's say-so.
+    tl="$repo/review/techlead-answer-$num.md"
+    ruled=0; verdict=""
+    if [ -f "$tl" ]; then
+      ruled=$(grep -cE '^[[:space:]]*\[(ANSWERED|ESCALATE:product)\]' "$tl" | head -1)
+      ruled="${ruled:-0}"
+      verdict="$(grep -oE '^[[:space:]]*\[(ANSWERED|ESCALATE:product)\]' "$tl" \
+                 | tr -d '[:blank:]' | tail -1)"
+    fi
+
+    if [ "$ruled" -lt "$asked" ]; then
+      tried "$repo" q "$num-ask$asked" && continue
+      log "$num: the tech lead is looking at the question"
+      ( cd "$repo" && ./techlead.sh --answer "$num" ) 2>&1 | sed "s/^/  [techlead $num] /"
+      return 0
+    fi
+
+    case "$verdict" in
+      '[ESCALATE:product]')
+        tried "$repo" q "$num-esc$asked" && continue
+        log "$num: the tech lead sent it up — product is looking at the question"
+        ( cd "$repo" && ./product.sh "$num" --answer "$num" ) 2>&1 | sed "s/^/  [product $num] /"
+        return 0 ;;
+      # [ANSWERED]: the worker has its answer in answers/CARD-<num>.md and
+      # nothing is owed here. The thread still reads [CLARIFY] until the worker
+      # resumes and clears it, which is the worker's job and not this loop's.
+      *) continue ;;
+    esac
   done
 
   # 4. a story the QA lead refused, which product has not yet answered
