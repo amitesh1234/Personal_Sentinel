@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# S26 — check-intake.sh: a story must be answerable before anyone works on it.
+# S26 — the two intake gates: a story must be answerable before anyone works
+#       on it. check-intake.sh judges the requirement and the task claims;
+#       check-criteria.sh judges the criteria, which the QA lead writes later.
 #
 # Every expensive failure this factory has had was an ambiguous or unreachable
 # requirement, not bad code — and each was detectable by reading files.
@@ -12,7 +14,7 @@ TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
 proj() {               # a repo with one story, one task, one module
   local P; P=$(mktemp -d "$TMP/pXXXXXX")
   mkdir -p "$P/requirements" "$P/tasks/demo" "$P/scripts" "$P/src"
-  cp "$ROOT/scripts/check-intake.sh" "$P/scripts/"
+  cp "$ROOT/scripts/check-intake.sh" "$ROOT/scripts/check-criteria.sh" "$P/scripts/"
   cat > "$P/src/thing.py" <<'PY'
 def existing_call():
     return 1
@@ -32,7 +34,10 @@ task() {               # task <dir> <claims>
   printf -- '---\ntask: "0001"\nstory: demo\ntitle: T\nclaims: [%s]\nfiles: [src/thing.py]\n---\n' \
     "$2" > "$P/tasks/demo/0001-t.md"
 }
-run() { ( cd "$1" && ./scripts/check-intake.sh demo 2>&1 ); }
+run()  { ( cd "$1" && ./scripts/check-intake.sh demo 2>&1 ); }
+# The criteria checks moved out of check-intake when the QA lead took
+# ownership of the criteria. Same assertions, second script.
+crit() { ( cd "$1" && ./scripts/check-criteria.sh demo 2>&1 ); }
 
 echo "S26 · check-intake.sh"
 
@@ -42,7 +47,7 @@ GOOD='**REQ-001** — WHEN a thing happens THE SYSTEM SHALL record it'
 P=$(proj); story "$P" "$GOOD" "it records exactly one row"; task "$P" REQ-001
 out=$(run "$P"); rc=$?
 eq       "S26.1  a well-formed story passes" 0 "$rc"
-contains "S26.2  ...and says so" "answerable" "$out"
+contains "S26.2  ...and says so" "well-formed" "$out"
 
 # --- EARS ------------------------------------------------------------------
 # A requirement with no trigger cannot become a test that runs at a moment in
@@ -56,14 +61,16 @@ P=$(proj); story "$P" '**REQ-001** — WHEN <trigger> THE SYSTEM SHALL do it' "i
 out=$(run "$P")
 contains "S26.5  an unfilled <trigger> placeholder is caught" "placeholder" "$out"
 
-# --- criteria --------------------------------------------------------------
+# --- criteria, now check-criteria.sh's business ----------------------------
 P=$(proj); story "$P" "$GOOD"; task "$P" REQ-001
 out=$(run "$P"); rc=$?
-eq       "S26.6  a requirement with no criteria fails" 1 "$rc"
+eq       "S26.6a a requirement with no criteria PASSES intake" 0 "$rc"
+out=$(crit "$P"); rc=$?
+eq       "S26.6  a requirement with no criteria fails check-criteria" 1 "$rc"
 contains "S26.7  ...because QA would have to invent them" "invent" "$out"
 
 P=$(proj); story "$P" "$GOOD" "it is fast"; task "$P" REQ-001
-out=$(run "$P"); rc=$?
+out=$(crit "$P"); rc=$?
 eq       "S26.8  a criterion naming no observable fails" 1 "$rc"
 
 # --- claims ----------------------------------------------------------------
@@ -91,12 +98,12 @@ P=$(proj)
   && printf 'def search(x):\n    return x\n' > src/search.py \
   && git add -A && git commit -qm "add search" ) >/dev/null 2>&1
 story "$P" "$GOOD" "search no longer returns a deleted row"; task "$P" REQ-001
-out=$( cd "$P" && ./scripts/check-intake.sh demo --branch old 2>&1 ); rc=$?
+out=$( cd "$P" && ./scripts/check-criteria.sh demo --branch old 2>&1 ); rc=$?
 eq       "S26.13 a criterion naming code absent from the branch fails" 1 "$rc"
 contains "S26.14 ...and names the symbol" "search" "$out"
 contains "S26.15 ...and says the branch may simply be behind" "unmerged" "$out"
 
-out=$( cd "$P" && ./scripts/check-intake.sh demo --branch main 2>&1 ); rc=$?
+out=$( cd "$P" && ./scripts/check-criteria.sh demo --branch main 2>&1 ); rc=$?
 eq       "S26.16 ...and passes on the branch where the code IS" 0 "$rc"
 
 # An ordinary English word that this repo does not define is not a symbol.

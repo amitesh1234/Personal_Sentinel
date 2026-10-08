@@ -162,7 +162,12 @@ if [ "$SET_READABLE" = 1 ]; then
   check "deny list is non-empty" "${nd:-0} rules" gt0 "$nd"
   nh="$(jq -r '.hooks.PreCompact | length' "$SET" 2>/dev/null)"
   check "PreCompact hook registered" "${nh:-0} matcher(s)" gt0 "$nh"
-  if [ "$(owner_of "$SET")" = "$PRODUCT" ]; then
+    # The invariant is that DELIVERY cannot write this file, not that product
+    # owns it. 20-claude-config.sh installs it as root, which is strictly
+    # stronger — and this demanded `product` exactly, so it reported the
+    # stronger arrangement as a failure, claiming "the agent can delete its
+    # own deny rules" about a file the agent cannot touch.
+    if [ "$(owner_of "$SET")" != "$DELIVERY" ] && ! has_bit "$SET" 00020; then
     row PASS "settings.json not $DELIVERY-writable" "$(owner_of "$SET"):$(group_of "$SET") $(mode_of "$SET")"
   else
     row FAIL "settings.json not $DELIVERY-writable" "owned by $(owner_of "$SET") — the agent can delete its own deny rules"
