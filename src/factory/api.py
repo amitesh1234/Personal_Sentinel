@@ -214,7 +214,7 @@ CREW: list[dict[str, Any]] = [
      "department": "product", "model_var": "LEAD_MODEL",   "phase": 2, "live": True,
      "room": "product", "gx": 9.0, "gy": 1.6},
     {"id": "techlead",  "label": "Tech lead",   "role": "splits into tasks",
-     "department": "tech",    "model_var": "LEAD_MODEL",   "phase": 4, "live": False,
+     "department": "tech",    "model_var": "LEAD_MODEL",   "phase": 4, "live": True,
      "room": "tech",    "gx": 8.0, "gy": 6.4},
     {"id": "work",      "label": "Tech worker", "role": "implements",
      "department": "tech",    "model_var": "WORKER_MODEL", "phase": 1, "live": True,
@@ -386,7 +386,7 @@ def _story_desk_work(repo: Path, board_state: dict[str, Any]) -> dict[str, list[
     floor sent up. Nothing is stored, so nothing can disagree with what is
     actually on disk.
     """
-    out: dict[str, list[dict[str, Any]]] = {"spec": [], "qa-design": []}
+    out: dict[str, list[dict[str, Any]]] = {"spec": [], "qa-design": [], "techlead": []}
 
     # product: asks waiting to become stories
     for ask in sorted((repo / "inbox").glob("*.md")) if (repo / "inbox").is_dir() else []:
@@ -424,6 +424,20 @@ def _story_desk_work(repo: Path, board_state: dict[str, Any]) -> dict[str, list[
             # finds the question and lights the desk the right colour by itself.
             out["spec"].append({"id": thread.stem, "title": f"question on {thread.stem}",
                                 "status": "review", "story": "", "review_cycles": 0})
+
+    # techlead: a story the QA lead passed, with criteria, that nobody has split
+    # into tasks yet. Counted like the other two story roles — this desk owns a
+    # STORY, and the task machinery would show it idle while it was working.
+    for crit in sorted((repo / "review").glob("criteria-*.md")) if (repo / "review").is_dir() else []:
+        slug = crit.stem[len("criteria-"):]
+        verdict = repo / "review" / f"design-{slug}.md"
+        if not verdict.is_file() or "[READY]" not in verdict.read_text(
+                encoding="utf-8", errors="replace"):
+            continue
+        if (repo / "tasks" / slug).is_dir() and any((repo / "tasks" / slug).glob("*.md")):
+            continue          # already split; the arithmetic is checks.sh's to judge
+        out["techlead"].append({"id": slug, "title": f"split {slug.replace('-', ' ')}",
+                                "status": "queued", "story": slug, "review_cycles": 0})
 
     # product's OWN questions, raised while hardening an ask before any task
     # exists. These live in review/product-<slug>.md, which the glob above

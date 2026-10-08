@@ -118,7 +118,24 @@ sweep_one() {                       # sweep_one <repo> -> 0 if it ran something
     return 0
   done
 
-  # 5. a story written but not yet judged answerable
+  # 5. a story the QA lead passed, with criteria, that nobody has split
+  #
+  # After qa-lead and before any worker. One pass, no judge: the criteria make
+  # the check arithmetic, so there is nothing here for a second model to argue
+  # about. See techlead.sh's header for the measured reason.
+  for f in "$repo"/review/criteria-*.md; do
+    [ -f "$f" ] || continue
+    slug="$(basename "$f" .md)"; slug="${slug#criteria-}"
+    grep -qE '^[[:space:]]*\[READY\]' "$repo/review/design-$slug.md" 2>/dev/null || continue
+    cap="$(sed -n 's/^MAX_CRITERIA_PER_TASK=//p' "$repo/factory.conf" 2>/dev/null | head -1)"
+    ( cd "$repo" && python3 scripts/check-decomp.py "$slug" "${cap:-}" ) >/dev/null 2>&1 && continue
+    tried "$repo" split "$slug" && continue
+    log "$slug: the tech lead is splitting the story"
+    ( cd "$repo" && ./techlead.sh "$slug" ) 2>&1 | sed "s/^/  [techlead $slug] /"
+    return 0
+  done
+
+  # 6. a story written but not yet judged answerable
   for f in "$repo"/requirements/*.md; do
     [ -f "$f" ] || continue
     slug="$(basename "$f" .md)"
