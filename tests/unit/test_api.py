@@ -342,3 +342,241 @@ def test_a_story_question_reads_as_plain_line_plus_technical_detail(tmp_path: Pa
     assert "src/thing.py:10" not in entries[0]["ask"], "technical scope leaked into the line"
     assert "src/thing.py:10" in entries[0]["detail"]
     assert entries[0]["id"], "a question with no id cannot be answered individually"
+
+
+# --- progress rollups ------------------------------------------------------
+#
+# The owner's two questions: how many stories are pending, and how far through is
+# each one. The data was always there — board() nests tasks under stories and
+# each carries a status — and nothing added it up, so the answer was "read the
+# nine rows yourself", which is not an answer you can get in a chat message.
+def _tasks(*statuses: str) -> list[dict[str, object]]:
+    """Task rows with nothing in them but what the rollup reads."""
+    return [{"id": f"{n:04d}", "status": s} for n, s in enumerate(statuses, 1)]
+
+
+def test_a_third_of_a_story_reads_as_a_third() -> None:
+    """Floor, not round, and no float leaking into the payload: `percent` is what
+    a sentence is built from, and "33.33333333333333% done" is not a sentence."""
+    from factory.api import _story_progress
+    got = _story_progress(_tasks("merged", "working", "draft"))
+    assert got["done"] == 1
+    assert got["percent"] == 33, got
+    assert isinstance(got["percent"], int)
+
+
+def test_a_nearly_finished_story_is_not_reported_finished() -> None:
+    """The one number someone acts on. Rounding 199/200 up to 100 says the story
+    is done while a task is still open, and nothing downstream can tell."""
+    from factory.api import _story_progress
+    assert _story_progress(_tasks(*(["merged"] * 199), "working"))["percent"] == 99
+
+
+def test_a_story_with_no_tasks_divides_by_nothing() -> None:
+    """Product writes requirements/<slug>.md before the split runs, so EVERY
+    story is briefly task-less. A ZeroDivisionError here comes out of state(),
+    which has no per-story recovery, and blanks the whole board."""
+    from factory.api import _story_progress
+    got = _story_progress([])
+    assert got == {"tasks": 0, "done": 0, "in_flight": 0, "waiting": 0,
+                   "pending": 0, "percent": 0}, got
+
+
+def test_an_unsplit_story_is_not_a_finished_story() -> None:
+    """`done == tasks` is vacuously true of a story with no tasks. Without the
+    guard a freshly specced project — six stories, nothing split yet — reports
+    itself complete, which is the single most wrong sentence this can produce."""
+    from factory.api import _project_progress
+    got = _project_progress([{"slug": "unsplit", "tasks": []}])
+    assert got["stories"] == 1
+    assert got["stories_done"] == 0, "a story nobody has split is not done"
+    assert got["percent"] == 0
+    # And it is pending, not nothing: the ask is written and nothing has come out
+    # of it. Counted as neither, a just-specced project is indistinguishable from
+    # an empty one, which is the pair the owner most needs to tell apart.
+    assert got["stories_pending"] == 1
+
+
+def test_every_status_lands_in_exactly_one_bucket() -> None:
+    """The vocabulary is read out of board._derive_status's own source, the way
+    test_floor.py reads it, so adding a tenth status fails HERE rather than being
+    silently counted as "not started" — which is how `approved` reached two of its
+    five consumers and drew a fully reviewed task as nobody's."""
+    import inspect
+    import re
+
+    from factory import board
+    from factory.api import TASK_BUCKET, _story_progress
+    statuses = set(re.findall(r'return "(\w+)"', inspect.getsource(board._derive_status)))
+    assert {"approved", "landed", "merged"} <= statuses, "read the wrong function"
+
+    missing = sorted(statuses - set(TASK_BUCKET))
+    assert not missing, f"TASK_BUCKET has no bucket for {missing}"
+    assert set(TASK_BUCKET.values()) == {"done", "in_flight", "waiting", "pending"}
+    assert not set(TASK_BUCKET) - statuses, "TASK_BUCKET buckets a word nothing derives"
+
+    # And the buckets partition: one story holding one task of every status must
+    # add up to the total, or a caller rendering all four lines shows numbers
+    # that do not sum to the figure beside them.
+    got = _story_progress(_tasks(*sorted(statuses)))
+    assert got["tasks"] == len(statuses)
+    assert got["done"] + got["in_flight"] + got["waiting"] + got["pending"] == len(statuses)
+
+
+def test_an_unknown_status_is_counted_somewhere_rather_than_crashing() -> None:
+    """Belt and braces behind the test above. A KeyError out of here reaches
+    state(), which has no recovery, and a blank board looks exactly like a project
+    with nothing in it — the difference that matters most on the screen."""
+    from factory.api import _story_progress
+    got = _story_progress(_tasks("merged", "sideways"))
+    assert got["tasks"] == 2
+    assert got["done"] + got["in_flight"] + got["waiting"] + got["pending"] == 2
+    assert got["pending"] == 1, "the fallback must not invent an alarm"
+
+
+def test_landed_is_not_done_because_it_is_not_on_the_trunk() -> None:
+    """`landed` is merged into the story branch only. Calling it done answers
+    "how many tasks are done" with work no user can reach — and the number would
+    have to go DOWN the first time a story branch was abandoned."""
+    from factory.api import TASK_BUCKET, _story_progress
+    assert TASK_BUCKET["landed"] == "waiting"
+    got = _story_progress(_tasks("landed", "landed"))
+    assert got["done"] == 0 and got["percent"] == 0
+    assert got["waiting"] == 2, "the only move left is yours, so it is on your desk"
+
+
+def test_waiting_on_you_is_blocked_approved_and_landed_and_nothing_else() -> None:
+    """Named explicitly, because the three wait for three different reasons and
+    merging them was a decision: `blocked` wants a decision, `approved` wants a
+    merge, `landed` wants the story taken to trunk. All three are your move, and
+    the per-task status is one field away for a caller that wants them apart."""
+    from factory.api import TASK_BUCKET, _project_progress, _story_progress
+    assert {s for s, b in TASK_BUCKET.items() if b == "waiting"} == {
+        "blocked", "approved", "landed"}
+    story = {"slug": "s", "tasks": _tasks("blocked", "approved", "landed", "working",
+                                         "defect", "review", "draft", "queued", "merged")}
+    story["progress"] = _story_progress(story["tasks"])
+    assert story["progress"]["waiting"] == 3
+    assert _project_progress([story])["waiting_on_you"] == 3
+
+
+def test_a_task_an_agent_is_fixing_is_not_waiting_on_you() -> None:
+    """All four verdicts that derive `defect` send it back to an AGENT — [REWORK]
+    to the worker, [WEAK-TEST] to the QA worker, [SPLIT-WRONG] to the split. It
+    becomes yours only at the cycle cap, which _derive_status derives as
+    `blocked`. Bucketing defect as waiting would put every send-back on your desk
+    and make the one number that asks for something unreadable."""
+    from factory.api import _story_progress
+    got = _story_progress(_tasks("defect", "review", "working"))
+    assert got["in_flight"] == 3 and got["waiting"] == 0
+
+
+def test_a_queued_task_has_not_started() -> None:
+    """Start was pressed and no agent has it: no branch, no commits, nothing has
+    happened to the code. In flight would claim an agent is working on it."""
+    from factory.api import _story_progress
+    got = _story_progress(_tasks("draft", "queued"))
+    assert got["pending"] == 2 and got["in_flight"] == 0
+
+
+def test_the_project_totals_are_the_sum_over_the_stories() -> None:
+    """The invariant a caller leans on: the figure at the top and the figures in
+    the list are the same arithmetic. Two separate derivations disagree the first
+    time one is edited alone, which is this module's whole thesis."""
+    from factory.api import _project_progress, _story_progress
+    stories = [
+        {"slug": "a", "tasks": _tasks("merged", "merged", "working")},
+        {"slug": "b", "tasks": _tasks("blocked", "draft")},
+        {"slug": "c", "tasks": []},
+        {"slug": "d", "tasks": _tasks("landed", "merged", "review", "queued")},
+    ]
+    for s in stories:
+        s["progress"] = _story_progress(s["tasks"])
+    got = _project_progress(stories)
+
+    assert got["tasks"] == sum(s["progress"]["tasks"] for s in stories) == 9
+    assert got["tasks_done"] == sum(s["progress"]["done"] for s in stories) == 3
+    assert got["waiting_on_you"] == sum(s["progress"]["waiting"] for s in stories) == 2
+    assert got["stories"] == 4
+    assert got["percent"] == 33, "3 of 9, floored"
+
+
+def test_the_story_counters_say_which_stories_need_you() -> None:
+    from factory.api import _project_progress, _story_progress
+    stories = [
+        {"slug": "done", "tasks": _tasks("merged", "merged")},
+        {"slug": "untouched", "tasks": _tasks("draft", "queued")},
+        {"slug": "busy", "tasks": _tasks("working", "merged")},
+        {"slug": "unsplit", "tasks": []},
+    ]
+    for s in stories:
+        s["progress"] = _story_progress(s["tasks"])
+    got = _project_progress(stories)
+    assert got["stories_done"] == 1
+    assert got["stories_pending"] == 2, "the unsplit story is pending too"
+    assert got["stories_active"] == 1
+
+
+def test_a_story_whose_branch_is_complete_is_ready_for_you_not_done() -> None:
+    """The gap the three contract counters cannot express: all tasks landed means
+    the story branch is finished and nothing has reached the trunk, so it is
+    neither done, nor pending, nor active — and it is the one thing on the
+    owner's list that they can act on in one move."""
+    from factory.api import _project_progress, _story_progress
+    story = {"slug": "ready", "tasks": _tasks("landed", "merged", "landed")}
+    story["progress"] = _story_progress(story["tasks"])
+    got = _project_progress([story])
+    assert got["stories_ready"] == 1
+    assert got["stories_done"] == 0 and got["stories_active"] == 0
+    assert got["stories_pending"] == 0
+
+
+def test_a_finished_story_is_not_offered_for_merging_again() -> None:
+    """Without the `landed` floor this is a second, worse spelling of
+    stories_done: every story that finished would land on the owner's to-merge
+    list and stay there."""
+    from factory.api import _project_progress
+    assert _project_progress([{"slug": "s", "tasks": _tasks("merged", "merged")}])[
+        "stories_ready"] == 0
+
+
+def test_one_blocked_task_stops_a_story_being_ready_to_merge() -> None:
+    """`done + waiting == tasks` is also true with one task blocked on a [SCOPE],
+    which is ready for nothing until someone answers the question — so readiness
+    reads the statuses, not the coarse bucket."""
+    from factory.api import _project_progress
+    got = _project_progress([{"slug": "s", "tasks": _tasks("merged", "landed", "blocked")}])
+    assert got["stories_ready"] == 0
+    assert got["waiting_on_you"] == 2
+
+
+def test_the_rollup_only_adds_keys(tmp_path: Path) -> None:
+    """floor.py and the UI read counts, stories, orphan_tasks, crew, rooms and
+    corridor. Progress is additive or it is a rewrite of the board."""
+    from factory.api import state
+    for sub in ("requirements", "tasks", "logs/tasks", "review"):
+        (tmp_path / sub).mkdir(parents=True)
+    (tmp_path / "requirements" / "thing.md").write_text(
+        "---\ntitle: A thing\n---\n\n- REQ-001 WHEN asked THE SYSTEM SHALL answer.\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "tasks" / "thing").mkdir()
+    # `task: "0001"`, quoted, the way intake writes it — board._card_number only
+    # zero-pads a string of digits, so "CARD-0001" here is passed through whole
+    # and every journal lookup goes to review/CARD-0001.md, which never exists.
+    # The task then reads `draft` whatever its journal says, and the fixture
+    # quietly stops testing anything but the draft path.
+    (tmp_path / "tasks" / "thing" / "0001-do-it.md").write_text(
+        '---\ntask: "0001"\nstory: thing\ntitle: Do it\n---\n', encoding="utf-8")
+    (tmp_path / "review" / "0001.md").write_text(
+        "[APPROVE] the lead read it\n", encoding="utf-8")
+
+    got = state(tmp_path, tmp_path / "index.db")
+    for key in ("counts", "stories", "orphan_tasks", "crew", "rooms", "corridor"):
+        assert key in got, f"{key} went missing"
+    assert got["counts"] == {"approved": 1}, "the flat tally is untouched"
+    assert got["stories"][0]["progress"] == {
+        "tasks": 1, "done": 0, "in_flight": 0, "waiting": 1, "pending": 0, "percent": 0}
+    assert got["project_progress"]["stories"] == 1
+    assert got["project_progress"]["tasks"] == 1
+    assert got["project_progress"]["waiting_on_you"] == 1

@@ -28,7 +28,8 @@ belongs to `Module` docs only.
 
 - `terms/factory-vocabulary.md` · Term · Card, oracle, gate, worktree, tier, REQ-ID — one word per idea, used consistently. · —
 - `terms/signal-tags.md` · Term · The six routing tags and three severities. Routed by regex, never by a model. · —
-- `terms/task-status.md` · Term · The nine task statuses, the verdicts that derive them, and every consumer of a new one. · —
+- `terms/task-status.md` · Term · The nine task statuses and what derives each one. · —
+- `terms/task-status-consumers.md` · Term · Every consumer of the status vocabulary, and what a missing entry costs. · —
 
 ## Constraints
 

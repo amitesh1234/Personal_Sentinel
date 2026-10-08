@@ -43,7 +43,7 @@ from factory.projects import create as create_project
 from factory.projects import describe as describe_project
 from factory.projects import discover as discover_projects
 
-__all__ = ["ANDON", "serve", "state"]
+__all__ = ["ANDON", "TASK_BUCKET", "serve", "state"]
 
 #: Status -> andon lamp. Green is not "good", it is "nobody is waiting on you".
 #: Red is reserved for a card that has stopped and needs a human; amber for one
@@ -83,6 +83,182 @@ DEPARTMENT: dict[str, str] = {
 
 #: Where a desk sits. Used when the status alone cannot say.
 ROLE_DEPARTMENT: dict[str, str] = {"work": "tech", "qa-exec": "qa", "spec": "product"}
+
+#: Status -> which of the four rollup buckets it counts in. The nine statuses
+#: partition into exactly four, because the question a rollup answers is "where
+#: is the work" and four answers is as many as anyone reads in a chat message:
+#: finished, a machine has it, you have it, nobody has it.
+#:
+#: This is a table and not an `if` chain for the same reason ANDON and DEPARTMENT
+#: are: `test_every_status_lands_in_exactly_one_bucket` reads the vocabulary out
+#: of board._derive_status's own source and asserts it is covered here, so a
+#: tenth status is a failing test rather than a silently miscounted task. That
+#: test exists because `approved` was once added to the derivation and to two of
+#: its five consumers, and the three it missed drew a fully reviewed task as
+#: "nobody has it".
+#:
+#: The judgement calls, each of which is a real decision and not an obvious one:
+#:
+#: `landed` is NOT done. It means merged into the story branch and not onto the
+#: trunk, so the code is not in the product — a rollup that called it done would
+#: answer "how many tasks are done" with a number including work no user can
+#: reach, and the first time a story branch was abandoned the number would have
+#: to go DOWN. It is `waiting` instead, which is also the truthful thing: the
+#: only remaining move is a human taking the story to the trunk.
+#:
+#: `approved` and `blocked` are both `waiting`, deliberately merged. They wait
+#: for different reasons — `blocked` wants a decision, `approved` wants a merge —
+#: but the rollup's job is the count of things on your desk, and the reason is
+#: already one field away in `stories[].tasks[].status` for any caller that wants
+#: to split them. Two keys would mean a formatter that renders one and forgets
+#: the other, which is an answer of "nothing is waiting on you" while something
+#: is; one key cannot be half-rendered.
+#:
+#: `approved` counts as waiting even though factory.conf's MERGE_BY=techlead
+#: hands that merge to the dispatcher. Reading MERGE_BY here is not enough to be
+#: right: dispatch.sh REFUSES to delegate while TRUNK=main (merge-story.sh lands
+#: the trunk with a local update-ref the remote's pre-receive hook never sees),
+#: so an honest answer would have to replicate that refusal too — a second copy
+#: of the dispatcher's gate, in Python, which will disagree with it the first
+#: time either is edited alone. floor._owner already made this exact trade and
+#: named the cost: an over-report of a card for the minutes before the
+#: dispatcher lands it, against an under-report that hides every approved card.
+#: Both files now say the same thing, which is worth more than either being
+#: marginally more precise.
+#:
+#: `defect` is in flight, not waiting. All four verdicts that derive it send the
+#: task back to an *agent* — [REWORK] to the worker, [WEAK-TEST] to the QA
+#: worker, [SPLIT-WRONG] to the split — so nothing is on your desk. It is only
+#: `blocked` when the cycle cap turns it into an escalation, and _derive_status
+#: ranks the cap above the verdicts for precisely that reason.
+#:
+#: `queued` is pending, not in flight. A human pressed Start and no agent has
+#: picked it up: no branch, no commits, nothing has happened to the code. Owner's
+#: question is "how many tasks are done vs pending", and a task whose only
+#: evidence is a note in the journal is pending by any reading.
+TASK_BUCKET: dict[str, str] = {
+    "draft": "pending",
+    "queued": "pending",
+    "working": "in_flight",
+    "defect": "in_flight",
+    "review": "in_flight",
+    "approved": "waiting",
+    "blocked": "waiting",
+    "landed": "waiting",
+    "merged": "done",
+}
+
+
+def _story_progress(tasks: list[dict[str, Any]]) -> dict[str, int]:
+    """One story's task tally: the four buckets, the total, and a percentage.
+
+    The four buckets sum to ``tasks`` by construction — every status is in
+    TASK_BUCKET and each status is in one bucket — which is what lets a caller
+    render "3 of 7 done, 2 with an agent, 1 with you, 1 not started" and have the
+    numbers add up on screen. A rollup whose parts do not sum to its total is
+    read as a bug in the factory, not in the rollup.
+
+    An unknown status counts as `pending` rather than raising. A KeyError here
+    would come out of state(), which has no per-story recovery, so one status
+    nobody has taught this table would blank the board for every project — the
+    same failure board._review_state takes errors="replace" to avoid. Pending is
+    the fallback that cannot invent an alarm: it under-reports progress, which
+    looks like work not yet done, rather than summoning you to a task that needs
+    nothing. The loud part is the test, not the runtime.
+    """
+    counts = dict.fromkeys(("done", "in_flight", "waiting", "pending"), 0)
+    for task in tasks:
+        bucket = TASK_BUCKET.get(str(task.get("status") or "draft"), "pending")
+        counts[bucket] += 1
+    total = len(tasks)
+    return {
+        "tasks": total,
+        **counts,
+        # Floor, not round: 99% must mean "not finished". A story with 199 of 200
+        # tasks merged rounding to 100% is the one number on the screen that
+        # would be a lie, and it is the number someone acts on.
+        #
+        # `or 0` on an empty story rather than a guard above, because a story
+        # with no tasks is NORMAL — product writes requirements/<slug>.md before
+        # the split exists, so every story is briefly task-less — and the
+        # division would raise on the most ordinary state in the factory.
+        "percent": (counts["done"] * 100 // total) if total else 0,
+    }
+
+
+def _story_is_ready(tasks: list[dict[str, Any]]) -> bool:
+    """Is this story's branch complete and waiting on a human to take it to trunk?
+
+    Every task merged or landed, and at least one landed. The `landed` floor is
+    what stops this from being a second, worse spelling of `stories_done`: a story
+    whose tasks are all `merged` is already on the trunk and there is nothing left
+    to merge, so offering it as ready would put a story on the owner's list every
+    time one finished.
+    """
+    statuses = [str(t.get("status") or "draft") for t in tasks]
+    return bool(statuses) and all(s in ("merged", "landed") for s in statuses) and (
+        "landed" in statuses
+    )
+
+
+def _project_progress(stories: list[dict[str, Any]]) -> dict[str, int]:
+    """The per-project rollup, summed over the stories' own tallies.
+
+    Summed over `stories`, which deliberately excludes `orphan_tasks` — tasks
+    whose `story:` names no file in requirements/. Same choice `counts` already
+    makes, and it has to be: the invariant a caller can rely on is that the
+    project totals equal the sum of the story totals, and an orphan belongs to no
+    story. The cost is real and worth stating — a repo with orphans under-reports
+    its task count here — but `orphan_tasks` is a non-empty list in the same
+    payload, which is where a repo problem should be read, not folded into a
+    percentage that then disagrees with the stories above it.
+
+    The three story counters are mutually exclusive and NOT exhaustive. A story
+    whose every task has landed is none of done, pending or active: it is a story
+    waiting on you, and `stories_ready` is the one that says so.
+    """
+    tally = [s.get("progress") or _story_progress(s.get("tasks") or []) for s in stories]
+    tasks = sum(t["tasks"] for t in tally)
+    tasks_done = sum(t["done"] for t in tally)
+    return {
+        "stories": len(stories),
+        # "and at least one task" is the whole subtlety. `done == tasks` is
+        # vacuously true of a story nobody has split yet, so without the
+        # `t["tasks"]` guard a freshly specced project — six stories, no tasks —
+        # reports itself 100% complete, every story done. That is the single most
+        # wrong sentence this function could produce.
+        "stories_done": sum(1 for t in tally if t["tasks"] and t["done"] == t["tasks"]),
+        # A task-less story IS pending, and counted here. It is the most pending
+        # thing in the project: the ask is written and nothing has been split out
+        # of it. Excluding it would make a project that has only just been
+        # specced read 0 done, 0 pending, 0 active — indistinguishable from an
+        # empty one, which is the state the owner most needs to tell apart.
+        # "No task started" is the same definition the story buckets use, so the
+        # two cannot drift: every task in `pending`.
+        "stories_pending": sum(1 for t in tally if t["pending"] == t["tasks"]),
+        "stories_active": sum(1 for t in tally if t["in_flight"]),
+        # Beyond the published contract, and here because the three counters
+        # above cannot express it: every task is merged or landed, with at least
+        # one landed, so the story branch is complete and the only remaining move
+        # is yours. This is the state the owner asked to be able to see, and it
+        # is invisible in `stories_done` by design — nothing has reached the
+        # trunk.
+        #
+        # Read off the statuses rather than the tally, because `waiting` is the
+        # coarse bucket: `done + waiting == tasks` is also true of a story with
+        # one task blocked on a [SCOPE] and the rest merged, which is the
+        # opposite of ready to merge — it is ready for nothing until someone
+        # answers the question.
+        "stories_ready": sum(1 for s in stories if _story_is_ready(s.get("tasks") or [])),
+        "tasks": tasks,
+        "tasks_done": tasks_done,
+        # Exactly the story-level `waiting`, summed: blocked, approved and
+        # landed. Named differently because at project level it is the one number
+        # that asks for something — "7 tasks waiting on you" — and `waiting`
+        # alone reads as the factory waiting, which is the opposite party.
+        "waiting_on_you": sum(t["waiting"] for t in tally),
+        "percent": (tasks_done * 100 // tasks) if tasks else 0,
+    }
 
 
 def _department(status: str, assignee: str) -> str:
@@ -189,12 +365,26 @@ def state(repo: Path | None = None, db_path: Path | None = None) -> dict[str, An
             task["pressure"] = _pressure(task, max_cycles)
             counts[status] = counts.get(status, 0) + 1
 
+    # Attached to the story rather than served as a parallel list keyed by slug.
+    # A second structure the caller has to join is a second structure that can be
+    # out of date with the first, and the one consumer that forgets the join
+    # renders a story's tasks beside another story's totals.
+    #
+    # Note the name collides with floor.py's TASK-level `progress`, which is
+    # round-of-N for a loop that is running right now. Different level, different
+    # question: that one is "how far through this attempt", this one is "how much
+    # of this story is done". Neither is a candidate to be the other.
+    stories = raw.get("stories", [])
+    for story in stories:
+        story["progress"] = _story_progress(story.get("tasks") or [])
+
     result = {
         "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "max_review_cycles": max_cycles,
         "counts": counts,
-        "stories": raw.get("stories", []),
+        "stories": stories,
         "orphan_tasks": raw.get("orphan_tasks", []),
+        "project_progress": _project_progress(stories),
         "rooms": ROOMS,
         "corridor": CORRIDOR,
     }
