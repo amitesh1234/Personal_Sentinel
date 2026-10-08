@@ -28,7 +28,15 @@ def main(argv: list[str]) -> int:
     if not f.is_file():
         print(f"  (no {f})")
         return 1
-    for cid, (req, text) in decomp.read_criteria(f).items():
+    try:
+        criteria = decomp.read_criteria(f)
+    except decomp.CollidingCriteria as exc:
+        # The tech lead runs this FIRST, so it is the first place a colliding
+        # criteria file can be caught — before any task claims an id that is
+        # about to stop existing.
+        print(f"  FAIL {exc}")
+        return 1
+    for cid, (req, text) in criteria.items():
         print(f"  {cid}  [{req}]  {text}")
     return 0
 

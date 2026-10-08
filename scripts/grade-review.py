@@ -40,11 +40,27 @@ def grade(line: str) -> tuple[str, str]:
     stripped = line.strip()
     if not stripped.startswith("[REWORK"):
         return stripped, ""
-    body = stripped.split("]", 1)[1] if "]" in stripped else ""
+    # An unclosed bracket must not delete the finding. This was
+    # `split("]", 1)[1] if "]" in stripped else ""`, so a reviewer who typed
+    # `[REWORK src/a.py:1 — breaks when blank` and never closed the bracket got
+    # "downgraded — no file:line, no consequence" and lost every word they
+    # wrote. Both parts were there; nothing had looked at them. A typo in one
+    # character silently discarded a real defect, against this module's own
+    # promise to keep every word.
+    body = stripped.split("]", 1)[1] if "]" in stripped else stripped[len("[REWORK"):]
+
     missing = []
     if not LOCATION.search(body):
         missing.append("no file:line")
-    if not CONSEQUENCE.search(body):
+    # Look for the consequence in what is LEFT once the file:line spans are
+    # removed. `/` is a word boundary and most of the CONSEQUENCE alternatives
+    # carry no trailing space, so a path supplied the word by itself:
+    # `[REWORK] src/broken/x.py:3 is untidy` stood as a blocking REWORK having
+    # named no consequence at all — and the laziest reviews are exactly the
+    # ones that would have slipped through. "when " and friends were safe only
+    # because of their trailing space, which was luck rather than design.
+    prose = LOCATION.sub(" ", body)
+    if not CONSEQUENCE.search(prose):
         missing.append("no consequence")
     if not missing:
         return stripped, ""

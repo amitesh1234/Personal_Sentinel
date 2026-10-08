@@ -45,8 +45,27 @@ def criterion_id(text: str) -> str:
     return "c" + hashlib.sha256(norm.encode("utf-8")).hexdigest()[:7]
 
 
+class CollidingCriteria(ValueError):
+    """The same criterion text appears under two requirements."""
+
+
 def read_criteria(path: Path) -> dict[str, tuple[str, str]]:
-    """id -> (REQ-ID, text). The contract, as written by the QA lead."""
+    """id -> (REQ-ID, text). The contract, as written by the QA lead.
+
+    Refuses a collision rather than overwriting one. Ids are content-addressed,
+    so one sentence written under two `**REQ-###**` headers is ONE id — and a
+    plain dict assignment kept whichever header came last. Three bullets became
+    two criteria, the first requirement's copy vanished from the contract, and
+    the partition arithmetic then balanced perfectly against a contract that
+    had quietly got shorter: "every criterion claimed exactly once, nothing
+    invented", exit 0, while a requirement held a criterion no task owned and
+    nothing would ever test.
+
+    That is precisely the failure this module exists to catch, and it was
+    invisible because the drop happened upstream of the sums. It is an error,
+    not a merge: two requirements cannot share a criterion, because a criterion
+    is how you tell which requirement failed.
+    """
     out: dict[str, tuple[str, str]] = {}
     req = ""
     for raw in path.read_text(encoding="utf-8", errors="replace").splitlines():
@@ -57,7 +76,17 @@ def read_criteria(path: Path) -> dict[str, tuple[str, str]]:
             continue
         b = BULLET_RE.match(line)
         if b and req:
-            out[criterion_id(b.group(1))] = (req, b.group(1))
+            text = b.group(1)
+            cid = criterion_id(text)
+            prior = out.get(cid)
+            if prior is not None and prior[0] != req:
+                raise CollidingCriteria(
+                    f"{cid}: the criterion {text!r} appears under both "
+                    f"{prior[0]} and {req}. Two requirements cannot share a "
+                    f"criterion — it is how you tell which one failed. Reword "
+                    f"one of them so each says what its own requirement needs."
+                )
+            out[cid] = (req, text)
     return out
 
 
@@ -91,7 +120,12 @@ def main(argv: list[str]) -> int:
         print(f"FAIL: no {taskdir} — the story has not been split", file=sys.stderr)
         return 1
 
-    contract = read_criteria(critfile)
+    try:
+        contract = read_criteria(critfile)
+    except CollidingCriteria as exc:
+        print(f"  FAIL {exc}")
+        print(f"\nFAIL: {critfile} cannot be read as a contract", file=sys.stderr)
+        return 1
     if not contract:
         print(f"FAIL: {critfile} defines no criteria", file=sys.stderr)
         return 1
