@@ -863,3 +863,72 @@ def test_qa_folds_its_draft_with_newlines_on_both_sides() -> None:
     m = re.search(r'\{ printf [^\n]*cat "\$DRAFT"[^\n]*\} >> "\$REVIEW"', body)
     assert m, "the fold changed shape"
     assert m.group(0).count("printf") == 2, f"only one newline guard: {m.group(0)}"
+
+
+# --- the tech lead's verdicts, as the board sees them -----------------------
+#
+# All five were unknown to _VERDICT, so the last-verdict scan walked straight
+# past a [REWORK] to the [READY] above it, and a task the tech lead had sent
+# back still read as awaiting merge. Same shape as every other bug in this
+# file's history: the right output produced and nothing able to receive it.
+def test_a_rework_is_a_verdict_the_board_can_see() -> None:
+    from factory.board import _VERDICT
+    for line in ("[APPROVE] checked three criteria",
+                 "[PREFERENCE] would have split it differently",
+                 "[WEAK-TEST:REQ-007] never asserts the criterion",
+                 "[REWORK:0010] src/x.py:3 — breaks on empty input",
+                 "[SPLIT-WRONG] 0010 and 0012 leave a gap"):
+        assert _VERDICT.match(line), line
+
+
+def test_everything_the_tech_lead_sends_back_reads_as_defect() -> None:
+    """Three verdicts, three different agents, one meaning to the board: an
+    agent has it, not a human."""
+    from factory.board import _derive_status
+    base = dict(log_status="", review_cycles=0, on_a_branch=True, max_cycles=3)
+    for v in ("[WEAK-TEST:REQ-007] no assertion",
+              "[REWORK:0010] src/x.py:3 — breaks when empty",
+              "[SPLIT-WRONG] a gap between 0010 and 0012"):
+        assert _derive_status(verdict=v, **base) == "defect", v
+
+
+def test_approved_is_its_own_status_not_review() -> None:
+    """While APPROVE read as "review" it was indistinguishable from a task QA
+    was still looking at — and the reason the tech lead exists is that a human
+    should not be the first to read the code, so the board has to show that the
+    reading happened."""
+    from factory.board import _derive_status
+    base = dict(log_status="", review_cycles=0, on_a_branch=True, max_cycles=3)
+    assert _derive_status(verdict="[APPROVE] all three checked", **base) == "approved"
+    assert _derive_status(verdict="[READY] qa passed it", **base) == "review"
+
+
+def test_a_preference_does_not_block_the_merge() -> None:
+    """A finding the tech lead could not tie to a file, a line and a
+    consequence is recorded and carries no authority."""
+    from factory.board import _derive_status
+    base = dict(log_status="", review_cycles=0, on_a_branch=True, max_cycles=3)
+    assert _derive_status(verdict="[PREFERENCE] I would have named it x",
+                          **base) == "approved"
+
+
+def test_the_new_status_has_a_lamp_and_a_department_of_its_own() -> None:
+    """An unknown status falls back to lamp "off" and department "product",
+    which would have put a reviewed task in product's column with no light."""
+    from factory.api import ANDON, DEPARTMENT
+    assert ANDON["approved"] == "amber"
+    assert DEPARTMENT["approved"] == "tech"
+
+
+def test_the_cycle_cap_still_outranks_an_approval() -> None:
+    """A task at the cap belongs to a human whatever the last verdict said."""
+    from factory.board import _derive_status
+    assert _derive_status(log_status="", review_cycles=3, verdict="[APPROVE] fine",
+                          on_a_branch=True, max_cycles=3) == "blocked"
+
+
+def test_merged_still_beats_everything() -> None:
+    from factory.board import _derive_status
+    assert _derive_status(log_status="merged", review_cycles=0,
+                          verdict="[REWORK:0010] src/x.py:3 breaks",
+                          on_a_branch=True, max_cycles=3) == "merged"

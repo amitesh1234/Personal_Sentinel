@@ -118,10 +118,30 @@ _TASK_FILENAME = re.compile(r"^(\d+)-(.+)$")
 # human exactly as QA's [SCOPE] does — but the board only knew QA's three
 # words, so a task that had stopped to ask read as `working` with no Answer
 # button, and the one person who could unblock it was shown nothing.
-_VERDICT = re.compile(r"^\[(DEFECT|SCOPE|READY|CLARIFY)")
+# The tech lead's five verdicts belong here too. Without them the board's
+# last-verdict scan skipped straight past a [REWORK] to the [READY] above
+# it, so a task the tech lead had sent back still read as awaiting merge —
+# the right output produced and the harness unable to receive it, which is
+# the failure this codebase keeps re-learning.
+_VERDICT = re.compile(
+    r"^\[(DEFECT|SCOPE|READY|CLARIFY"
+    r"|APPROVE|PREFERENCE|WEAK-TEST|REWORK|SPLIT-WRONG)"
+)
 _CLARIFY_PREFIX = "[CLARIFY"
 
 _DEFECT_PREFIX = "[DEFECT"
+
+#: The tech lead sends work back three ways and all three mean one thing to the
+#: board: an agent has it, not a human. They stay distinct in the journal
+#: because they go to different agents — WEAK-TEST to QA, REWORK to the worker,
+#: SPLIT-WRONG back to the split — but a board showing three new colours for
+#: "someone is fixing it" would be three ways of saying amber.
+_SENT_BACK_PREFIXES = ("[WEAK-TEST", "[REWORK", "[SPLIT-WRONG")
+
+#: Reviewed and sound. PREFERENCE sits here rather than with the rejections on
+#: purpose: a finding the tech lead could not tie to a file, a line and a
+#: consequence is recorded and does NOT block the merge.
+_APPROVED_PREFIXES = ("[APPROVE", "[PREFERENCE")
 #: A human's answer, written by the board and by ralph.sh. It settles whatever
 #: question stands above it.
 _ANSWER_PREFIX = "[ANSWER]"
@@ -741,6 +761,18 @@ def _derive_status(
             return "blocked"
         if verdict.startswith(_DEFECT_PREFIX):
             return "defect"
+        # Sent back by the tech lead. "defect" is already the board's word for
+        # "an agent is fixing it", which is exactly true of all three — so this
+        # reuses it rather than inventing colours the office must learn.
+        if verdict.startswith(_SENT_BACK_PREFIXES):
+            return "defect"
+        # Past every review and not yet merged. This needs its own status:
+        # while it read as "review" it was indistinguishable from a task QA was
+        # still looking at, and the reason the tech lead exists is that a human
+        # should not be the first to read the code — so the board has to be able
+        # to show that reading has happened.
+        if verdict.startswith(_APPROVED_PREFIXES):
+            return "approved"
     if on_a_branch:
         return "working"
     # Asked for, but nothing has started it. Distinct from draft, because

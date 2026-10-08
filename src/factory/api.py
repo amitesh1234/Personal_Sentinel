@@ -55,6 +55,10 @@ ANDON: dict[str, str] = {
     "working": "green",
     "defect": "amber",
     "review": "amber",
+    # Reviewed, sound, and not yet merged. Amber because the work is moving and
+    # nothing is wrong with it; red is reserved for a card that has stopped
+    # because something IS wrong, and a clean review is not that.
+    "approved": "amber",
     "blocked": "red",
     "merged": "off",
 }
@@ -71,6 +75,9 @@ DEPARTMENT: dict[str, str] = {
     "working": "tech",
     "defect": "tech",
     "review": "qa",
+    # The tech lead's desk, which is in tech. Left to the fallback this showed
+    # up under product, which is neither where the work is nor who last read it.
+    "approved": "tech",
     "merged": "product",
 }
 
@@ -1132,7 +1139,8 @@ def write_spec(repo: Path, spec: dict[str, Any]) -> dict[str, Any]:
 NOTE_PREFIX = "[NOTE]"
 
 _SIGNAL = re.compile(
-    r"^\[(?P<kind>ASSIGN|ANSWER|DEFECT|READY|SCOPE|CLARIFY|ASSUME|NOTE|ASK)(?::(?P<meta>[^\]]*))?\]"
+    r"^\[(?P<kind>ASSIGN|ANSWER|DEFECT|READY|SCOPE|CLARIFY|ASSUME|NOTE|ASK"
+    r"|APPROVE|PREFERENCE|WEAK-TEST|REWORK|SPLIT-WRONG)(?::(?P<meta>[^\]]*))?\]"
     r"\s*(?P<body>.*)$"
 )
 
