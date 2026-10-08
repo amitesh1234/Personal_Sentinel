@@ -21,7 +21,8 @@
 # ============================================================================
 set -uo pipefail
 
-STORY="${1:?usage: techlead.sh <story-slug>}"
+STORY="${1:?usage: techlead.sh <story-slug> | techlead.sh --review <task-num>}"
+MODE="${1}"; TASK="${2:-}"
 ROOT="$(cd "$(dirname "$(git rev-parse --git-common-dir 2>/dev/null || echo .git)")" && pwd)"
 cd "$ROOT" || exit 1
 # shellcheck source=factory.conf
@@ -39,7 +40,128 @@ notify() { ./lib/notify.sh "techlead-$STORY" "$1" "${2:-}" 2>/dev/null ||
            echo "warn: notify failed ($1)" >&2; }
 record() { printf '%s\n' "$1" >> "$JOURNAL"; chmod 0666 "$JOURNAL" 2>/dev/null || true; }
 
-echo "── tech lead: $STORY ──"
+if [ "${1}" = "--review" ]; then echo "── tech lead review: ${2:-?} ──"
+else echo "── tech lead: $STORY ──"; fi
+
+# --- reviewing a finished task --------------------------------------------
+# After QA has passed it and before a human sees it. The hole this plugs: QA
+# writes the acceptance test AND its passing is the signal, so nothing checks
+# that the test is a test. Gate 11 catches a test that asserts nothing; it
+# cannot catch one that asserts something irrelevant.
+if [ "$MODE" = "--review" ]; then
+  [ -n "$TASK" ] || { echo "FAIL: --review needs a task number" >&2; exit 1; }
+  NUM="$(printf '%04d' "$((10#${TASK#CARD-}))")"
+  BRIEF="$(find tasks -name "$NUM-*.md" -print -quit 2>/dev/null)"
+  [ -n "$BRIEF" ] || { echo "FAIL: no task brief for $NUM" >&2; exit 1; }
+  ST="$(sed -n 's/^story: *//p' "$BRIEF" | head -1)"
+  RJOURNAL="review/$NUM.md"
+  RLOG="spec/techlead-review-$NUM.log"
+  CRIT="review/criteria-$ST.md"
+  TRUNK_REF="${TRUNK:-main}"
+
+  grep -qE '^[[:space:]]*\[READY\]' "$RJOURNAL" 2>/dev/null || {
+    echo "FAIL: $NUM has no [READY] from QA — not ready for review" >&2; exit 1; }
+
+  # Bounded like every other review here. Counted from the journal, so it
+  # cannot drift from what actually happened.
+  CYC=$(grep -cE '^\[(REWORK|WEAK-TEST|SPLIT-WRONG)' "$RJOURNAL" 2>/dev/null | head -1)
+  CYC="${CYC:-0}"
+  if [ "$CYC" -ge "${MAX_REVIEW_CYCLES:-3}" ]; then
+    printf '[ASK] the tech lead has sent %s back %s times and it is still not right — decide this one\n' \
+      "$NUM" "$CYC" >> "$RJOURNAL"
+    ./lib/notify.sh "techlead-$NUM" waiting "$NUM: $CYC tech lead cycles — needs you" 2>/dev/null || true
+    echo "$NUM: review cap reached"; exit 4
+  fi
+
+  RSET="spec/techlead-review-settings.json"
+  cat > "$RSET" <<JSON
+{
+  "permissions": {
+    "allow": [
+      "Read", "Glob", "Grep", "TodoWrite",
+      "Bash(git log:*)", "Bash(git show:*)", "Bash(git diff:*)", "Bash(git grep:*)",
+      "Bash(ls:*)", "Bash(find:*)"
+    ],
+    "deny": [
+      "Edit", "Write", "MultiEdit", "NotebookEdit",
+      "Bash(git commit:*)", "Bash(git push:*)"
+    ]
+  }
+}
+JSON
+
+  rout=$(timeout "${MAX_SECONDS:-3600}" claude -p "${MODEL_ARGS[@]}" --settings "$RSET" \
+    "$(cat .agents/roles/techlead-review.md)
+
+Task: $NUM
+Story: $ST
+Brief:
+$(cat "$BRIEF")
+
+The criteria this task claims are the contract. These are the ones it owns:
+$(python3 scripts/list-criteria.py "$ST" 2>/dev/null)
+
+The brief above lists the ids THIS task claims. Review only those; the rest
+belong to sibling tasks.
+
+The diff to read:  git diff $TRUNK_REF...HEAD
+
+QA's review of it:
+$(cat "$RJOURNAL")
+
+End with exactly one verdict line, as the last line you write." \
+    --output-format json < /dev/null 2>>"$RLOG")
+  rrc=$?
+  if [ "$rrc" -ne 0 ]; then
+    { printf '\n--- techlead --review exited %s ---\n' "$rrc"; printf '%s\n' "$rout" | head -c 2000; } >> "$RLOG"
+    printf '[STOP] the tech lead exited %s reviewing %s\n' "$rrc" "$NUM" >> "$RJOURNAL"
+    exit 1
+  fi
+  printf '%s\n' "$rout" | head -c 4000 >> "$RLOG"
+
+  # Parse the JSON, THEN match whole lines. A `grep -oE ... [^"]*` over the raw
+  # JSON truncated the first real verdict this produced at the first quote
+  # character in the reviewer's own prose — it read
+  #   [WEAK-TEST:REQ-007] ... never asserts criterion `cf30dc08` (\
+  # and lost the half that said what was missing. The finding was correct and
+  # the harness could not carry it, which is the oldest bug in this codebase.
+  VLINE="$(printf '%s' "$rout" | python3 -c '
+import json, re, sys
+raw = sys.stdin.read()
+try:
+    text = json.loads(raw).get("result") or ""
+except Exception:
+    text = raw
+pat = re.compile(r"^\s*\[(APPROVE|REWORK|WEAK-TEST|SPLIT-WRONG|PREFERENCE)")
+hits = [ln.strip() for ln in text.splitlines() if pat.match(ln)]
+print(hits[-1] if hits else "")
+')"
+  if [ -z "$VLINE" ]; then
+    printf '[STOP] the tech lead reviewed %s and gave no verdict line\n' "$NUM" >> "$RJOURNAL"
+    echo "$NUM: no verdict"; exit 1
+  fi
+
+  # A REWORK that does not name a file, a line and a consequence is a
+  # preference, and a preference does not block a merge. Enforced here, not
+  # asked for in the prompt — a rule the reviewer can decline is not a rule.
+  GRADED="$(printf '%s\n' "$VLINE" | python3 scripts/grade-review.py 2>/dev/null)"
+  printf '%s\n' "$GRADED" >> "$RJOURNAL"
+  chmod 0666 "$RJOURNAL" 2>/dev/null || true
+
+  case "$GRADED" in
+    \[APPROVE\]*|\[PREFERENCE\]*)
+      ./lib/notify.sh "techlead-$NUM" pr "$NUM: the tech lead approves it" 2>/dev/null || true
+      echo "$NUM: $GRADED"; exit 0 ;;
+    \[WEAK-TEST*)
+      echo "$NUM: back to the QA worker"; exit 3 ;;
+    \[REWORK*)
+      echo "$NUM: back to the tech worker"; exit 3 ;;
+    \[SPLIT-WRONG\]*)
+      echo "$NUM: back to the split"; exit 3 ;;
+  esac
+  exit 0
+fi
+
 
 [ -f "$CRITFILE" ] || {
   echo "FAIL: no $CRITFILE — the QA lead has not written the criteria yet" >&2; exit 1; }
