@@ -10,9 +10,48 @@
 # ============================================================================
 set -euo pipefail
 
-TOKEN="${1:?usage: 40-telegram.sh <bot-token> <chat-id> <your-user-id>}"
-CHAT="${2:?need the group chat id, e.g. -1001234567890}"
-USERS="${3:?need your numeric Telegram user id}"
+# A TOKEN ON A COMMAND LINE LEAKS THREE WAYS.
+#
+# It lands in shell history, it is visible in `ps` to every user on the box for
+# as long as this runs, and — the one that actually bit — it ends up in the
+# transcript of any session where someone runs this so an assistant can read the
+# error. A bot token is a bearer credential for a bot that can drive this
+# factory, so none of those are acceptable.
+#
+# So: pass `-` as the token and it is read from the terminal with no echo, or
+# piped in. The three-argument form still works, because an existing runbook
+# that uses it should not break, but it now says what it costs.
+#
+#   interactive:  sudo setup/40-telegram.sh - <chat-id> <your-user-id>
+#   piped:        printf %s "$TOKEN" | sudo setup/40-telegram.sh - <chat> <user>
+#
+if [ "${1:-}" = "-" ]; then
+  shift
+  CHAT="${1:?need the group chat id, e.g. -1001234567890}"
+  USERS="${2:?need your numeric Telegram user id}"
+  if [ -t 0 ]; then
+    printf 'bot token (not echoed): ' >&2
+    IFS= read -rs TOKEN < /dev/tty || true
+    printf '\n' >&2
+  else
+    # `|| true` because a token piped without a trailing newline — which is the
+    # correct way to pipe a secret, since printf %s adds nothing — makes `read`
+    # hit EOF, set the variable, AND return 1. Under `set -e` that killed the
+    # script after it had already read the token successfully: no output, no
+    # file, no error. The emptiness check below is the real guard.
+    IFS= read -r TOKEN || true
+  fi
+  [ -n "${TOKEN:-}" ] || { echo "no token on stdin" >&2; exit 1; }
+else
+  TOKEN="${1:?usage: 40-telegram.sh <bot-token>|- <chat-id> <your-user-id>
+       pass - for the token to be read without echo, keeping it out of
+       shell history, out of ps, and out of any session transcript}"
+  CHAT="${2:?need the group chat id, e.g. -1001234567890}"
+  USERS="${3:?need your numeric Telegram user id}"
+  echo "  note: the token was passed on the command line, so it is in your" >&2
+  echo "        shell history. 'sudo setup/40-telegram.sh - <chat> <user>'" >&2
+  echo "        reads it without echo instead." >&2
+fi
 
 case "$TOKEN" in
   *:*) ;;
