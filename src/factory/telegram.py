@@ -647,14 +647,43 @@ class Bot:
         """Open the new-project flow in General, with the keyboard focused."""
         self.send(
             f"{NAME_PROMPT} — reply to this message with it.\n"
-            "<i>Letters, digits, spaces, dots and dashes. Example: Acme Web</i>",
+            "<i>Letters, digits, spaces, dots and dashes. Add the language and a git"
+            " remote after the name if you want them:</i>\n"
+            "<code>Acme Web</code>\n"
+            "<code>Acme Web node</code>\n"
+            "<code>Acme Web node https://github.com/you/acme</code>\n"
+            "<i>Both optional — no remote keeps it local, which is all the factory"
+            " needs.</i>",
             ADMIN,
             {"force_reply": True, "selective": True, "input_field_placeholder": "Acme Web"},
         )
 
     def new_project(self, name: str, thread: int | str | None = None) -> None:
-        """Scaffold it, give it a topic, and say what actually exists now."""
-        proj = create_project(name, self_repo=self.repo)
+        """Scaffold it, give it a topic, and say what actually exists now.
+
+        `name` may carry the two optional extras, space separated, because a
+        chat line is the only input surface here and a four-step conversation to
+        set a language nobody changes is worse than a convention:
+
+            Acme Web
+            Acme Web node
+            Acme Web node https://github.com/you/acme
+
+        This passed neither, so a project created from chat was always python
+        with no remote — the same gap the web dialog had, where the POST
+        hardcoded type:"python". Two of the three arguments create() accepts
+        were unreachable from either surface.
+        """
+        parts = name.split()
+        kind, remote = "python", None
+        # Taken from the END, so a project named "node" is still a name. Only a
+        # trailing token that IS a known language counts as the language.
+        if len(parts) > 1 and parts[-1].startswith(("https://", "git@")):
+            remote = parts.pop()
+        if len(parts) > 1 and parts[-1] in ("python", "node"):
+            kind = parts.pop()
+        name = " ".join(parts)
+        proj = create_project(name, self_repo=self.repo, kind=kind, remote=remote)
         topic = self.topic_for(proj)
         made = sorted(
             d.name for d in Path(proj["path"]).iterdir()
@@ -1589,7 +1618,7 @@ class Bot:
         ("answer", "Answer a question: /answer <id> your answer"),
         ("why", "The detail behind a question: /why <id>"),
         ("newstory", "Ask for something — product will harden it"),
-        ("newproject", "Start a new project"),
+        ("newproject", "New project — name [language] [git remote]"),
         ("projects", "Every project"),
         ("stories", "Stories in a project"),
         ("tasks", "Tasks in a project"),
