@@ -60,7 +60,14 @@ project: the script is fixed, its inputs vary.
   A failure in a requirement you do not own means you broke it.
 - `.card-reqs` lists the REQ-IDs your card claims. It is stamped for you; do not edit it.
 - Gate 7 fails any `knowledge/` doc whose `timestamp:` predates the last commit touching its
-  `resource:` path. Bump the timestamp when you change the code it describes.
+  `resource:` path. Bump the timestamp when you change the code it describes. The trap: it reads
+  **committed** history, so a doc and its code in one commit means the doc is stamped seconds
+  before the commit that contains it, and it is stale the moment it lands — the gate passes before
+  you commit and fails after. A future stamp is refused too (it would exempt the doc for as long as
+  it stands). Pin the commit to the stamp instead, and re-run the gate *after* committing:
+  `S=$(date -u +%Y-%m-%dT%H:%M:%SZ)`, write `timestamp: $S`, then `GIT_AUTHOR_DATE=$S
+  GIT_COMMITTER_DATE=$S git commit`. Equal timestamps pass. Bump **every** doc whose `resource:` is
+  the file you touched, not only the one you edited — the others go stale on the same commit.
 - Gate 9a fails any `knowledge/` file over 800 tokens with *split this into two concepts*.
 - A `Module` doc needs a real `resource:` path. `Term`, `Constraint`, `Decision` and `Runbook`
   docs must not have one — gate 7 would fail on a resource that does not exist.
