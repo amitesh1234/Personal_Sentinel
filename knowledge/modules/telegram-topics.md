@@ -4,7 +4,7 @@ title: Telegram topics — one per project, reconciled
 description: How a project gets its forum topic, why there is a ledger, and how an orphan is archived.
 tags: [telegram, topics, projects]
 resource: src/factory/telegram.py
-timestamp: 2026-10-12T09:11:05Z
+timestamp: 2026-10-12T09:11:59Z
 ---
 NOT APPLIED. My brief scoped me to src/factory/telegram.py and
 tests/unit/test_telegram.py, so I did not touch knowledge/. But the

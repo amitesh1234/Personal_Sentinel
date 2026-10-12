@@ -4,7 +4,7 @@ title: The project layer
 description: A project is a directory with a factory.conf; discovery reads the disk, never a registry.
 tags: [projects, board, api, phase-2]
 resource: src/factory/projects.py
-timestamp: 2026-10-07T08:44:49Z
+timestamp: 2026-10-12T09:11:59Z
 ---
 
 # The project layer
@@ -45,18 +45,17 @@ factory itself" is a branch that only the factory ever exercises.
 
 ## `resolve()` looks up; it never joins
 
-The `?project=` query parameter is matched against discovered ids. The string is **never used to
-build a path**, so traversal has nothing to traverse — `../../etc` resolves to nothing and the
-caller falls back to the factory. The moment this becomes `root / project_id` it is a
-path-traversal bug wearing a helpful API.
+`?project=` is matched against discovered ids and **never used to build a path**, so traversal has
+nothing to traverse. The moment it becomes `root / project_id` it is a path-traversal bug wearing a
+helpful API.
 
 ## `create()` shells out to `setup/scaffold.sh`
 
 The same script a human runs by hand, not a Python copy of it. Two implementations of one structure
 drift, and the one that drifts is the one with no test watching it. Consequences:
 
-- `NAME_RE` is far narrower than what a filesystem accepts, because the name becomes both a
-  directory and an argument. `subprocess.run` gets a fixed argv and no shell.
+- `NAME_RE` is narrower than the filesystem allows: the name becomes both a directory and an
+  argument. `subprocess.run` gets a fixed argv and no shell.
 - The new repo is owned by whoever runs the API — `product`. **An agent cannot work in it until
   `setup/10-ownership.sh` has run there as root.** Creating a project is not the same as staffing
   one.
@@ -64,4 +63,7 @@ drift, and the one that drifts is the one with no test watching it. Consequences
 - `remote` is optional and cannot block: `git remote add` is a local write, so a wrong or
   not-yet-created URL warns and keeps the scaffold. None means `PUSH_ON_MERGE=0` — merge on disk.
 
-Related: [[modules/status.md]], [[terms/factory-vocabulary.md]]
+- Two projects sharing a key or name means factory.conf was copied between them.
+  `discover()` flags every one involved — it happened twice, and a note did not stop the second.
+
+Related: [[terms/factory-vocabulary.md]]
