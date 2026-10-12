@@ -86,7 +86,11 @@ if [ "$MODE" = "--interrogate" ]; then
   # fourth. ROUND is derived by counting, so it cannot drift from the journal.
   ROUND=$(grep -c '^\[ASSIGN\] spec round=' "$JOURNAL" 2>/dev/null | head -1)
   ROUND="${ROUND:-0}"
-  MAX_ROUNDS="${MAX_SPEC_ROUNDS:-2}"
+  # Product is the role that actually converses with a human, so it gets more
+  # room than the two rounds it had. Still a BOUND: bounding ROUNDS rather
+  # than questions is what stops dribbled batches, and an unbounded
+  # conversation is how a story never reaches anybody.
+  MAX_ROUNDS="${MAX_SPEC_ROUNDS:-4}"
   if [ "$ROUND" -ge "$MAX_ROUNDS" ]; then
     record "[ASK] product has asked $ROUND rounds of questions and is still not clear — decide this one by hand"
     notify waiting "$STORY: $ROUND rounds of questions and still not clear — needs you"
@@ -108,6 +112,19 @@ $(cat "answers/$STORY.md")"
   # NOTHING. The questions reach the journal through this script, not through
   # the model's own file writes, so there is no path by which this round can
   # leave a requirement behind.
+  # THE WEB IS GRANTED HERE AND NOWHERE ELSE.
+  #
+  # This round writes nothing — every Edit and Write is denied below — and its
+  # only output is questions. That is the one place reading the web is safe: a
+  # page can tell product that caches usually carry a TTL, which is a reason to
+  # ASK what the TTL should be. It cannot tell product what THIS person wants,
+  # and a requirement sourced from a web page is invented exactly as surely as
+  # one sourced from a guess. The drafting round below therefore has no web
+  # access and must never get any: by then product is writing requirements.
+  #
+  # curl/wget/nc stay denied even here. WebSearch and WebFetch show up in the
+  # transcript and the role prompt demands a citation; a shell fetch is neither,
+  # and would be a way to read the web without saying so.
   ISETTINGS="spec/product-intake-settings.json"
   cat > "$ISETTINGS" <<JSON
 {
@@ -115,11 +132,13 @@ $(cat "answers/$STORY.md")"
     "allow": [
       "Read", "Glob", "Grep", "TodoWrite",
       "Bash(git log:*)", "Bash(git show:*)", "Bash(git diff:*)", "Bash(git grep:*)",
-      "Bash(ls:*)", "Bash(find:*)"
+      "Bash(ls:*)", "Bash(find:*)",
+        "WebSearch", "WebFetch"
     ],
     "deny": [
       "Edit", "Write", "MultiEdit", "NotebookEdit",
-      "Bash(git commit:*)", "Bash(git push:*)"
+      "Bash(git commit:*)", "Bash(git push:*)",
+        "Bash(curl:*)", "Bash(wget:*)", "Bash(nc:*)"
     ]
   }
 }

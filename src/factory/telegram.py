@@ -1571,7 +1571,57 @@ class Bot:
             self.handle(msg)
         return seen
 
+    #: What Telegram shows in the blue "Menu" button beside the text box, and in
+    #: the autocomplete list as you type "/".
+    #:
+    #: /menu already existed and sends an inline keyboard, but you have to KNOW
+    #: to send /menu — which is the thing a menu is supposed to spare you. These
+    #: are registered with the Telegram server once at startup, so the button is
+    #: there before you type anything and the list is never a thing to remember.
+    #:
+    #: Ordered by who is waiting. Questions first, because it is the only entry
+    #: where somebody is blocked on you; help last, because by the time you want
+    #: it you are already looking.
+    COMMANDS: tuple[tuple[str, str], ...] = (
+        ("questions", "Questions waiting on you"),
+        ("where", "Where are we — projects, agents, what is blocked"),
+        ("progress", "How far a project or a story has got"),
+        ("answer", "Answer a question: /answer <id> your answer"),
+        ("why", "The detail behind a question: /why <id>"),
+        ("newstory", "Ask for something — product will harden it"),
+        ("newproject", "Start a new project"),
+        ("projects", "Every project"),
+        ("stories", "Stories in a project"),
+        ("tasks", "Tasks in a project"),
+        ("requirements", "Requirements and their acceptance criteria"),
+        ("topics", "Re-create the per-project topics"),
+        ("draftstory", "Write requirements yourself — not hardened"),
+        ("menu", "The buttons, if you prefer tapping"),
+        ("help", "What the words mean"),
+    )
+
+    def register_commands(self) -> None:
+        """Publish the command list and point the Menu button at it.
+
+        Best-effort on purpose: a bot that refuses to start because it could not
+        decorate its own menu is worse than one with no menu. Both calls are
+        idempotent, so running at every startup costs one round trip and keeps
+        the list honest when a command is added.
+        """
+        try:
+            self.call("setMyCommands", {"commands": json.dumps(
+                [{"command": c, "description": d} for c, d in self.COMMANDS])})
+            self.call("setChatMenuButton",
+                      {"menu_button": json.dumps({"type": "commands"})})
+        except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
+            # Narrow, and said out loud. A bare `except Exception: pass` here
+            # would also swallow a typo in COMMANDS, so the menu would be
+            # quietly absent with nothing to read — and the reason this is
+            # best-effort is the network, not the data.
+            print(f"could not publish the command menu: {exc}", flush=True)
+
     def run(self) -> None:
+        self.register_commands()
         while True:
             try:
                 self.poll_once()

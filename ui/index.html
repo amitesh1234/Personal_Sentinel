@@ -164,6 +164,16 @@ you were wrong, say so — it will read this."></textarea>
   <div class="row">
     <select id="proj-type"><option value="python">python</option><option value="node">node</option></select>
   </div>
+    <!-- Optional, and it must stay optional. Someone starting a project has
+         usually not created the remote yet, and refusing to scaffold until
+         they do would stop work for a reason unrelated to the work. With no
+         URL the project commits and merges on disk, which is all the factory
+         needs. -->
+    <input id="proj-remote" placeholder="git remote (optional) — https://github.com/you/repo"
+           autocomplete="off" spellcheck="false">
+    <p class="hint">Blank keeps the project local. No network call is made now —
+      the URL is only written into the project's config — so a repo you have not
+      created yet is fine.</p>
   <p class="hint" id="proj-where"></p>
   <p class="bad" id="proj-err"></p>
   <div class="acts"><button class="btn" value="cancel">Cancel</button>
@@ -408,8 +418,10 @@ document.getElementById("do-proj").onclick = async (e) => {
     const out = await post("/api/projects", {
       name: document.getElementById("proj-name").value,
       type: document.getElementById("proj-type").value,
+      remote: document.getElementById("proj-remote").value.trim(),
     });
     document.getElementById("proj-name").value = "";
+    document.getElementById("proj-remote").value = "";
     document.getElementById("dlg-proj").close();
     // Land on the new project rather than leaving you where you were: you
     // asked for it, so it is what you want to look at.
