@@ -1275,6 +1275,19 @@ tr.fx-detail td{padding:0 0 12px 30px !important;border-top:0 !important}
 .fx-side .msg.bad{color:#ff8f7a}
 .fx-fix{margin-top:9px;padding:10px;border:1px solid #c47b2866;border-radius:9px;
   background:#c47b280f}
+#fx-newproj{border:1px solid #3a3f4b;border-radius:10px;padding:0;background:#1b1f27;color:#e6e9ef;max-width:30rem}
+#fx-newproj::backdrop{background:rgba(0,0,0,.55)}
+.fx-np{display:flex;flex-direction:column;gap:.6rem;padding:1.1rem 1.25rem;font:inherit}
+.fx-np h6{margin:0}
+.fx-np label{display:flex;flex-direction:column;gap:.25rem;font-size:.82rem}
+.fx-np input,.fx-np select{font:inherit;padding:.45rem .55rem;border-radius:6px;
+  border:1px solid #3a3f4b;background:#12151b;color:#e6e9ef}
+.fx-np-acts{display:flex;gap:.5rem;justify-content:flex-end;margin-top:.3rem}
+.fx-np-acts button{font:inherit;padding:.4rem .9rem;border-radius:6px;cursor:pointer;
+  border:1px solid #3a3f4b;background:#232833;color:#e6e9ef}
+.fx-np-acts button#fx-np-ok{background:#2f6690;border-color:#2f6690}
+.fx-np .msg.bad:empty{display:none}
+
 .fx-fix p{margin:0 0 7px;font-size:11.5px;color:#e0a86a;line-height:1.45}
 .fx-fix code{display:block;font:10.5px/1.5 ui-monospace,Menlo,monospace;color:#d8d8de;
   background:#0c0c0e;border:1px solid #ffffff1c;border-radius:7px;padding:8px;
@@ -1386,52 +1399,102 @@ body.fx-has-side{padding-left:196px}
     bar.querySelector("#fx-newp").onclick = ask;
   }
 
-  function ask() {
-    var msg = bar.querySelector("#fx-pmsg");
-    var input = document.createElement("input");
-    input.placeholder = "Project name, then Enter";
-    bar.insertBefore(input, msg);
-    input.focus();
-    input.addEventListener("keydown", function (e) {
-      if (e.key !== "Enter" || !input.value.trim()) return;
-      input.disabled = true;
-      msg.className = "msg"; msg.textContent = "scaffolding…";
-      fetch("/api/projects", {
-        method: "POST", headers: {"Content-Type": "application/json"},
-        body: JSON.stringify({name: input.value.trim(), type: "python"}),
-      }).then(function (r) { return r.json().then(function (j) {
-          if (!r.ok) throw new Error(j.error || r.status);
-          return j;
-        }); })
-        .then(function (j) {
-          var ad = (j.project || {}).adopted || {};
-          if (ad.ok || !ad.fix) { go(j.project.id); return; }
-          /* Created, but no agent can write there yet. Say so with the exact
-             command, once — "see the handbook" is how a one-time step becomes
-             a permanent chore. */
-          msg.className = "msg";
-          msg.innerHTML = '<div class="fx-fix"><p>' + j.project.key
-            + " is scaffolded, but agents cannot write there yet."
-            + " Run this once, in your terminal — not here, because that"
-            + " password is root on this box and this page is on a public"
-            + " tunnel.</p><code id='fx-cmd'></code>"
-            + '<button id="fx-copy">Copy</button>'
-            + ' <button id="fx-anyway">Open it anyway</button></div>';
-          document.getElementById("fx-cmd").textContent = ad.fix;
-          document.getElementById("fx-copy").onclick = function () {
-            navigator.clipboard.writeText(ad.fix).then(function () {
-              document.getElementById("fx-copy").textContent = "Copied";
-            });
-          };
-          document.getElementById("fx-anyway").onclick = function () { go(j.project.id); };
-        })
-        .catch(function (err) {
-          msg.className = "msg bad";
-          msg.textContent = String(err.message);
-          input.disabled = false;
-        });
-    });
-  }
+    /* A real dialog, not an input appended to the sidebar.
+       This was one text field: type a name, press Enter, and the project was
+       created as python with no remote — the POST hardcoded type:"python" and
+       sent no remote at all. So the one screen that starts a project could not
+       reach two of the three things create() accepts, and a git remote could
+       only be set by editing factory.conf by hand afterwards.
+       <dialog> rather than a div: Escape closes it, focus is trapped, and the
+       backdrop comes free. */
+    function ask() {
+      var msg = bar.querySelector("#fx-pmsg");
+      var dlg = document.getElementById("fx-newproj");
+      if (!dlg) {
+        dlg = document.createElement("dialog");
+        dlg.id = "fx-newproj";
+        dlg.innerHTML =
+            '<form method="dialog" class="fx-np">'
+          + "<h6>New project</h6>"
+          + '<p class="msg">Runs setup/scaffold.sh — the same script you would'
+          + " run by hand. The directory <em>is</em> the registration.</p>"
+          + '<label>Name<input id="fx-np-name" placeholder="e.g. Acme Web"'
+          + ' autocomplete="off"></label>'
+          + '<label>Language<select id="fx-np-type">'
+          + '<option value="python">python</option>'
+          + '<option value="node">node</option></select></label>'
+          /* Optional, and it stays optional. Someone starting a project has
+             usually not created the remote yet, and refusing to scaffold until
+             they do would stop work for a reason unrelated to the work. */
+          + '<label>Git remote <span class="msg">optional</span>'
+          + '<input id="fx-np-remote" placeholder="https://github.com/you/repo"'
+          + ' autocomplete="off" spellcheck="false"></label>'
+          + '<p class="msg">Blank keeps it local — it still commits and merges'
+          + " on disk. No network call happens now, only a line in the config,"
+          + " so a repo you have not created yet is fine.</p>"
+          + '<div class="msg bad" id="fx-np-err"></div>'
+          + '<div class="fx-np-acts">'
+          + '<button value="cancel" id="fx-np-cancel">Cancel</button>'
+          + '<button value="ok" id="fx-np-ok">Create</button></div>'
+          + "</form>";
+        document.body.appendChild(dlg);
+      }
+      var name = dlg.querySelector("#fx-np-name");
+      var type = dlg.querySelector("#fx-np-type");
+      var remote = dlg.querySelector("#fx-np-remote");
+      var err = dlg.querySelector("#fx-np-err");
+      err.textContent = ""; name.value = ""; remote.value = "";
+      dlg.querySelector("#fx-np-cancel").onclick = function () { dlg.close(); };
+      dlg.querySelector("#fx-np-ok").onclick = function (ev) {
+        ev.preventDefault();          /* keep it open so an error is readable */
+        if (!name.value.trim()) { err.textContent = "a project needs a name"; return; }
+        var ok = dlg.querySelector("#fx-np-ok");
+        ok.disabled = true; err.textContent = "";
+        msg.className = "msg"; msg.textContent = "scaffolding…";
+        fetch("/api/projects", {
+          method: "POST", headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({
+            name: name.value.trim(),
+            type: type.value,
+            remote: remote.value.trim(),
+          }),
+        }).then(function (r) { return r.json().then(function (j) {
+            if (!r.ok) throw new Error(j.error || r.status);
+            return j;
+          }); })
+          .then(function (j) {
+            dlg.close();
+            var pr = j.project || {}, ad = pr.adopted || {};
+            /* A remote git refused is reported, not swallowed: the project
+               exists and works locally either way, which is why create()
+               returns a warning rather than failing. */
+            if (pr.warning) { msg.className = "msg bad"; msg.textContent = pr.warning; }
+            if (ad.ok || !ad.fix) { if (!pr.warning) { go(pr.id); } return; }
+            msg.className = "msg";
+            msg.innerHTML = '<div class="fx-fix"><p>' + pr.key
+              + " is scaffolded, but agents cannot write there yet."
+              + " Run this once, in your terminal — not here, because that"
+              + " password is root on this box and this page is on a public"
+              + " tunnel.</p><code id='fx-cmd'></code>"
+              + '<button id="fx-copy">Copy</button>'
+              + ' <button id="fx-anyway">Open it anyway</button></div>';
+            document.getElementById("fx-cmd").textContent = ad.fix;
+            document.getElementById("fx-copy").onclick = function () {
+              navigator.clipboard.writeText(ad.fix).then(function () {
+                document.getElementById("fx-copy").textContent = "Copied";
+              });
+            };
+            document.getElementById("fx-anyway").onclick = function () { go(pr.id); };
+          })
+          .catch(function (e) {
+            err.textContent = String(e.message);
+            msg.textContent = "";
+            ok.disabled = false;
+          });
+      };
+      dlg.showModal();
+      name.focus();
+    }
 
   /* The brief is the one place you state intent that is not a requirement:
      what this is for, and what must never happen. It lives in docs/, which
