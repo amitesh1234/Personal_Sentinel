@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -10,8 +11,11 @@ import pytest
 from factory import projects
 from factory.api import question_id
 from factory.telegram import (
+    ARCHIVED_PREFIX,
+    CONF_PATH,
     DISPATCHERS,
     ICON_COLOURS,
+    LEDGER_PATH,
     MAX_MESSAGE,
     MENU_MARKUP,
     NAME_PROMPT,
@@ -35,7 +39,13 @@ class Fake:
     def __call__(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
         self.calls.append((method, params))
         if method in self.replies:
-            return self.replies[method]
+            reply = self.replies[method]
+            # A reply can be an exception, for the paths where what matters is
+            # that the bot survives one — a dropped connection, or a way out of
+            # `run()`'s otherwise endless loop.
+            if isinstance(reply, BaseException):
+                raise reply
+            return reply
         if method == "createForumTopic":
             self.next_thread += 1
             return {"ok": True, "result": {"message_thread_id": self.next_thread}}
@@ -49,7 +59,13 @@ class Fake:
 
 
 def _bot(tmp_path: Path, transport: Fake, **conf: str) -> Bot:
-    base = {"TELEGRAM_CHAT_ID": "-100999", "TELEGRAM_ALLOWED_USERS": "42"}
+    base = {
+        "TELEGRAM_CHAT_ID": "-100999",
+        "TELEGRAM_ALLOWED_USERS": "42",
+        # Inside the tmp tree, always. `Bot` keeps no ledger unless its config
+        # names one precisely so that a test cannot write the operator's.
+        "TELEGRAM_TOPIC_LEDGER": str(Path(tmp_path) / ".topics.json"),
+    }
     base.update(conf)
     return Bot(tmp_path, base, transport)
 
@@ -187,6 +203,303 @@ def test_a_message_in_a_topic_resolves_to_that_project(repo: Path) -> None:
     thread = bot.topic_for(proj)
     assert bot._project_for_thread(thread)["id"] == proj["id"]
     assert bot._project_for_thread(9999) is None
+
+
+# --- reconciliation --------------------------------------------------------
+def _created(fake: Fake) -> list[dict[str, Any]]:
+    return [p for m, p in fake.calls if m == "createForumTopic"]
+
+
+def _ledger(bot: Bot) -> dict[str, Any]:
+    assert bot.ledger is not None
+    return dict(json.loads(bot.ledger.read_text(encoding="utf-8"))["topics"])
+
+
+def test_the_sweep_gives_every_project_a_topic(repo: Path) -> None:
+    """Neither of these was created from chat, and both must end up with one."""
+    fake = Fake()
+    bot = _bot(repo, fake)
+
+    lines = bot.reconcile_topics()
+
+    assert len(_created(fake)) == len(bot.projects()) == 2
+    assert all("new topic" in line for line in lines)
+    for proj in bot.projects():
+        assert bot.stored_topic(proj) is not None
+    assert set(_ledger(bot)) == {p["id"] for p in bot.projects()}
+
+
+def test_a_project_made_behind_the_bots_back_gets_a_topic(repo: Path) -> None:
+    """The web board creates projects and knows nothing about Telegram.
+
+    `factory.projects.create` is what the API calls — no bot involved — so this
+    is the UI's project exactly, and the sweep is the only thing that can notice.
+    """
+    fake = Fake()
+    bot = _bot(repo, fake)
+    bot.reconcile_topics()
+    before = len(_created(fake))
+
+    projects.create("Payments Service", self_repo=repo, root=projects.projects_root())
+    lines = bot.reconcile_topics()
+
+    assert len(_created(fake)) == before + 1, "the new project got no topic"
+    assert _created(fake)[-1]["name"] == "PAY · Payments Service"
+    thread = _ledger(bot)["payments-service"]["topic"]
+    assert lines == [f"PAY → new topic {thread}"]
+    greeting = fake.sent()[-1]
+    assert "Payments Service" in greeting, "the new topic was never introduced"
+
+
+def test_a_second_sweep_changes_nothing(repo: Path) -> None:
+    """Idempotence. A topic per project per restart would be a new topic a day."""
+    fake = Fake()
+    bot = _bot(repo, fake)
+    bot.reconcile_topics()
+    first = _ledger(bot)
+    made = len(_created(fake))
+
+    assert bot.reconcile_topics() == []
+    assert len(_created(fake)) == made, "a second sweep created another topic"
+    assert _ledger(bot) == first
+
+
+def test_a_topic_is_written_to_both_places(repo: Path) -> None:
+    """The conf alone is deleted with the project, and the topic outlives it."""
+    fake = Fake()
+    bot = _bot(repo, fake)
+    proj = bot.projects()[0]
+
+    thread = bot.topic_for(proj)
+
+    conf = (Path(proj["path"]) / "factory.conf").read_text(encoding="utf-8")
+    assert f'TELEGRAM_TOPIC_ID="{thread}"' in conf
+    assert _ledger(bot)[proj["id"]] == {
+        "topic": thread,
+        "name": bot.topic_name(proj),
+        "archived": False,
+    }
+
+
+def test_the_ledger_remembers_the_name_so_an_orphan_can_be_named(repo: Path) -> None:
+    """Once the directory is gone, nothing else can say what the topic was for."""
+    fake = Fake()
+    bot = _bot(repo, fake)
+    bot.reconcile_topics()
+    acme = next(p for p in bot.projects() if p["id"] == "acme-web")
+    assert _ledger(bot)["acme-web"]["name"] == acme["key"] + " · Acme Web"
+
+
+def test_an_orphaned_topic_is_renamed_and_closed(repo: Path) -> None:
+    """getForumTopicList does not exist, so the ledger is the only way to find it."""
+    fake = Fake()
+    bot = _bot(repo, fake)
+    bot.write_ledger({"gone-away": {"topic": 777, "name": "GON · Gone Away",
+                                    "archived": False}})
+
+    lines = bot.reconcile_topics()
+
+    assert [p for m, p in fake.calls if m == "editForumTopic"] == [
+        {"chat_id": "-100999", "message_thread_id": 777,
+         "name": f"{ARCHIVED_PREFIX}GON · Gone Away"},
+    ]
+    assert [p for m, p in fake.calls if m == "closeForumTopic"] == [
+        {"chat_id": "-100999", "message_thread_id": 777},
+    ]
+    assert "gone-away is gone → topic 777 archived" in lines
+    assert not any(m == "deleteForumTopic" for m, _ in fake.calls), (
+        "a closed topic keeps the history; a deleted one destroys it"
+    )
+
+
+def test_an_archived_topic_is_left_alone_afterwards(repo: Path) -> None:
+    """The entry is kept, marked. Dropping it would re-archive it every sweep."""
+    fake = Fake()
+    bot = _bot(repo, fake)
+    bot.write_ledger({"gone-away": {"topic": 777, "name": "GON · Gone Away",
+                                    "archived": False}})
+    bot.reconcile_topics()
+    assert _ledger(bot)["gone-away"]["archived"] is True
+
+    calls = len(fake.calls)
+    assert bot.reconcile_topics() == []
+    assert len(fake.calls) == calls, "the same topic was archived twice"
+
+
+def test_a_topic_a_live_project_still_claims_is_not_archived(repo: Path) -> None:
+    """Copy a project directory and the copy inherits its TELEGRAM_TOPIC_ID.
+
+    Both of this box's real projects are in that state. Archiving the dead one
+    by project id alone would close the topic the live one is talking in.
+    """
+    fake = Fake()
+    bot = _bot(repo, fake)
+    bot.reconcile_topics()
+    shared = bot.stored_topic(bot.projects()[0])
+    ledger = bot.read_ledger() or {}
+    ledger["an-old-copy"] = {"topic": shared, "name": "OLD · An Old Copy",
+                             "archived": False}
+    bot.write_ledger(ledger)
+
+    assert bot.reconcile_topics() == []
+    assert not any(m == "closeForumTopic" for m, _ in fake.calls)
+    assert _ledger(bot)["an-old-copy"]["archived"] is False, (
+        "marking it would skip the topic once nothing live claims it"
+    )
+
+
+def test_a_topic_deleted_by_hand_is_not_chased_forever(repo: Path) -> None:
+    """One wasted call per startup per project, forever, is the thing to avoid."""
+    fake = Fake(editForumTopic={"ok": False,
+                                "description": "Bad Request: message thread not found"})
+    bot = _bot(repo, fake)
+    bot.write_ledger({"gone-away": {"topic": 777, "name": "GON · Gone Away"}})
+
+    bot.reconcile_topics()
+
+    assert _ledger(bot)["gone-away"]["archived"] is True
+    assert not any(m == "closeForumTopic" for m, _ in fake.calls)
+
+
+def test_a_failed_close_is_retried_without_stacking_the_prefix(repo: Path) -> None:
+    fake = Fake(closeForumTopic={"ok": False, "description": "Bad Gateway"})
+    bot = _bot(repo, fake)
+    bot.write_ledger({"gone-away": {"topic": 777, "name": "GON · Gone Away",
+                                    "archived": False}})
+
+    bot.reconcile_topics()
+    assert _ledger(bot)["gone-away"].get("archived") is not True, "close failed"
+
+    fake.replies.pop("closeForumTopic")
+    bot.reconcile_topics()
+    names = [p["name"] for m, p in fake.calls if m == "editForumTopic"]
+    assert names == [f"{ARCHIVED_PREFIX}GON · Gone Away"] * 2
+    assert _ledger(bot)["gone-away"]["archived"] is True
+
+
+def test_nothing_is_archived_when_no_project_can_be_found(
+    repo: Path, tmp_path: Path
+) -> None:
+    """Every project vanishing at once is a broken root, not eleven deletions."""
+    fake = Fake()
+    bot = _bot(repo, fake)
+    bot.write_ledger({"acme-web": {"topic": 101, "name": "ACM · Acme Web",
+                                   "archived": False}})
+    # The root itself is unchanged — so the ledger still applies — but there is
+    # nothing in it any more, which is what an unmounted disk looks like.
+    (tmp_path / "root" / "acme-web" / "factory.conf").unlink()
+    bot.repo = tmp_path / "not-a-project"
+
+    lines = bot.reconcile_topics()
+
+    assert bot.projects() == []
+    assert not any(m == "editForumTopic" for m, _ in fake.calls)
+    assert "nothing archived" in " ".join(lines).lower()
+
+
+def test_a_ledger_from_another_projects_root_is_not_acted_on(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Pointing the bot elsewhere would otherwise read as: archive everything."""
+    fake = Fake()
+    bot = _bot(repo, fake)
+    bot.reconcile_topics()
+    monkeypatch.setenv(projects.ENV_ROOT, str(tmp_path / "elsewhere"))
+
+    assert bot.read_ledger() is None
+    assert bot.reconcile_topics() == ["No usable topic ledger — see the log."]
+    assert not any(m == "editForumTopic" for m, _ in fake.calls)
+
+
+def test_an_unreadable_ledger_is_moved_aside_not_overwritten(repo: Path) -> None:
+    """Its unparseable entries are the only record of the already-orphaned."""
+    fake = Fake()
+    bot = _bot(repo, fake)
+    assert bot.ledger is not None
+    bot.ledger.write_text("{not json at all", encoding="utf-8")
+
+    assert bot.read_ledger() == {}
+    aside = bot.ledger.with_name(bot.ledger.name + ".broken")
+    assert aside.read_text(encoding="utf-8") == "{not json at all"
+
+
+def test_a_ledger_that_cannot_be_written_still_leaves_a_usable_topic(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The topic exists either way; refusing the conf too would duplicate it.
+
+    So the conf is written, the gap is printed, and the next sweep backfills the
+    entry from the conf.
+    """
+    fake = Fake()
+    bot = _bot(repo, fake)
+    assert bot.ledger is not None
+    bot.ledger.mkdir()  # a directory where the file goes: every write fails
+    proj = bot.projects()[0]
+
+    thread = bot.topic_for(proj)
+
+    assert thread is not None
+    assert f'TELEGRAM_TOPIC_ID="{thread}"' in (
+        Path(proj["path"]) / "factory.conf").read_text(encoding="utf-8")
+    assert "not in the ledger" in capsys.readouterr().out
+    assert bot.topic_for(proj) == thread
+    assert len(_created(fake)) == 1
+
+
+def test_a_conf_that_cannot_be_written_does_not_make_a_second_topic(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A split history is the one outcome worse than a missing conf line."""
+    fake = Fake()
+    bot = _bot(repo, fake)
+    proj = bot.projects()[0]
+    conf = Path(proj["path"]) / "factory.conf"
+    conf.chmod(0o444)
+
+    first = bot.topic_for(proj)
+    assert "could not store topic" in capsys.readouterr().out
+    assert "TELEGRAM_TOPIC_ID" not in conf.read_text(encoding="utf-8")
+
+    assert bot.topic_for(proj) == first, "the ledger did not cover for the conf"
+    assert len(_created(fake)) == 1
+    conf.chmod(0o644)
+    assert bot.topic_for(proj) == first
+    assert f'TELEGRAM_TOPIC_ID="{first}"' in conf.read_text(encoding="utf-8"), (
+        "the conf was never retried"
+    )
+
+
+def test_a_refused_topic_does_not_stop_the_bot_starting(repo: Path) -> None:
+    """A missing topic is survivable. A bot that will not boot is not."""
+    fake = Fake(
+        createForumTopic={"ok": False, "description": "Bad Request: not enough rights"},
+        getUpdates=KeyboardInterrupt(),  # the only way out of run()'s loop
+    )
+    bot = _bot(repo, fake)
+
+    with pytest.raises(KeyboardInterrupt):
+        bot.run()
+
+    assert any(m == "getUpdates" for m, _ in fake.calls), "run() never got to polling"
+    assert [m for m, _ in fake.calls].count("createForumTopic") == 2
+
+
+def test_a_bot_with_no_ledger_configured_still_works(repo: Path) -> None:
+    """`test_intake` builds one this way, and it must not touch the real file."""
+    fake = Fake()
+    bot = Bot(repo, {"TELEGRAM_CHAT_ID": "-100999", "TELEGRAM_ALLOWED_USERS": "42"}, fake)
+
+    assert bot.ledger is None
+    assert bot.read_ledger() is None
+    assert bot.topic_for(bot.projects()[0]) is not None, "no ledger, no topic"
+    assert bot.reconcile_topics() == ["No usable topic ledger — see the log."]
+
+
+def test_the_default_ledger_sits_beside_the_bots_own_config() -> None:
+    """Outside every project, because its job is to outlive one."""
+    assert LEDGER_PATH.parent == CONF_PATH.parent
+    assert LEDGER_PATH.suffix == ".json"
 
 
 # --- answering -------------------------------------------------------------

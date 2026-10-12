@@ -146,6 +146,39 @@ def discover(self_repo: Path | None = None, root: Path | None = None) -> list[di
                 continue
             out.append(describe(child))
             seen.add(resolved)
+
+    # TWO PROJECTS MUST NOT SHARE AN IDENTITY.
+    #
+    # PROJECT_KEY prefixes every issue and PROJECT_NAME is what the board and
+    # the chat topic are called, so two projects claiming one key is two
+    # projects wearing one face. It happens exactly one way: somebody copies
+    # factory.conf from one project to another to pick up a new setting. I did
+    # it to rag-api, wrote "never sync factory.conf between projects" into the
+    # operator notes, and then did it to acme-web — which spent a day
+    # identifying itself as the factory, and carrying the factory's
+    # TELEGRAM_TOPIC_ID, so deleting either would have closed the topic the
+    # other was still talking in.
+    #
+    # A note in a document did not stop me. This is the same rule where it
+    # cannot be skipped: the collision is reported on the project rows
+    # themselves, so every surface that lists projects shows it without having
+    # to know to look.
+    for field in ("key", "name"):
+        counts: dict[str, int] = {}
+        for pr in out:
+            val = str(pr.get(field) or "")
+            if val:
+                counts[val] = counts.get(val, 0) + 1
+        for pr in out:
+            val = str(pr.get(field) or "")
+            if counts.get(val, 0) > 1:
+                others = [o["id"] for o in out
+                          if str(o.get(field) or "") == val and o["id"] != pr["id"]]
+                pr["conflict"] = (
+                    f"PROJECT_{field.upper()} {val!r} is also claimed by "
+                    f"{', '.join(others)} — factory.conf was copied between "
+                    f"projects. Give this one its own identity."
+                )
     return out
 
 

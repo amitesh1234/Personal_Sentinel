@@ -10,6 +10,24 @@ so FAC and ACM do not interleave in one scrolling wall. The topic id is stored
 in that project's own `factory.conf`, beside its key and name, because it is a
 decision — Telegram assigns the number and nothing can re-derive it.
 
+**Topics are reconciled, not wired in.** A project can be created from three
+places — this bot, the web board (`factory.api`) and `setup/scaffold.sh` by
+hand — and only one of them has ever heard of Telegram. Teaching the other two
+would make the board depend on a chat service, which is the wrong direction for
+that dependency, so instead `reconcile_topics()` compares the projects on disk
+against a ledger of the topics we have created, at startup and on `/topics`:
+a project with no topic gets one, a topic whose project is gone is archived.
+Nothing that creates a project has to cooperate, or even know.
+
+**The ledger is not a cache of `TELEGRAM_TOPIC_ID`.** `getForumTopicList` does
+not exist — a bot cannot ask Telegram what topics a forum holds; the method is
+a 404 — so a topic we did not write down is a topic nothing can ever find
+again. The project's `factory.conf` goes with the project directory, taking the
+id with it, which is exactly the moment the orphan appears: the id is gone and
+the topic is not. So the ledger lives outside every project, beside this bot's
+own config, and is the only reason an orphan can be named at all. Do not
+"simplify" it away.
+
 Two requirements that are not negotiable, and fail loudly rather than quietly
 degrading to a flat chat:
 
@@ -71,16 +89,42 @@ from factory.intake import (
 )
 from factory.projects import create as create_project
 from factory.projects import discover as discover_projects
+from factory.projects import projects_root
 
-__all__ = ["CONF_PATH", "Bot", "read_conf"]
+__all__ = ["CONF_PATH", "LEDGER_PATH", "Bot", "read_conf"]
 
 CONF_PATH = Path.home() / ".config" / "factory" / "telegram.env"
+
+#: The topic ledger, beside the bot's config — not inside any project, because
+#: its whole job is to outlive one. See the module docstring: Telegram cannot
+#: list a forum's topics, so this file is the only record that a topic exists.
+#:
+#: `main()` is what puts this default into the config, not `Bot.__init__`. A Bot
+#: built from a dict — every unit test — therefore has no ledger and cannot
+#: write the operator's real one, and the only process that runs for real is the
+#: one that reads the real config anyway.
+LEDGER_PATH = CONF_PATH.parent / "topics.json"
+CONF_LEDGER = "TELEGRAM_TOPIC_LEDGER"
 
 API = "https://api.telegram.org/bot{token}/{method}"
 
 #: Telegram accepts only these six for a topic icon. Any other integer is an
 #: error, not a rounded-to-nearest colour.
 ICON_COLOURS = [7322096, 16766590, 13338331, 9367192, 16749490, 16478047]
+
+#: Telegram rejects a topic name over 128 characters, on create and on edit.
+#: The archive prefix has to fit inside that budget, so renaming truncates.
+TOPIC_NAME_MAX = 128
+
+#: What a dead project's topic is renamed to before it is closed.
+#:
+#: Telegram has no topic nesting: there is no archive folder a topic can be
+#: moved into, so "archived" can only be *said*, in the name. Closing it is
+#: what actually files it away — the client groups closed topics apart from the
+#: live ones and greys them — and closing is also why this is a rename rather
+#: than a `deleteForumTopic`: a closed topic keeps its history, and that history
+#: is everything the project's agents ever said about it.
+ARCHIVED_PREFIX = "🗃 archived · "
 
 #: How long `getUpdates` may hold the connection open. The HTTP timeout must
 #: exceed it or every poll ends in a spurious read timeout.
@@ -482,6 +526,10 @@ class Bot:
         self.allowed = {
             u.strip() for u in conf.get("TELEGRAM_ALLOWED_USERS", "").split(",") if u.strip()
         }
+        #: Where the topic ledger lives, or None for "do not keep one". Taken
+        #: from the config rather than defaulted here so that a test — which
+        #: builds its conf as a dict — cannot write the real file by omission.
+        self.ledger: Path | None = Path(conf[CONF_LEDGER]) if conf.get(CONF_LEDGER) else None
         self.offset = 0
 
     # --- plumbing ---------------------------------------------------------
@@ -714,6 +762,173 @@ class Bot:
             )
 
     # --- topics -----------------------------------------------------------
+    def topic_name(self, project: dict[str, Any]) -> str:
+        """What the topic is called. Also what the ledger stores, see below."""
+        return f"{project['key']} · {project['name']}"[:TOPIC_NAME_MAX]
+
+    def _parse_ledger(self, text: str) -> tuple[str, dict[str, dict[str, Any]]]:
+        """`(projects root, project id -> entry)`; `("", {})` if it is not a ledger.
+
+        The root is stored and checked because the ids in here are *directory
+        names under one projects root*. Point the bot at a different root and
+        every project in the ledger looks deleted at once — which would archive
+        every topic in the group on the next sweep. A changed root is a config
+        change, not eleven deletions, so it stops the sweep instead.
+
+        A wrong shape is returned, not raised: `json.loads` already raises for a
+        truncated file and the caller does the same thing with both answers —
+        the file cannot be used — so a second exception type would buy a second
+        branch that behaves identically.
+        """
+        raw = json.loads(text)
+        root = raw.get("root") if isinstance(raw, dict) else None
+        topics = raw.get("topics") if isinstance(raw, dict) else None
+        if not isinstance(root, str) or not root or not isinstance(topics, dict):
+            return "", {}
+        out: dict[str, dict[str, Any]] = {}
+        for pid, entry in topics.items():
+            # An entry with no usable topic id is not an entry. Dropped rather
+            # than raised on: one bad line must not cost every other record.
+            if isinstance(entry, dict) and isinstance(entry.get("topic"), int):
+                out[str(pid)] = dict(entry)
+        return root, out
+
+    def read_ledger(self) -> dict[str, dict[str, Any]] | None:
+        """Every topic we have made. `{}` for none yet, None for *do not touch*.
+
+        The two empty answers are different and must not be merged: `{}` means
+        there are no topics on record and a sweep may proceed, None means this
+        file cannot be trusted and a sweep would be acting on no information —
+        in which case it would read every project as deleted.
+        """
+        if self.ledger is None:
+            return None
+        try:
+            text = self.ledger.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return {}
+        except OSError as exc:
+            print(f"cannot read the topic ledger at {self.ledger}: {exc}", flush=True)
+            return None
+        try:
+            root, topics = self._parse_ledger(text)
+        except ValueError as exc:  # truncated, or not JSON at all
+            root, topics, why = "", {}, str(exc)
+        else:
+            why = "" if root else "it is not a topic ledger"
+        if why:
+            # Not overwritten in place. The entries we cannot parse are the only
+            # record of the topics whose projects are already gone; writing a
+            # fresh ledger on top of them orphans those topics permanently.
+            # Moved aside so a person can still read it, and so the next write
+            # starts clean rather than failing forever.
+            aside = self.ledger.with_name(self.ledger.name + ".broken")
+            print(f"topic ledger at {self.ledger} is unusable ({why}); "
+                  f"moving it to {aside.name}", flush=True)
+            try:
+                self.ledger.replace(aside)
+            except OSError as move:
+                print(f"  and it could not be moved: {move}", flush=True)
+                return None
+            return {}
+        if root != str(projects_root()):
+            print(f"topic ledger at {self.ledger} was written for projects under {root}, "
+                  f"but this process reads {projects_root()}; leaving it alone", flush=True)
+            return None
+        return topics
+
+    def write_ledger(self, topics: dict[str, dict[str, Any]]) -> bool:
+        """Replace the ledger atomically. False means it is not on disk."""
+        if self.ledger is None:
+            return False
+        payload = {"root": str(projects_root()), "topics": topics}
+        tmp = self.ledger.with_name(self.ledger.name + ".tmp")
+        try:
+            self.ledger.parent.mkdir(parents=True, exist_ok=True)
+            tmp.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n",
+                           encoding="utf-8")
+            # Not a secret — no token in here — but it names every project, and
+            # it shares a directory with the token, so it matches that mode.
+            tmp.chmod(0o600)
+            # Rename rather than write in place: a crash halfway through an
+            # in-place write truncates the one record of every orphan.
+            tmp.replace(self.ledger)
+        except OSError as exc:
+            print(f"could not write the topic ledger at {self.ledger}: {exc}", flush=True)
+            return False
+        return True
+
+    def record_topic(self, project: dict[str, Any], thread: int) -> bool:
+        """Note that this project owns this topic. False means it is not written.
+
+        The name is stored beside the id because once the project directory is
+        deleted there is nothing left to derive it from, and an archived topic
+        called `None` tells the owner nothing about what it used to be.
+        """
+        ledger = self.read_ledger()
+        if ledger is None:
+            return False
+        # Overwrites any archived entry for the same id: a project recreated
+        # under an old slug gets a new topic, and the old one is already renamed
+        # and closed, so there is nothing further to do about it.
+        ledger[project["id"]] = {
+            "topic": thread,
+            "name": self.topic_name(project),
+            "archived": False,
+        }
+        return self.write_ledger(ledger)
+
+    def _conf_topic(self, conf_path: Path) -> int | None:
+        """The id in the project's own conf, which is where everything else looks."""
+        try:
+            lines = conf_path.read_text(encoding="utf-8").splitlines()
+        except OSError as exc:
+            print(f"cannot read {conf_path}: {exc}", flush=True)
+            return None
+        for line in lines:
+            if line.startswith("TELEGRAM_TOPIC_ID="):
+                value = line.split("=", 1)[1].strip().strip("\"'")
+                if value.isdigit():
+                    return int(value)
+        return None
+
+    def _ledger_topic(self, project: dict[str, Any]) -> int | None:
+        """The id in the ledger, ignoring archived entries.
+
+        The fallback for one specific failure: the topic was created and
+        ledgered, but the conf write did not land. Reading it here is what stops
+        that from becoming a *second* topic for the same project with the
+        history split across the two. Archived entries are skipped — that topic
+        is closed and renamed, and a project with that id again is a new one.
+        """
+        entry = (self.read_ledger() or {}).get(project["id"])
+        if entry and not entry.get("archived") and isinstance(entry.get("topic"), int):
+            return int(entry["topic"])
+        return None
+
+    def stored_topic(self, project: dict[str, Any]) -> int | None:
+        """The project's topic if anything already knows it — no call to Telegram."""
+        conf = self._conf_topic(Path(project["path"]) / "factory.conf")
+        return conf if conf is not None else self._ledger_topic(project)
+
+    def _remember_topic(self, conf_path: Path, thread: int) -> bool:
+        """Write the id into the project's conf. False means it did not land."""
+        try:
+            with conf_path.open("a", encoding="utf-8") as fh:
+                fh.write(
+                    "\n# The Telegram forum topic this project reports into. Assigned by\n"
+                    "# Telegram, so it is stored rather than derived.\n"
+                    f'TELEGRAM_TOPIC_ID="{thread}"\n'
+                )
+        except OSError as exc:
+            # Not fatal, and not silent. The topic exists and is ledgered, so
+            # `stored_topic` will find it again and this will be retried; a
+            # raise here would take the whole sweep (and `run()`) down over a
+            # permission on one project.
+            print(f"could not store topic {thread} in {conf_path}: {exc}", flush=True)
+            return False
+        return True
+
     def topic_for(self, project: dict[str, Any]) -> int | None:
         """The project's forum topic, created on first use and then remembered.
 
@@ -722,18 +937,23 @@ class Bot:
         would mean a second topic with the same name and a split history.
         """
         conf_path = Path(project["path"]) / "factory.conf"
-        for line in conf_path.read_text(encoding="utf-8").splitlines():
-            if line.startswith("TELEGRAM_TOPIC_ID="):
-                value = line.split("=", 1)[1].strip().strip("\"'")
-                if value.isdigit():
-                    return int(value)
+        known = self._conf_topic(conf_path)
+        if known is not None:
+            return known
+        known = self._ledger_topic(project)
+        if known is not None:
+            # The ledger knows it and the conf does not, so the earlier conf
+            # write failed. Retried here, because everything else in the factory
+            # reads the conf and never the ledger.
+            self._remember_topic(conf_path, known)
+            return known
 
         colour = ICON_COLOURS[sum(map(ord, project["id"])) % len(ICON_COLOURS)]
         res = self.call(
             "createForumTopic",
             {
                 "chat_id": self.chat,
-                "name": f"{project['key']} · {project['name']}"[:128],
+                "name": self.topic_name(project),
                 "icon_color": colour,
             },
         )
@@ -757,13 +977,171 @@ class Bot:
             return None
 
         thread = int(res["result"]["message_thread_id"])
-        with conf_path.open("a", encoding="utf-8") as fh:
-            fh.write(
-                "\n# The Telegram forum topic this project reports into. Assigned by\n"
-                "# Telegram, so it is stored rather than derived.\n"
-                f'TELEGRAM_TOPIC_ID="{thread}"\n'
-            )
+        # Both, and the ledger first, because of what each failure costs. The
+        # topic exists from here on whatever happens next; the only question is
+        # what remembers it.
+        #
+        # * Ledger written, conf write fails: `_ledger_topic` finds it on the
+        #   next call and retries the conf. Self-healing, and no second topic.
+        # * Conf written, ledger write fails: the conf is written anyway. Not
+        #   writing it would guarantee a duplicate topic on the very next call —
+        #   a split history, which is worse than an unledgered topic — and
+        #   `reconcile_topics` backfills the entry from the conf on the next
+        #   sweep. The one case that is then unrecoverable is the project being
+        #   deleted between now and that sweep: its topic becomes an orphan
+        #   nothing can name, which is the hole the ledger exists to close. So
+        #   it is said out loud rather than returned quietly.
+        if self.ledger is not None and not self.record_topic(project, thread):
+            print(f"topic {thread} is not in the ledger; if {project['id']} is deleted "
+                  "before the next sweep, its topic cannot be found again", flush=True)
+        self._remember_topic(conf_path, thread)
         return thread
+
+    def archive_topic(self, project_id: str, entry: dict[str, Any]) -> bool:
+        """Rename a dead project's topic so it reads as archived, then close it.
+
+        Deliberately not `deleteForumTopic`, which does exist and would be one
+        call: a closed topic keeps its messages, and those messages are the only
+        surviving record of what that project's agents said once the directory
+        is gone. "Removed or moved to archived" has a recoverable reading and an
+        unrecoverable one; this takes the recoverable one.
+
+        Returns whether the entry may be marked archived — i.e. whether there is
+        nothing left to do on the next sweep.
+        """
+        topic = int(entry["topic"])
+        name = str(entry.get("name") or project_id)
+        # Checked rather than assumed: a rename that landed and a close that did
+        # not brings us back here, and the prefix must not stack up.
+        if not name.startswith(ARCHIVED_PREFIX):
+            name = f"{ARCHIVED_PREFIX}{name}"
+        res = self.call("editForumTopic", {
+            "chat_id": self.chat,
+            "message_thread_id": topic,
+            "name": name[:TOPIC_NAME_MAX],
+        })
+        if not res.get("ok"):
+            why = str(res.get("description", ""))
+            print(f"could not rename topic {topic} ({project_id}): {why}", flush=True)
+            # "message thread not found" is terminal, not transient: someone
+            # deleted the topic in the client, so there is nothing left to
+            # archive. Marked done, or this retries on every startup forever —
+            # the per-project-per-restart wasted call this flag exists to avoid.
+            return "not found" in why.lower()
+        res = self.call("closeForumTopic", {
+            "chat_id": self.chat,
+            "message_thread_id": topic,
+        })
+        if not res.get("ok"):
+            # Renamed but still open: left unmarked on purpose, so the next
+            # sweep retries the close. The rename above is idempotent.
+            print(f"renamed topic {topic} ({project_id}) but could not close it: "
+                  f"{res.get('description')}", flush=True)
+            return False
+        return True
+
+    def reconcile_topics(self) -> list[str]:
+        """Make the forum match the disk: a topic per project, and no more.
+
+        Run at startup and from `/topics`, and not from whatever creates a
+        project, because the web board creates projects too and must not grow a
+        dependency on a chat service to do it. Reconciliation needs no
+        cooperation from any creator: a project *is* a directory with a
+        `factory.conf`, so the difference between the disk and the ledger is the
+        whole of the work, whoever made it.
+
+        Best-effort in every branch and never fatal. A bot that refuses to start
+        because `createForumTopic` was refused once is worse than a bot with a
+        missing topic — but every skipped step says why, out loud, because a
+        silent sweep that did nothing looks exactly like a sweep with nothing
+        to do.
+        """
+        lines: list[str] = []
+        ledger = self.read_ledger()
+        if ledger is None:
+            # No record, so no orphan can be identified and every project would
+            # look new. Creating topics from here would duplicate the lot.
+            where = self.ledger or "nowhere"
+            print(f"no usable topic ledger ({where}); not reconciling topics", flush=True)
+            return ["No usable topic ledger — see the log."]
+
+        try:
+            found = self.projects()
+        except OSError as exc:
+            # Cannot read the projects root. Distinct from reading it and
+            # finding nothing, which is handled below; here we know nothing at
+            # all, so nothing may be archived on the strength of it.
+            print(f"cannot list the projects: {exc}", flush=True)
+            return ["Cannot list the projects — see the log."]
+        dirty = False
+        for project in found:
+            pid = project["id"]
+            try:
+                thread = self.stored_topic(project)
+                if thread is None:
+                    thread = self.topic_for(project)
+                    if thread is None:
+                        # topic_for has already said which of the two
+                        # requirements is missing, in the chat.
+                        lines.append(f"{project['key']} — no topic yet")
+                        continue
+                    lines.append(f"{project['key']} → new topic {thread}")
+                    self.send(f"<b>{self.topic_name(project)}</b>\nThis topic tracks "
+                              f"{project['name']}. Try /tasks.", thread)
+            except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
+                # One project's bad conf or one refused call must not cost the
+                # other projects their topics, nor stop the bot booting.
+                print(f"could not give {pid} a topic: {exc}", flush=True)
+                lines.append(f"{project['key']} — failed, see the log")
+                continue
+            entry = {"topic": thread, "name": self.topic_name(project), "archived": False}
+            if ledger.get(pid) != entry:
+                # Covers the backfill: a topic created before this ledger
+                # existed, or one whose ledger write failed, is on record from
+                # here — which is what makes it detectable once it is orphaned.
+                ledger[pid] = entry
+                dirty = True
+
+        if not found:
+            # Every project vanishing at once is a discovery failure — an
+            # unmounted disk, a wrong root — not N deletions, and archiving on
+            # that reading would close every topic in the group.
+            print("no projects discovered; archiving nothing", flush=True)
+            lines.append("No projects discovered — nothing archived.")
+        else:
+            live = {p["id"] for p in found}
+            # Two projects CAN point at one topic — copy a project directory and
+            # the copy inherits its `TELEGRAM_TOPIC_ID`; both of this box's
+            # projects are in exactly that state (topic 78). Deleting one of
+            # them would otherwise close the topic the other is still talking
+            # in, so the id is checked and not just the project.
+            claimed = {t for t in (self.stored_topic(p) for p in found) if t is not None}
+            for pid, entry in sorted(ledger.items()):
+                if pid in live or entry.get("archived"):
+                    continue
+                if entry["topic"] in claimed:
+                    # Not marked archived, because it is not: the entry is left
+                    # to be swept once nothing live claims the topic. The check
+                    # costs no API call, so repeating it every sweep is free.
+                    print(f"topic {entry['topic']} is still claimed by a live project; "
+                          f"not archiving it for {pid}", flush=True)
+                    continue
+                try:
+                    done = self.archive_topic(pid, entry)
+                except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
+                    print(f"could not archive the topic for {pid}: {exc}", flush=True)
+                    continue
+                if done:
+                    # Kept, not deleted: dropping the entry would make the same
+                    # topic look orphaned again on the next sweep, and it would
+                    # be renamed and closed once per startup forever.
+                    entry["archived"] = True
+                    dirty = True
+                    lines.append(f"{pid} is gone → topic {entry['topic']} archived")
+
+        if dirty:
+            self.write_ledger(ledger)
+        return lines
 
     def projects(self) -> list[dict[str, Any]]:
         return discover_projects(self.repo)
@@ -1377,14 +1755,11 @@ class Bot:
             elif cmd == "/projects":
                 self.send(self.cmd_projects(), thread)
             elif cmd == "/topics":
-                made = []
-                for p in self.projects():
-                    t = self.topic_for(p)
-                    if t:
-                        made.append(f"{p['key']} → topic {t}")
-                        self.send(f"<b>{p['key']} · {p['name']}</b>\nThis topic tracks "
-                                  f"{p['name']}. Try /tasks.", t)
-                self.send("\n".join(made) or "Nothing to do.", thread)
+                # The same sweep `run()` does at startup, on demand. It reports
+                # only what it changed: this used to greet every project in its
+                # own topic on every call, which was one message per project per
+                # sweep — and the sweep now also happens on every restart.
+                self.send("\n".join(self.reconcile_topics()) or "Nothing to do.", thread)
             elif cmd == "/tasks":
                 proj = self._project(args[0] if args else None) or here
                 if not proj:
@@ -1623,7 +1998,7 @@ class Bot:
         ("stories", "Stories in a project"),
         ("tasks", "Tasks in a project"),
         ("requirements", "Requirements and their acceptance criteria"),
-        ("topics", "Re-create the per-project topics"),
+        ("topics", "A topic per project; archive the ones whose project is gone"),
         ("draftstory", "Write requirements yourself — not hardened"),
         ("menu", "The buttons, if you prefer tapping"),
         ("help", "What the words mean"),
@@ -1651,6 +2026,11 @@ class Bot:
 
     def run(self) -> None:
         self.register_commands()
+        # Startup is the one moment the bot is guaranteed to look at the disk,
+        # and a project created from the web board while it was down has no
+        # topic until something notices. Same best-effort contract as
+        # register_commands above: it reports, it never raises.
+        self.reconcile_topics()
         while True:
             try:
                 self.poll_once()
@@ -1684,7 +2064,8 @@ A requirement is proved by its <b>acceptance criteria</b>.
 /tasks [KEY] — tasks, under their stories
 /task 0002 — one task and its acceptance criteria
 /requirements — every requirement and its criteria
-/topics — give each project its own topic
+/topics — give each project its own topic, and archive the topics of projects
+that no longer exist
 
 <b>Writing it yourself</b> <i>(skips product)</i>
 /draftstory — requirements and criteria, typed by you
@@ -1704,6 +2085,11 @@ def main() -> int:
             f"no TELEGRAM_ALLOWED_USERS in {CONF_PATH}. Anyone can find a bot; "
             "without a whitelist anyone who finds it can drive the factory."
         )
+    # The real ledger, named here and nowhere else. `Bot` keeps none unless its
+    # config gives it one, so the only process that can write this file is the
+    # one that read the real config — never a test, which builds its conf as a
+    # dict and would otherwise archive this box's topics from a tmp directory.
+    conf.setdefault(CONF_LEDGER, str(LEDGER_PATH))
     bot = Bot(Path.cwd(), conf, https(token))
     print(f"  telegram bot polling; chat {bot.chat}, {len(bot.allowed)} allowed user(s)")
     bot.run()

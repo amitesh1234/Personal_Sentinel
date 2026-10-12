@@ -311,3 +311,35 @@ def test_the_shipped_oracle_is_byte_identical(tmp_path: Path) -> None:
     """One oracle, many projects. A copy that drifts is a second oracle."""
     home = Path(projects.create("Identical", self_repo=REPO, root=tmp_path)["path"])
     assert (home / "checks.sh").read_bytes() == (REPO / "checks.sh").read_bytes()
+
+
+def test_two_projects_cannot_share_an_identity(tmp_path: Path) -> None:
+    """PROJECT_KEY prefixes every issue and PROJECT_NAME names the board row and
+    the chat topic, so two projects claiming one key is two projects wearing one
+    face. It happens exactly one way — factory.conf copied between projects to
+    pick up a new setting — and it happened twice here: once to rag-api, then,
+    after I had written "never sync factory.conf" into the operator notes, to
+    acme-web, which then carried the factory's key, name AND TELEGRAM_TOPIC_ID.
+    Deleting either would have closed the topic the other was talking in."""
+    from factory.projects import discover
+    for n in ("alpha", "beta"):
+        (tmp_path / n).mkdir()
+        (tmp_path / n / "factory.conf").write_text(
+            'PROJECT_KEY="DUP"\nPROJECT_NAME="Duplicated"\n', encoding="utf-8")
+    found = discover(None, tmp_path)
+    assert len(found) == 2
+    for pr in found:
+        assert pr.get("conflict"), f"{pr['id']} shares an identity and says nothing"
+        assert "factory.conf was copied" in pr["conflict"]
+
+
+def test_distinct_projects_report_no_conflict(tmp_path: Path) -> None:
+    """The guard must not fire on the normal case, or it becomes noise and the
+    one real collision is lost in it."""
+    from factory.projects import discover
+    for n, k in (("alpha", "ALP"), ("beta", "BET")):
+        (tmp_path / n).mkdir()
+        (tmp_path / n / "factory.conf").write_text(
+            f'PROJECT_KEY="{k}"\nPROJECT_NAME="{n.title()}"\n', encoding="utf-8")
+    for pr in discover(None, tmp_path):
+        assert not pr.get("conflict"), pr.get("conflict")
