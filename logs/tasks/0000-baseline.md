@@ -31,7 +31,6 @@ confined to factory.conf so that checks.sh stays byte-identical everywhere.
 - none
 
 ## Knowledge docs touched
-- knowledge/modules/projects.md
 - knowledge/modules/telegram-topics.md
 - knowledge/modules/telegram.md
 - knowledge/modules/telegram-progress.md

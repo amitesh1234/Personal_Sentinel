@@ -485,6 +485,103 @@ def test_a_refused_topic_does_not_stop_the_bot_starting(repo: Path) -> None:
     assert [m for m, _ in fake.calls].count("createForumTopic") == 2
 
 
+def test_a_project_made_after_startup_gets_its_topic_without_a_restart(
+    repo: Path, tmp_path: Path
+) -> None:
+    """The sweep runs on a cadence, because startup is a moment and the board keeps running.
+
+    Reconciling only at boot made the UI's create path right in principle and
+    wrong in practice: the remedy was "restart the bot", which is an operator
+    doing by hand the one thing the sweep exists to do.
+    """
+    polls = 0
+
+    class Looping(Fake):
+        def __call__(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
+            nonlocal polls
+            if method == "getUpdates":
+                polls += 1
+                if polls == 1:
+                    # Between one poll and the next, someone uses the web
+                    # board. Nothing tells the bot — that is the point.
+                    projects.create("Late Arrival", self_repo=repo, root=tmp_path / "root")
+                elif polls > 2:
+                    raise KeyboardInterrupt  # the only way out of run()'s loop
+                return {"ok": True, "result": []}
+            return super().__call__(method, params)
+
+    fake = Looping()
+    bot = _bot(repo, fake)
+    # A minute of waiting, without waiting a minute.
+    bot.clock = lambda: 1000.0 * polls
+
+    with pytest.raises(KeyboardInterrupt):
+        bot.run()
+
+    names = [p["name"] for p in _created(fake)]
+    assert any("Late Arrival" in n for n in names), (
+        f"the project created after startup never got a topic: {names}"
+    )
+    late = [pid for pid in _ledger(bot) if pid.startswith("late")]
+    assert late, f"...or it got one off the books: {sorted(_ledger(bot))}"
+
+
+def test_the_cadence_sweeps_once_per_window_and_survives_a_failure(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Two properties of the loop, both load-bearing.
+
+    The cadence is a *rate*: once the due date passes, `due` must move, or
+    every subsequent poll sweeps and a once-a-minute directory read becomes a
+    hot loop. And an error from the sweep must cost the sweep, not the bot —
+    `reconcile_topics` handles every failure it anticipates, so one that
+    escapes is unanticipated, and boot is where it would do the most damage.
+    """
+    polls = 0
+
+    class Looping(Fake):
+        def __call__(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
+            nonlocal polls
+            if method == "getUpdates":
+                polls += 1
+                if polls > 4:
+                    raise KeyboardInterrupt
+                return {"ok": True, "result": []}
+            return super().__call__(method, params)
+
+    fake = Looping()
+    bot = _bot(repo, fake)
+    # Time crosses `due` once and then stops. One sweep is owed; the question
+    # the test asks is whether a *failing* one stays owed.
+    reads = 0
+
+    def clock() -> float:
+        nonlocal reads
+        reads += 1
+        return 0.0 if reads == 1 else 1000.0
+
+    bot.clock = clock
+    sweeps = 0
+
+    def counting() -> list[str]:
+        nonlocal sweeps
+        sweeps += 1
+        raise OSError("the projects root went away")
+
+    bot.reconcile_topics = counting  # type: ignore[method-assign]
+
+    with pytest.raises(KeyboardInterrupt):
+        bot.run()
+
+    assert polls == 5, f"a failing sweep stopped the bot: only {polls} polls"
+    # 1 at startup + 1 when the cadence came due. Never advancing `due` would
+    # sweep on every pass after the first: 1 + 4 = 5.
+    assert sweeps == 2, f"the sweep is not rate-limited: {sweeps} sweeps in 5 polls"
+    assert "could not reconcile the topics" in capsys.readouterr().out, (
+        "the sweep failed silently"
+    )
+
+
 def test_a_bot_with_no_ledger_configured_still_works(repo: Path) -> None:
     """`test_intake` builds one this way, and it must not touch the real file."""
     fake = Fake()

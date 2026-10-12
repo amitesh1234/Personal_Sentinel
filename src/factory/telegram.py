@@ -131,6 +131,13 @@ ARCHIVED_PREFIX = "🗃 archived · "
 POLL_SECONDS = 25
 HTTP_TIMEOUT = POLL_SECONDS + 10
 
+#: How often `run()` re-reads the disk to give a new project its topic and
+#: archive a deleted one's. A poll holds the connection for POLL_SECONDS, so
+#: the true cadence is the next poll boundary after this — roughly a minute.
+#: The floor on how long a UI-created project waits for its topic is therefore
+#: this; the ceiling is this plus one poll.
+RECONCILE_SECONDS = 60
+
 #: Telegram rejects a message over 4096 characters outright.
 MAX_MESSAGE = 3800
 
@@ -531,6 +538,9 @@ class Bot:
         #: builds its conf as a dict — cannot write the real file by omission.
         self.ledger: Path | None = Path(conf[CONF_LEDGER]) if conf.get(CONF_LEDGER) else None
         self.offset = 0
+        #: Monotonic, so the reconcile cadence survives a clock step. Injected
+        #: so a test can advance it instead of sleeping a minute.
+        self.clock: Callable[[], float] = time.monotonic
 
     # --- plumbing ---------------------------------------------------------
     def send(self, text: str, thread: int | str | None = None,
@@ -2024,16 +2034,43 @@ class Bot:
             # best-effort is the network, not the data.
             print(f"could not publish the command menu: {exc}", flush=True)
 
+    def sweep(self) -> None:
+        """`reconcile_topics`, with its best-effort contract enforced in code.
+
+        The contract was written as a comment and nothing held it: every branch
+        inside `reconcile_topics` handles its own failure, so an escaping error
+        is by definition one nobody anticipated — and the startup call sat
+        outside every guard, where an unanticipated error means the bot does
+        not boot. A missing topic is survivable; a bot that will not start is
+        not, and that trade is the whole reason the sweep is best-effort.
+        """
+        try:
+            self.reconcile_topics()
+        except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
+            print(f"could not reconcile the topics: {exc}", flush=True)
+
     def run(self) -> None:
         self.register_commands()
         # Startup is the one moment the bot is guaranteed to look at the disk,
         # and a project created from the web board while it was down has no
-        # topic until something notices. Same best-effort contract as
-        # register_commands above: it reports, it never raises.
-        self.reconcile_topics()
+        # topic until something notices.
+        self.sweep()
+        # ...and then on a cadence, because startup is a moment and the board
+        # keeps running. Reconciling only at boot made "create a project in the
+        # UI and get a topic" true in principle and false in practice: the
+        # answer was restart the bot, which is an operator doing by hand the
+        # one thing the sweep exists to do. A clean sweep makes no API calls,
+        # so the idle cost is a directory read a minute.
+        due = self.clock() + RECONCILE_SECONDS
         while True:
             try:
                 self.poll_once()
+                if self.clock() >= due:
+                    # Advanced whatever the sweep does. Leave this out and a
+                    # due date in the past never moves: every poll sweeps, and
+                    # a once-a-minute directory read becomes a hot loop.
+                    due = self.clock() + RECONCILE_SECONDS
+                    self.sweep()
             except (urllib.error.URLError, TimeoutError, OSError):
                 time.sleep(5)  # a dropped network is not a reason to exit
 
