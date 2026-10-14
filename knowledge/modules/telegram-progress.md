@@ -4,7 +4,7 @@ title: Telegram — progress and the one-message diagnostic
 description: /progress and /whoami — the board's rollups, counted here only when absent.
 tags: [telegram, progress, diagnostic, phase-2]
 resource: src/factory/telegram.py
-timestamp: 2026-10-14T06:28:11Z
+timestamp: 2026-10-14T06:49:31Z
 ---
 
 # Telegram — progress and the one-message diagnostic

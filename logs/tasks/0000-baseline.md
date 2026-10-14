@@ -31,7 +31,10 @@ confined to factory.conf so that checks.sh stays byte-identical everywhere.
 - none
 
 ## Knowledge docs touched
-- none
+- knowledge/modules/telegram.md
+- knowledge/modules/telegram-progress.md
+- knowledge/modules/telegram-spec-stage.md
+- knowledge/modules/telegram-topics.md
 
 ## Watch out for
 This log describes the scaffold itself, not a piece of product work. It exists

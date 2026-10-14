@@ -643,10 +643,62 @@ def test_replying_to_a_clarify_answers_that_card(repo: Path) -> None:
 
 
 def test_a_plain_message_that_is_not_a_reply_does_nothing(repo: Path) -> None:
+    """Outside a topic, silence — and deliberately, not by omission.
+
+    With Telegram privacy mode off the bot sees every message in the group. A
+    helpful "did you mean /newstory?" here would answer people's conversations
+    with each other.
+    """
     fake = Fake()
     bot = _bot(repo, fake)
     bot.handle(_msg("morning"))
     assert fake.sent() == []
+
+
+def test_free_text_in_a_projects_topic_is_a_brief_for_that_project(repo: Path) -> None:
+    """The topic is the colleague you brief, so plain sentences have to land.
+
+    Privacy mode used to stop these messages reaching the bot at all, so
+    returning early cost nothing. With privacy off they arrive — and dropping
+    them silently is the worst of the three behaviours available.
+    """
+    fake = Fake()
+    bot = _bot(repo, fake)
+    proj = bot.projects()[0]
+    topic = bot.topic_for(proj)
+    assert topic, "fixture gave the project no topic"
+
+    long_brief = (
+        "We need a retrieval service that answers questions over our own "
+        "documents, because support keeps re-answering the same thing by hand "
+        "and nobody can tell which answer was right."
+    )
+    bot.handle(_msg(long_brief, thread=topic))
+
+    inbox = sorted((Path(proj["path"]) / "inbox").glob("*.md"))
+    assert inbox, f"nothing was filed: {fake.sent()}"
+    assert long_brief in inbox[0].read_text(encoding="utf-8")
+    # The derived name is a guess, so it must be visible and correctable.
+    assert f"inbox/{inbox[0].name}" in fake.last()
+
+
+def test_a_short_sentence_in_a_topic_is_treated_as_a_name_not_a_brief(repo: Path) -> None:
+    """Ambiguous between the two, and length settles it — as `intake` already does.
+
+    Filing six words as a whole brief would hand product an ask with nothing
+    under it, so the short case enters the same two-step `/newstory` uses.
+    """
+    fake = Fake()
+    bot = _bot(repo, fake)
+    proj = bot.projects()[0]
+    topic = bot.topic_for(proj)
+
+    bot.handle(_msg("a search box for the docs", thread=topic))
+
+    assert not list((Path(proj["path"]) / "inbox").glob("*.md")), (
+        "a six-word name was filed as the entire brief"
+    )
+    assert "askdetail" in " ".join(fake.sent()), f"the detail was never asked for: {fake.sent()}"
 
 
 def test_an_answer_command_writes_the_answer(repo: Path) -> None:

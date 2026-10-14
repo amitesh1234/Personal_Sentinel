@@ -573,6 +573,51 @@ class Bot:
             {"force_reply": True, "selective": True},
         )
 
+    #: How many words of a free-text brief become the name it is filed under.
+    #: A derived name is a guess, so the confirmation always says which file it
+    #: landed in — a guess you can see is correctable; a silent one is not.
+    ASK_TITLE_WORDS = 8
+
+    def file_ask(self, project: dict[str, Any], title: str, detail: str) -> None:
+        """Write an ask to `inbox/` and say where it went.
+
+        The one place that does this, because there are two ways in — the
+        `/newstory` two-step and free text in a project's topic — and the
+        warning below is the kind of thing that gets fixed on one path only.
+        """
+        repo = Path(project["path"])
+        path = write_ask(repo, title, detail)
+        note = ""
+        if (repo / "review" / f"product-{path.stem}.md").is_file():
+            # Appending to an ask product has already read does nothing on its
+            # own: dispatch-spec.sh skips an ask whose product-<slug> journal
+            # exists, so it would sit there unread forever.
+            note = ("\n\n⚠ Product has already been through this ask, so it "
+                    "will not re-read it by itself. Answer its open "
+                    "questions instead — /questions.")
+        self.send(
+            f"Filed <code>inbox/{path.name}</code>.{note}\n\n"
+            "Product reads it next and comes back with questions before "
+            "anything is written as a requirement. /questions shows them "
+            "when they land.",
+            self.topic_for(project),
+        )
+
+    def ask_from_text(self, project: dict[str, Any], text: str, thread: int | None) -> None:
+        """Free text in a project's topic: either the brief, or a name for one.
+
+        A sentence is ambiguous between the two, and the length settles it the
+        same way `intake` does — it refuses a "name" over 80 characters as
+        being the whole ask. Short goes into the normal two-step so product
+        gets a brief with a name on it; long IS the brief, and inventing a
+        name for it beats making you retype it.
+        """
+        one = " ".join(text.split())
+        if len(one) <= 80 and "\n" not in text.strip():
+            self.step(project, "askdetail", _pack(one))
+            return
+        self.file_ask(project, " ".join(one.split()[: self.ASK_TITLE_WORDS]), text)
+
     def intake(self, message: dict[str, Any], quoted: str, text: str) -> bool:
         """Advance a story intake. Returns True if this message was one."""
         tag = STEP_TAG.search(quoted)
@@ -600,24 +645,7 @@ class Bot:
                 # written at the END, same rule the task steps follow.
                 self.step(project, "askdetail", _pack(title))
             elif step == "askdetail":
-                title = _unpack(arg, 1)[0]
-                path = write_ask(repo, title, text)
-                slug = path.stem
-                note = ""
-                if (repo / "review" / f"product-{slug}.md").is_file():
-                    # Appending to an ask product has already read does nothing on
-                    # its own: dispatch-spec.sh skips an ask whose product-<slug>
-                    # journal exists, so it would sit there unread forever.
-                    note = ("\n\n⚠ Product has already been through this ask, so it "
-                            "will not re-read it by itself. Answer its open "
-                            "questions instead — /questions.")
-                self.send(
-                    f"Filed <code>inbox/{path.name}</code>.{note}\n\n"
-                    "Product reads it next and comes back with questions before "
-                    "anything is written as a requirement. /questions shows them "
-                    "when they land.",
-                    self.topic_for(project),
-                )
+                self.file_ask(project, _unpack(arg, 1)[0], text)
             elif step == "title":
                 path = create_story(repo, text)
                 self.step(project, "description", path.stem,
@@ -1764,6 +1792,24 @@ class Bot:
                 return
 
         if not text.startswith("/"):
+            # Free text inside a project's topic is a brief for that project.
+            #
+            # While the bot ran with Telegram privacy mode on, these messages
+            # never arrived, so returning here cost nothing. Turn privacy off
+            # to talk to product in plain sentences — which is the whole point
+            # of the per-project topic — and the message now arrives and this
+            # drops it without a word. Received and discarded is the worst of
+            # the three options; the other two are "never delivered" and
+            # "acted on".
+            #
+            # Outside a topic, silence — deliberately. There is no project to
+            # attach the text to, and with privacy off the bot now sees every
+            # message in the group, so a helpful "did you mean /newstory?"
+            # would answer people's conversations with each other. General is
+            # where humans talk; /newstory is how you address the factory from
+            # there. Silence in a chat room is not a dropped message.
+            if here:
+                self.ask_from_text(here, text, thread)
             return
 
         parts = text.split()
