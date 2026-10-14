@@ -55,3 +55,4 @@ belongs to `Module` docs only.
 ## Runbooks
 
 - `runbooks/run-a-card-by-hand.md` · Runbook · The seven-step Phase 1 manual workflow, from requirement to merge. · ralph.sh
+- `runbooks/bring-the-stack-up.md` · Runbook · The five long-running processes, one command, and why each runs as the user it does. · setup/up.sh
