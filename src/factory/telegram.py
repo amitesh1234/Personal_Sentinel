@@ -747,6 +747,22 @@ class Bot:
             d.name for d in Path(proj["path"]).iterdir()
             if d.is_dir() and not d.name.startswith(".")
         )
+        # Scaffolding creates the tree as whoever runs this; the agents cannot
+        # write to it until root applies the ownership matrix. `create` reports
+        # whether that happened and this said nothing about it, so a project
+        # the agents could not touch announced itself as ready and the failure
+        # surfaced later as a worker that could not write src/. _adopt's own
+        # docstring is the rule being broken: a project that looks created but
+        # cannot be worked in is worse than one that says so.
+        adopted = proj.get("adopted") or {}
+        trouble = ""
+        if not adopted.get("ok", False):
+            trouble = f"\n\n⚠️ <b>Not staffed yet</b> — {adopted.get('detail') or 'see the log'}"
+            if adopted.get("fix"):
+                trouble += f"\nRun once, as a user with sudo:\n<code>{adopted['fix']}</code>"
+            trouble += "\nThe scaffold is fine. Agents cannot write to it until this is done."
+        if proj.get("warning"):
+            trouble += f"\n\n⚠️ {proj['warning']}"
         self.send(
             f"Created <b>{proj['key']} · {proj['name']}</b>\n"
             f"<code>{proj['path']}</code>\n\n"
@@ -754,7 +770,8 @@ class Bot:
             f"Plus <code>factory.conf</code>, a baseline REQ-000 acceptance test and a "
             f"git repo on <code>main</code>.\n\n"
             + ("Its topic is open — talk to it there." if topic else
-               "No topic yet; see the message above."),
+               "No topic yet; see the message above.")
+            + trouble,
             thread,
         )
         if topic:

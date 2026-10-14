@@ -485,6 +485,38 @@ def test_a_refused_topic_does_not_stop_the_bot_starting(repo: Path) -> None:
     assert [m for m, _ in fake.calls].count("createForumTopic") == 2
 
 
+def test_newproject_says_so_when_the_agents_cannot_write_to_it(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A project that looks created and cannot be worked in is the worst outcome.
+
+    Scaffolding runs as whoever serves the request; the ownership matrix needs
+    root. `create` reports whether that succeeded, and this reported the
+    directory listing instead — so the failure surfaced much later, as a worker
+    that could not write `src/`.
+    """
+    import factory.telegram as tg
+
+    def unadopted(name: str, **kw: object) -> dict[str, object]:
+        return {
+            "id": "rag-api", "key": "RAG", "name": name,
+            "path": str(repo), "stories": 0, "tasks": 0, "requirements": 0,
+            "adopted": {"ok": False, "why": "not-installed",
+                        "detail": "Agents cannot write here yet.",
+                        "fix": "sudo install -o root -g root -m 0755 ..."},
+        }
+
+    monkeypatch.setattr(tg, "create_project", unadopted)
+    fake = Fake()
+    bot = _bot(repo, fake)
+    bot.new_project("Rag Api", 99)
+
+    said = " ".join(fake.sent())
+    assert "Not staffed yet" in said, f"the failure was not reported: {said[:300]}"
+    assert "Agents cannot write here yet." in said, "the reason was dropped"
+    assert "sudo install" in said, "the one-time fix was not carried"
+
+
 def test_a_project_made_after_startup_gets_its_topic_without_a_restart(
     repo: Path, tmp_path: Path
 ) -> None:
