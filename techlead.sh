@@ -62,7 +62,14 @@ if [ "$MODE" = "--review" ]; then
   [ -n "$BRIEF" ] || { echo "FAIL: no task brief for $NUM" >&2; exit 1; }
   ST="$(sed -n 's/^story: *//p' "$BRIEF" | head -1)"
   RJOURNAL="review/$NUM.md"
-  RLOG="spec/techlead-review-$NUM.log"
+  # .board/ and not spec/: --review is dispatched from the WORK lane, which
+  # runs as delivery, and spec/ is product:product 775 — delivery is `other`
+  # there. The `2>>"$RLOG"` redirection failed before claude was ever executed,
+  # so the review exited non-zero having done nothing, and dispatch.sh had
+  # already burnt its .tried-review marker and never retried. .board/ is
+  # delivery's own. The other three roles write spec/ as product and are fine.
+  mkdir -p .board
+  RLOG=".board/techlead-review-$NUM.log"
 
   # A task's work is its feature branch measured against its STORY branch, not
   # against the trunk.
@@ -116,7 +123,7 @@ if [ "$MODE" = "--review" ]; then
     echo "$NUM: review cap reached"; exit 4
   fi
 
-  RSET="spec/techlead-review-settings.json"
+  RSET=".board/techlead-review-settings.json"   # delivery-writable, see RLOG above
   cat > "$RSET" <<JSON
 {
   "permissions": {

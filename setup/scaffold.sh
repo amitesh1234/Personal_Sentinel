@@ -136,7 +136,13 @@ if [ "$FACTORY" != "$(pwd)" ]; then
   # as step 3. Generic by construction — the six invariants are about any
   # project, not this one — and 0644 because it is read, never run.
   [ -f "$FACTORY/constitution.md" ] && install -m 0644 "$FACTORY/constitution.md" ./constitution.md
-  for f in "$FACTORY"/scripts/*.sh "$FACTORY"/scripts/*.txt; do
+  # *.py as well as *.sh: four gates are Python. Without them techlead.sh
+  # cannot split a story (check-decomp.py, list-criteria.py), and — worse —
+  # its review FAILS OPEN: grade-review.py is piped with 2>/dev/null, so a
+  # missing file yields an empty verdict, the case matches nothing, and the
+  # script exits 0, which the dispatcher reports as "the tech lead approves it"
+  # with no verdict on record.
+  for f in "$FACTORY"/scripts/*.sh "$FACTORY"/scripts/*.py "$FACTORY"/scripts/*.txt; do
     [ -f "$f" ] || continue
     case "$f" in *.sh) install -m 0755 "$f" "scripts/$(basename "$f")" ;;
                  *)    install -m 0644 "$f" "scripts/$(basename "$f")" ;;
@@ -326,6 +332,31 @@ MD
 # not go green by any route either agent had. The first two real runs both
 # stopped there.
 [ -f .gitignore ] || printf '__pycache__/\n*.pyc\n.venv/\n.pytest_cache/\n.hardcap\nnode_modules/\nreview/\n' > .gitignore
+
+# --- the first commit ---------------------------------------------------
+# `git init -b main` does NOT create main — a branch with no commits on it is
+# a name git will use when you first commit, and nothing more. Until then
+# `rev-parse --abbrev-ref HEAD` says "HEAD", `rev-parse main` fails, and
+# base_ref gives up. checks.sh HAS a branch for that ("genuinely no commits
+# yet"), but `BASE="$(base_ref)"` fails under `set -e` before `base_rc=$?` can
+# read it, so the oracle exited 1 having printed nothing at all. Every gate on
+# a brand-new project, silently, with no output to read.
+#
+# So: commit. A project is "a git repo on main" only once main exists, and the
+# scaffold is exactly the content that first commit should hold.
+#
+# -c rather than `git config`: a fresh repo inherits no identity here, and
+# writing one into the project's .git/config would make every later commit
+# claim to be the scaffolder.
+if [ -z "$(git log --oneline -1 2>/dev/null)" ]; then
+  git add -A
+  git -c user.name="factory scaffold" -c user.email="scaffold@factory.local" \
+      commit -q -m "Scaffold: $TYPE project, the machine, and the baseline card
+
+Everything checks.sh needs to pass on an empty project: the gate commands in
+factory.conf, the REQ-000 acceptance test, and the baseline task log."
+  echo "  first commit on main"
+fi
 
 echo
 echo "scaffolded: $TYPE project in $(pwd)"

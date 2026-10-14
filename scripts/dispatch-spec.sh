@@ -76,7 +76,24 @@ sweep_one() {                       # sweep_one <repo> -> 0 if it ran something
       a=$(grep -cE '^[[:space:]]*\[CLARIFY' "$j" | head -1); a="${a:-0}"
       b=$(grep -cE '^[[:space:]]*\[ANSWER'  "$j" | head -1); b="${b:-0}"
       [ "$a" -gt "$b" ] && continue                   # waiting on a human
-      grep -qE '^[[:space:]]*\[ASK' "$j" && continue  # escalated; a human decides
+      # An escalation, NOT any [ASK]. Every question product writes is the
+      # documented three-line block — prose, [CLARIFY], [ASK] — so a bare grep
+      # for [ASK] matched all eleven of them and read the ask's own questions
+      # as "escalated; a human decides". The spec lane could never advance past
+      # hardening on any story, however fully it was answered.
+      #
+      # The escalations (product.sh "asked N rounds and is still not clear",
+      # techlead.sh "sent it back N times") are standalone: no [CLARIFY] above
+      # them. That structural difference is what this tests. Blank lines do not
+      # break the pair; anything else does.
+      if awk '
+        /^[[:space:]]*\[CLARIFY/ { prev=1; next }
+        /^[[:space:]]*\[ASK/     { if (!prev) found=1; prev=0; next }
+        /^[[:space:]]*$/          { next }
+                                  { prev=0 }
+        END { exit !found }' "$j"; then
+        continue                                      # escalated; a human decides
+      fi
       grep -qE '^[[:space:]]*\[(CLARIFY|READY)' "$j" || continue  # unreadable
     else
       continue                           # not interrogated yet; step 1 owns it

@@ -273,8 +273,6 @@ def create(
     # scaffold.sh is product-owned and byte-identical in every repo by design;
     # teaching it a --name flag to serve one caller is a worse trade than two
     # lines of append here.
-    adopted = _adopt(slug)
-
     with (target / "factory.conf").open("a", encoding="utf-8") as fh:
         fh.write(
             "\n# Identity. Shown on the board; the key prefixes every issue.\n"
@@ -296,8 +294,9 @@ def create(
         if not remote_set:
             # Not fatal. The project exists and works locally; say so and let
             # the person fix the URL rather than losing the scaffold.
+            _commit_scaffold(target)
             made = describe(target)
-            made["adopted"] = adopted
+            made["adopted"] = _adopt(slug)
             made["warning"] = (
                 f"the project was created, but `git remote add` refused: "
                 f"{(rc.stderr or rc.stdout).strip()[:200]}"
@@ -312,7 +311,22 @@ def create(
             "\n# Push to origin when a story merges. Off without a remote, because a\n"
             "# missing remote must never be able to block a merge.\n"
             f'PUSH_ON_MERGE={1 if remote_set else 0}\n'
+            "\n# Where a finished card is delivered. ralph.sh refuses to finish a\n"
+            "# card with nowhere to deliver it — and read `${DELIVERY:-remote}`,\n"
+            "# so a conf that never mentions it means *remote*, and the first\n"
+            "# card to pass all twelve gates on a project with no origin exited 1\n"
+            "# with 'passed every gate but there is nowhere to deliver'.\n"
+            f'DELIVERY="{"remote" if remote_set else "local"}"\n'
         )
+
+    _commit_scaffold(target)
+    # LAST, because it is the handover. It chowns .git to delivery, and the API
+    # runs as product — so anything product still had to write or commit after
+    # this point could not be done at all. It was called before the identity
+    # append, which left factory.conf dirty in a repo product could no longer
+    # commit to, and gate 8 then failed the first task of every new project for
+    # a line the scaffolder wrote. Hand over once there is nothing left to hand.
+    adopted = _adopt(slug)
 
     made = describe(target)
     made["adopted"] = adopted
@@ -337,6 +351,38 @@ INSTALL_COMMAND = (
     "sudo tee /etc/sudoers.d/factory-adopt && "
     "sudo chmod 0440 /etc/sudoers.d/factory-adopt"
 )
+
+
+def _commit_scaffold(target: Path) -> None:
+    """Commit everything `create` added after scaffold.sh made its own commit.
+
+    The identity lines, the trunk policy, and whatever `git remote add` wrote
+    into .git/config. Left uncommitted, gate 8 fails the first task of the new
+    project and names factory.conf — a file the worker never touched.
+
+    Raises on failure rather than reporting a clean project it did not make:
+    this ran with `check=False` and its output discarded, so when .git had
+    already been handed to delivery the commit simply did not happen and
+    nothing said so.
+    """
+    for args in (["add", "-A"],
+                 ["-c", "user.name=factory scaffold",
+                  "-c", "user.email=scaffold@factory.local",
+                  "commit", "-q", "-m",
+                  ("Scaffold: identity, trunk and push policy\n\n"
+                   "Decided when the project is created rather than when it is "
+                   "scaffolded, because only creation knows its name and whether "
+                   "a remote was given.")]):
+        rc = subprocess.run(
+            ["git", "-C", str(target), *args],
+            capture_output=True, text=True, timeout=30, check=False,
+        )
+        # "nothing to commit" is success: scaffold.sh may already have taken it.
+        if rc.returncode != 0 and "nothing to commit" not in (rc.stdout + rc.stderr):
+            raise ValueError(
+                f"the project was scaffolded but could not be committed, so its "
+                f"first task would fail gate 8: {(rc.stderr or rc.stdout).strip()[:200]}"
+            )
 
 
 def _adopt(slug: str) -> dict[str, Any]:

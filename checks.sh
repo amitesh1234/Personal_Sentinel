@@ -41,7 +41,14 @@ cd "$ROOT"
 # than skip: a broken git is indistinguishable from "fresh repo" unless the
 # two are given different exit codes, and the skip path silently disables
 # gate 8 and all three ratchets while printing a reassuring note.
-BASE="$(base_ref)"; base_rc=$?
+# `BASE="$(base_ref)"; base_rc=$?` looks like it captures the status and does
+# not: under `set -e` an assignment whose command substitution fails takes the
+# script down on that line, so `base_rc=$?` never runs and neither does the
+# case below. The oracle exited 1 having printed nothing — every gate on a
+# fresh project, with no output to read. `|| base_rc=$?` is what makes the
+# failure survivable, because a command in a `||` list is exempt from set -e.
+base_rc=0
+BASE="$(base_ref)" || base_rc=$?
 case "$base_rc" in
   0) ;;
   1) BASE="" ;;                      # genuinely no commits yet
