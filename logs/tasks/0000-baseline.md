@@ -31,9 +31,7 @@ confined to factory.conf so that checks.sh stays byte-identical everywhere.
 - none
 
 ## Knowledge docs touched
-- knowledge/modules/projects.md
-- knowledge/modules/project-handover.md
-- knowledge/index.md
+- none
 
 ## Watch out for
 This log describes the scaffold itself, not a piece of product work. It exists
