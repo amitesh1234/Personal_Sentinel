@@ -4,7 +4,7 @@ title: Telegram — the spec stage
 description: Filing an ask, product's questions reaching a phone, answering one by its id.
 tags: [telegram, spec, questions, progress, phase-2]
 resource: src/factory/telegram.py
-timestamp: 2026-10-14T06:49:31Z
+timestamp: 2026-10-14T18:41:15Z
 ---
 
 # Telegram — the spec stage

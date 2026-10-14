@@ -682,11 +682,12 @@ def test_free_text_in_a_projects_topic_is_a_brief_for_that_project(repo: Path) -
     assert f"inbox/{inbox[0].name}" in fake.last()
 
 
-def test_a_short_sentence_in_a_topic_is_treated_as_a_name_not_a_brief(repo: Path) -> None:
-    """Ambiguous between the two, and length settles it — as `intake` already does.
+def test_a_short_sentence_in_a_topic_is_filed_without_a_second_question(repo: Path) -> None:
+    """Short or long, it is the ask — the topic is a conversation, not a form.
 
-    Filing six words as a whole brief would hand product an ask with nothing
-    under it, so the short case enters the same two-step `/newstory` uses.
+    Treating a short sentence as "a name" and asking for the detail separately
+    is the same form-filling in a different order: product is the one who
+    decides what this is called, and it decides after reading it.
     """
     fake = Fake()
     bot = _bot(repo, fake)
@@ -695,10 +696,10 @@ def test_a_short_sentence_in_a_topic_is_treated_as_a_name_not_a_brief(repo: Path
 
     bot.handle(_msg("a search box for the docs", thread=topic))
 
-    assert not list((Path(proj["path"]) / "inbox").glob("*.md")), (
-        "a six-word name was filed as the entire brief"
-    )
-    assert "askdetail" in " ".join(fake.sent()), f"the detail was never asked for: {fake.sent()}"
+    filed = list((Path(proj["path"]) / "inbox").glob("*.md"))
+    assert filed, f"a short brief was not filed: {fake.sent()}"
+    assert "a search box for the docs" in filed[0].read_text()
+    assert "Filed" in fake.last(), "it asked something back instead of filing"
 
 
 def test_an_answer_command_writes_the_answer(repo: Path) -> None:
@@ -1355,10 +1356,9 @@ def test_newstory_files_an_ask_at_the_inbox(repo: Path) -> None:
     before = sorted(p.name for p in (Path(proj["path"]) / "requirements").glob("*.md"))
 
     bot.handle(_msg("/newstory"))
-    _reply_chain(bot, fake, "Rerank with a cross encoder",
-                 "Long questions come back in the wrong order.")
+    _reply_chain(bot, fake, "Long questions come back in the wrong order.")
 
-    ask = Path(proj["path"]) / "inbox" / "rerank-with-a-cross-encoder.md"
+    ask = Path(proj["path"]) / "inbox" / "long-questions-come-back-in-the-wrong-order.md"
     assert ask.is_file(), "the ask never reached the inbox"
     assert "wrong order" in ask.read_text()
     after = sorted(p.name for p in (Path(proj["path"]) / "requirements").glob("*.md"))
@@ -1366,25 +1366,55 @@ def test_newstory_files_an_ask_at_the_inbox(repo: Path) -> None:
     assert "inbox/" in fake.last() and "Product reads it next" in fake.last()
 
 
-def test_an_ask_is_not_filed_until_it_has_a_body(repo: Path) -> None:
-    """dispatch-spec.sh watches inbox/ — a title-only file gets hardened empty."""
+def test_an_ask_is_never_filed_without_its_body(repo: Path) -> None:
+    """dispatch-spec.sh watches inbox/ — a file with no ask under it gets hardened empty.
+
+    The two-step flow protected this by writing nothing until the second
+    answer. One step makes it structural: the message IS the body, so there is
+    no window in which a named file exists with nothing in it. An empty
+    message files nothing at all.
+    """
     fake = Fake()
     bot = _bot(repo, fake)
     proj = bot.projects()[0]
-    bot.handle(_msg("/newstory"))
-    _reply_chain(bot, fake, "Rerank with a cross encoder")
     inbox = Path(proj["path"]) / "inbox"
+
+    bot.handle(_msg("/newstory"))
+    _reply_chain(bot, fake, "   ")
     assert not inbox.is_dir() or not list(inbox.glob("*.md")), \
-        "a named ask with nothing under it is already on product's desk"
+        "whitespace was filed as an ask"
+
+    _reply_chain(bot, fake, "Long questions come back in the wrong order.")
+    filed = list(inbox.glob("*.md"))
+    assert len(filed) == 1
+    assert "wrong order" in filed[0].read_text(), "the file was created without the ask"
 
 
-def test_a_whole_ask_typed_as_its_name_is_refused_and_re_asked(repo: Path) -> None:
+def test_the_whole_ask_is_the_message_and_is_never_refused_for_length(repo: Path) -> None:
+    """Naming it first was a form field, not information.
+
+    The old flow asked for a short name and refused anything over 80
+    characters — so describing what you wanted got you "that is the whole ask,
+    not a name for it", and the way forward was to retype it smaller. Nobody
+    can name the thing before product has read it, and nothing downstream
+    reads meaning from the slug.
+    """
     fake = Fake()
     bot = _bot(repo, fake)
+    proj = bot.projects()[0]
+    brief = ("Ingesting documents with chunking, vector embedding and making "
+             "it ready for usage")
+    assert len(brief) > 80, "this test is pointless if the brief is short"
+
     bot.handle(_msg("/newstory"))
-    _reply_chain(bot, fake, "x" * 200)
-    assert "Refused:" in fake.sent()[-2]
-    assert "short name" in fake.last(), "the flow dead-ends on a long name"
+    _reply_chain(bot, fake, brief)
+
+    filed = list((Path(proj["path"]) / "inbox").glob("*.md"))
+    assert filed, f"the ask was refused instead of filed: {fake.sent()}"
+    assert brief in filed[0].read_text()
+    assert "Refused" not in " ".join(fake.sent())
+    # The name it chose is visible, so a bad guess is correctable.
+    assert f"inbox/{filed[0].name}" in fake.last()
 
 
 def test_an_ask_product_has_already_read_says_so(repo: Path) -> None:

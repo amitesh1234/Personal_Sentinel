@@ -276,14 +276,11 @@ STEPS = {
     # six steps above write requirements/ and tasks/ directly and so skip it —
     # they are still reachable, under /draftstory, for when you mean to.
     "ask": (
-        "What do you want? Give it a short name.",
-        "One line. Example: <i>Cache search results</i>",
-    ),
-    "askdetail": (
-        "Now say what you want, in your own words.",
-        ("As much or as little as you like. Product reads this, comes back with "
-         "questions, and writes the requirements from your answers — you are not "
-         "writing the spec here."),
+        "What do you want?",
+        ("In your own words, as much or as little as you like. Product reads "
+         "this, comes back with questions, and writes the requirements from "
+         "your answers — you are not writing the spec here, and it does not "
+         "need a name: product names it once it knows what it is."),
     ),
 }
 
@@ -573,20 +570,32 @@ class Bot:
             {"force_reply": True, "selective": True},
         )
 
-    #: How many words of a free-text brief become the name it is filed under.
+    #: How many words of the ask become the filename it lands under.
     #: A derived name is a guess, so the confirmation always says which file it
     #: landed in — a guess you can see is correctable; a silent one is not.
     ASK_TITLE_WORDS = 8
 
-    def file_ask(self, project: dict[str, Any], title: str, detail: str) -> None:
+    def ask_title(self, detail: str) -> str:
+        """A filename for an ask, from the ask itself.
+
+        Asking a person to name the thing before they have described it is a
+        form field, not information: at that point the only one who knows what
+        it should be called is product, and product has not read it yet. The
+        inbox slug is a filename and nothing downstream reads meaning from it —
+        product names the story when it writes the requirements.
+        """
+        words = " ".join(detail.split()).split()
+        return " ".join(words[: self.ASK_TITLE_WORDS]) or "ask"
+
+    def file_ask(self, project: dict[str, Any], detail: str) -> None:
         """Write an ask to `inbox/` and say where it went.
 
         The one place that does this, because there are two ways in — the
-        `/newstory` two-step and free text in a project's topic — and the
+        `/newstory` prompt and free text in a project's topic — and the
         warning below is the kind of thing that gets fixed on one path only.
         """
         repo = Path(project["path"])
-        path = write_ask(repo, title, detail)
+        path = write_ask(repo, self.ask_title(detail), detail)
         note = ""
         if (repo / "review" / f"product-{path.stem}.md").is_file():
             # Appending to an ask product has already read does nothing on its
@@ -603,21 +612,6 @@ class Bot:
             self.topic_for(project),
         )
 
-    def ask_from_text(self, project: dict[str, Any], text: str, thread: int | None) -> None:
-        """Free text in a project's topic: either the brief, or a name for one.
-
-        A sentence is ambiguous between the two, and the length settles it the
-        same way `intake` does — it refuses a "name" over 80 characters as
-        being the whole ask. Short goes into the normal two-step so product
-        gets a brief with a name on it; long IS the brief, and inventing a
-        name for it beats making you retype it.
-        """
-        one = " ".join(text.split())
-        if len(one) <= 80 and "\n" not in text.strip():
-            self.step(project, "askdetail", _pack(one))
-            return
-        self.file_ask(project, " ".join(one.split()[: self.ASK_TITLE_WORDS]), text)
-
     def intake(self, message: dict[str, Any], quoted: str, text: str) -> bool:
         """Advance a story intake. Returns True if this message was one."""
         tag = STEP_TAG.search(quoted)
@@ -633,19 +627,13 @@ class Bot:
 
         try:
             if step == "ask":
-                title = " ".join(text.split())
-                if len(title) > 80:
-                    raise ValueError(
-                        "that is the whole ask, not a name for it — give it a "
-                        "short name and the detail in the next answer"
-                    )
-                # Nothing is written yet. inbox/<slug>.md is what dispatch-spec.sh
-                # watches, so a file created here would be picked up and hardened
-                # within the minute, with a title and no ask under it. The ask is
-                # written at the END, same rule the task steps follow.
-                self.step(project, "askdetail", _pack(title))
-            elif step == "askdetail":
-                self.file_ask(project, _unpack(arg, 1)[0], text)
+                # One step, not two. Asking for a short name first refused the
+                # ask itself when it ran past 80 characters — "that is the whole
+                # ask, not a name for it" — which turns saying what you want
+                # into filling in a form. The name is the one piece of this
+                # nobody needs from you: product names the story when it writes
+                # the requirements, and until then the slug is a filename.
+                self.file_ask(project, text)
             elif step == "title":
                 path = create_story(repo, text)
                 self.step(project, "description", path.stem,
@@ -1809,7 +1797,7 @@ class Bot:
             # where humans talk; /newstory is how you address the factory from
             # there. Silence in a chat room is not a dropped message.
             if here:
-                self.ask_from_text(here, text, thread)
+                self.file_ask(here, text)
             return
 
         parts = text.split()

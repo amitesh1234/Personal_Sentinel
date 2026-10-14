@@ -4,7 +4,7 @@ title: Telegram topics — one per project, reconciled
 description: How a project gets its forum topic, why there is a ledger, and how an orphan is archived.
 tags: [telegram, topics, projects]
 resource: src/factory/telegram.py
-timestamp: 2026-10-14T06:49:31Z
+timestamp: 2026-10-14T18:41:15Z
 ---
 ## One topic per project
 
