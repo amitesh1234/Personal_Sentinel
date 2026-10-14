@@ -29,7 +29,23 @@ ONCE=0
 
 log() { printf '%s  %s\n' "$(date -u +%H:%M:%S)" "$*"; }
 
-busy() { pgrep -f '^(/usr/bin/)?(ba)?sh \./(product|qa-lead)\.sh ' >/dev/null 2>&1; }
+# Is a role running in a project THIS dispatcher owns? `pgrep` is system-wide,
+# so the bare form reported "busy" because an agent was running under some
+# OTHER projects root — which is every machine-test fixture's root while the
+# real factory is working. The suites then watched a dispatcher that never
+# swept, and failed on the one thing they could not see it do. Flaky by the
+# clock: green whenever nothing real was running, red whenever something was.
+#
+# The guard's actual intent is one agent per role per checkout, because they
+# share a worktree. A role under a different root shares nothing with us.
+busy() {
+  local pid cwd
+  for pid in $(pgrep -f '^(/usr/bin/)?(ba)?sh \./(product|qa-lead)\.sh ' 2>/dev/null); do
+    cwd="$(readlink -f "/proc/$pid/cwd" 2>/dev/null)" || continue
+    case "$cwd/" in "$ROOT"/*) return 0 ;; esac
+  done
+  return 1
+}
 
 # Something already tried and failed is not tried again until a human has
 # looked. The marker is a file, so it survives a restart and a human can clear

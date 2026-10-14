@@ -119,7 +119,17 @@ busy_desk() {
   # The bare pattern matched a shell grepping for those names — including the
   # operator checking whether anything was running — so the dispatcher reported
   # "desk is busy" with nothing alive and sat out a sweep for no reason.
-  pgrep -f '^(/usr/bin/)?(ba)?sh \./(ralph|qa|run|product|qa-lead)\.sh ' >/dev/null 2>&1
+  #
+  # Scoped to THIS dispatcher's root, for the same reason dispatch-spec's
+  # busy() is: pgrep is system-wide, so an agent running under another
+  # FACTORY_PROJECTS root reported this desk busy and the sweep was sat out
+  # for work that had nothing to do with it.
+  local pid cwd
+  for pid in $(pgrep -f '^(/usr/bin/)?(ba)?sh \./(ralph|qa|run|product|qa-lead)\.sh ' 2>/dev/null); do
+    cwd="$(readlink -f "/proc/$pid/cwd" 2>/dev/null)" || continue
+    case "$cwd/" in "$ROOT"/*) return 0 ;; esac
+  done
+  return 1
 }
 
 # A task is queued when its journal carries the start note and its branch does

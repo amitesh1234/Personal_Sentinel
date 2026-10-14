@@ -4,7 +4,7 @@ title: The project layer
 description: A project is a directory with a factory.conf; discovery reads the disk, never a registry.
 tags: [projects, board, api, phase-2]
 resource: src/factory/projects.py
-timestamp: 2026-10-12T09:11:59Z
+timestamp: 2026-10-14T19:26:32Z
 ---
 
 # The project layer
@@ -52,18 +52,13 @@ helpful API.
 ## `create()` shells out to `setup/scaffold.sh`
 
 The same script a human runs by hand, not a Python copy of it. Two implementations of one structure
-drift, and the one that drifts is the one with no test watching it. Consequences:
+drift, and the one that drifts is the one with no test watching it. `NAME_RE` is narrower than the
+filesystem allows, because the name becomes both a directory and an argument; `subprocess.run` gets
+a fixed argv and no shell.
 
-- `NAME_RE` is narrower than the filesystem allows: the name becomes both a directory and an
-  argument. `subprocess.run` gets a fixed argv and no shell.
-- The new repo is owned by whoever runs the API — `product`. **An agent cannot work in it until
-  `setup/10-ownership.sh` has run there as root.** Creating a project is not the same as staffing
-  one.
+Two projects sharing a key or a name means factory.conf was copied between them. `discover()` flags
+every one involved — it happened twice, and a note in a doc did not stop the second.
 
-- `remote` is optional and cannot block: `git remote add` is a local write, so a wrong or
-  not-yet-created URL warns and keeps the scaffold. None means `PUSH_ON_MERGE=0` — merge on disk.
-
-- Two projects sharing a key or name means factory.conf was copied between them.
-  `discover()` flags every one involved — it happened twice, and a note did not stop the second.
+What creation does after scaffolding, and the order it must do it in, is [[modules/project-handover.md]].
 
 Related: [[terms/factory-vocabulary.md]]

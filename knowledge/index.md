@@ -29,6 +29,8 @@ belongs to `Module` docs only.
 - `terms/factory-vocabulary.md` · Term · Card, oracle, gate, worktree, tier, REQ-ID — one word per idea, used consistently. · —
 - `terms/signal-tags.md` · Term · The six routing tags and three severities. Routed by regex, never by a model. · —
 - `modules/telegram-topics.md` · Module · One forum topic per project: how it is created, why a ledger exists, how an orphan is archived. · src/factory/telegram.py
+- `modules/projects.md` · Module · A project is a directory with a factory.conf; discovery reads the disk, never a registry. · src/factory/projects.py
+- `modules/project-handover.md` · Module · What create() does after scaffold.sh, why adopt is last, and why a new project must arrive committed. · src/factory/projects.py
 - `terms/task-status.md` · Term · The nine task statuses and what derives each one. · —
 - `terms/task-status-consumers.md` · Term · Every consumer of the status vocabulary, and what a missing entry costs. · —
 
