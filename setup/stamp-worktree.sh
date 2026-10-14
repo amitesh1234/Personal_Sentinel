@@ -35,7 +35,13 @@ git -C "$REPO" rev-parse --git-dir >/dev/null 2>&1 || {
 # Default to the INVOKING USER'S home. The repo's parent is the human's home
 # directory, which delivery can traverse but not write — the worker's
 # workspace belongs in the worker's own home.
-WT="${WORKTREE_ROOT:-$HOME/worktrees}/$ID"
+# ...and under the PROJECT, because a task number is unique within a project
+# and nowhere else. Every project numbers its first task 0001, so a global
+# $HOME/worktrees/0001 is claimed by whichever project got there first — and
+# the second one inherits a .git pointer into a repository that may since have
+# been archived: "fatal: not a git repository .../rag-api/.git/worktrees/0001",
+# every fifteen seconds, forever, on a task that had done nothing wrong.
+WT="${WORKTREE_ROOT:-$HOME/worktrees}/$(basename "$REPO")/$ID"
 
 [ "$(id -un)" = delivery ] || echo "  warn: not running as delivery — the worktree will be owned by $(id -un)" >&2
 

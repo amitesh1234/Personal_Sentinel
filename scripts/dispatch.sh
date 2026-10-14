@@ -166,7 +166,7 @@ answered_since() {                  # answered_since <project-dir> <num>
     [ -f "$a" ] || continue
 
     # A worker's question lives in STATUS.md.
-    for wt in "$HOME/worktrees/$num" "$repo"; do
+    for wt in "$HOME/worktrees/$(basename "$repo")/$num" "$repo"; do
       [ -f "$wt/STATUS.md" ] || continue
       grep -qE '^-?[[:space:]]*\[CLARIFY:' "$wt/STATUS.md" 2>/dev/null && return 0
     done
@@ -236,7 +236,9 @@ start_task() {                      # start_task <project-dir> <num>
   ( cd "$repo" && FACTORY_REPO="$repo" ./setup/stamp-worktree.sh "$num" "$reqs" ) >/dev/null || {
     log "$num: stamp failed"; return 1; }
 
-  wt="$HOME/worktrees/$num"
+  # Must match setup/stamp-worktree.sh exactly: per project, because a task
+  # number is only unique within one.
+  wt="$HOME/worktrees/$(basename "$repo")/$num"
   [ -d "$wt" ] || { log "$num: no worktree at $wt"; return 1; }
 
   log "$num: running the pair loop"
@@ -448,9 +450,20 @@ sweep() {
       [ -n "$num" ] || continue
       busy_task "$num" && continue
       if ! story_ready "$repo" "$num"; then
-        log "$num: its story has not passed the QA lead — not starting"
+        # Once per task, not once per sweep. This is a WAITING state — the
+        # story is still with the QA lead — so it is true for as long as the
+        # spec stage takes, and at one sweep every 15s it wrote four identical
+        # lines a minute for hours. The log is what someone reads to find out
+        # what happened overnight, and a real event two thousand lines back is
+        # an event nobody finds. The marker clears when the task starts.
+        if [ ! -f "$repo/.board/.waiting-story-$num" ]; then
+          mkdir -p "$repo/.board" 2>/dev/null
+          : > "$repo/.board/.waiting-story-$num"
+          log "$num: its story has not passed the QA lead — waiting"
+        fi
         continue
       fi
+      rm -f "$repo/.board/.waiting-story-$num"
       if busy_desk; then
         log "$num: queued, but the desk is busy — waiting"
         return 0
