@@ -123,9 +123,19 @@ CONF
 # would make "the oracle ran" mean "some oracle, somewhere, ran".
 FACTORY="$(cd "$(dirname "$0")/.." && pwd)"
 if [ "$FACTORY" != "$(pwd)" ]; then
-  for f in checks.sh ralph.sh qa.sh run.sh; do
+  # Every phase's entry point, not just the worker's. A project that got
+  # checks.sh and ralph.sh but no product.sh/qa-lead.sh/techlead.sh could
+  # accept a requirement and then had nothing to run it with: five of the
+  # seven phases were missing their executable, and the failure surfaced as
+  # "command not found" halfway through a story rather than at creation.
+  for f in checks.sh ralph.sh qa.sh run.sh \
+           product.sh qa-lead.sh techlead.sh merge-story.sh merge-task.sh; do
     [ -f "$FACTORY/$f" ] && install -m 0755 "$FACTORY/$f" "./$f"
   done
+  # The binding rules, which .agents/roles/work.md tells every worker to read
+  # as step 3. Generic by construction — the six invariants are about any
+  # project, not this one — and 0644 because it is read, never run.
+  [ -f "$FACTORY/constitution.md" ] && install -m 0644 "$FACTORY/constitution.md" ./constitution.md
   for f in "$FACTORY"/scripts/*.sh "$FACTORY"/scripts/*.txt; do
     [ -f "$f" ] || continue
     case "$f" in *.sh) install -m 0755 "$f" "scripts/$(basename "$f")" ;;

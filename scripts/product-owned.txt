@@ -9,6 +9,12 @@ setup/
 .agents/
 checks.sh
 ralph.sh
+product.sh
+qa-lead.sh
+qa.sh
+techlead.sh
+merge-story.sh
+merge-task.sh
 factory.conf
 constitution.md
 .card-reqs
