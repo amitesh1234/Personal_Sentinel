@@ -189,7 +189,18 @@ sweep_one() {                       # sweep_one <repo> -> 0 if it ran something
     ( cd "$repo" && ./product.sh "$slug" --revise ) 2>&1 | sed "s/^/  [product $slug] /"
     # The verdict is stale the moment the requirement changes, so it goes —
     # and with it the marker that stopped qa-lead looking again.
-    rm -f "$f" "$repo/spec/.tried-design-$slug"
+    #
+    # ...and this step's OWN marker, which is the asymmetry that stalled the
+    # lane. It cleared qa-lead's and kept its own, so product got exactly one
+    # revision ever: refuse, revise, refuse again, and then nothing — no log
+    # line, no process, a story sitting dead on the board looking like a story
+    # in progress. Two rounds is an ordinary spec conversation, not an error.
+    #
+    # This cannot spin: step 4 needs a design verdict carrying a refusal, and
+    # the line below just deleted it, so nothing runs until qa-lead writes a
+    # new one. The bound is product's own — it escalates to a human at
+    # MAX_SPEC_ROUNDS rather than arguing with the QA lead forever.
+    rm -f "$f" "$repo/spec/.tried-design-$slug" "$repo/spec/.tried-revise-$slug"
     return 0
   done
 
