@@ -499,6 +499,44 @@ def tasks(
 # --- scanning ---------------------------------------------------------------
 
 
+def _story_front(path: Path) -> tuple[dict[str, Any], list[str]]:
+    """Frontmatter for a requirements file, in either shape it is written in.
+
+    Task briefs carry a `---` block because a machine writes and reads them.
+    A requirements file is read by PEOPLE first, and product writes it the way
+    a person would: an `# H1` for the title, then bare `story:` / `depends:`
+    lines, then prose. Nothing ever told product otherwise — product.sh's
+    prompt and .agents/roles/product.md both say which files to write and
+    never what shape the front of one takes.
+
+    So the first story product ever wrote 500'd the whole board:
+    "no `---` frontmatter block on the first line". Not one requirement, not
+    one story — `/api/state` raises, so every project with such a file showed
+    the owner an error instead of their work.
+
+    Fenced frontmatter still wins where it exists. Where it does not, the H1 is
+    the title and any `key: value` line above the first `##` section is read
+    the same way. A file with neither is still an error: `_require` will say
+    the title is missing, which is the honest complaint.
+    """
+    lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    if lines and lines[0].strip() == _FENCE:
+        return _read_frontmatter(path)
+
+    data: dict[str, Any] = {}
+    for raw in lines:
+        stripped = raw.strip()
+        if stripped.startswith("## "):
+            break                       # prose begins; the front matter is over
+        if stripped.startswith("# ") and "title" not in data:
+            data["title"] = stripped[2:].strip()
+            continue
+        key, sep, value = stripped.partition(":")
+        if sep and key and " " not in key.strip() and not key.startswith("#"):
+            data.setdefault(key.strip(), value.strip())
+    return data, lines
+
+
 def _scan_stories(repo: Path) -> list[dict[str, Any]]:
     """Read every ``requirements/<story>.md`` into a story row.
 
@@ -509,7 +547,7 @@ def _scan_stories(repo: Path) -> list[dict[str, Any]]:
     for path in sorted((repo / "requirements").glob("*.md")):
         if path.name == _INDEX:
             continue
-        frontmatter, body = _read_frontmatter(path)
+        frontmatter, body = _story_front(path)
         _require(frontmatter, ("title",), path)
         rows.append(
             {
@@ -538,6 +576,20 @@ def _scan_tasks(repo: Path) -> list[dict[str, Any]]:
         if path.name == _INDEX:
             continue
         frontmatter, _ = _read_frontmatter(path)
+        # The NAME is the identity. `tasks/<story>/<NNNN>-<slug>.md` is the
+        # convention the whole machine already reads a task by: base_ref takes
+        # the number off the branch, check-decomp globs [0-9][0-9][0-9][0-9]-*,
+        # and the stamper is handed the number directly. Product and the tech
+        # lead write the frontmatter that carries DECISIONS — story, claims,
+        # files, criteria — and leave identity to the filename, because nobody
+        # ever told them to repeat it inside the file.
+        #
+        # The board alone demanded `task:` and `title:` keys, and raised
+        # without them. /api/state raises as a whole, so one such file replaced
+        # the owner's entire board with a parse error.
+        frontmatter.setdefault("task", path.name.split("-", 1)[0])
+        frontmatter.setdefault(
+            "title", path.stem.split("-", 1)[-1].replace("-", " ").strip() or path.stem)
         _require(frontmatter, ("task", "story", "title"), path)
 
         number = _card_number(frontmatter["task"])

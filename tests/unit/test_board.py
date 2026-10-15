@@ -550,8 +550,16 @@ def test_the_index_lives_somewhere_gitignored() -> None:
 
 
 def test_a_file_with_no_frontmatter_raises_with_its_name(tmp_path: Path) -> None:
+    """Still no silent half-parse — but the boundary moved, deliberately.
+
+    A requirements file is written by product the way a person writes one: an
+    `# H1` and bare `key: value` lines, no `---` fence. Demanding the fence
+    500'd the entire board on the first story product ever wrote. So the fence
+    is optional and the TITLE is what is required: a file offering neither a
+    `title:` key nor a heading still raises, and still names itself.
+    """
     repo = make_repo(tmp_path)
-    bad = write(repo / "requirements" / "broken.md", "# Story: broken\n\nno frontmatter here\n")
+    bad = write(repo / "requirements" / "broken.md", "no heading and no frontmatter here\n")
 
     with pytest.raises(MalformedFrontmatter) as excinfo:
         build_index(repo, tmp_path / "board.db")
@@ -586,14 +594,18 @@ def test_a_task_missing_a_required_key_raises_rather_than_skipping(tmp_path: Pat
     repo = make_repo(tmp_path)
     bad = write(
         repo / "tasks" / "password-reset" / "0004-nameless.md",
-        '---\ntask: "0004"\nstory: password-reset\n---\n\n## What this task does\n',
+        '---\nclaims: [REQ-001]\n---\n\n## What this task does\n',
     )
 
     with pytest.raises(MalformedFrontmatter) as excinfo:
         build_index(repo, tmp_path / "board.db")
 
     assert str(bad) in str(excinfo.value)
-    assert "title" in str(excinfo.value)
+    # `task` and `title` are no longer among them: the filename carries both,
+    # which is how base_ref, check-decomp and the stamper already identify a
+    # task. `story` is the one thing a filename cannot say, and a task that
+    # does not say which story it serves cannot be placed on any board.
+    assert "story" in str(excinfo.value)
 
 
 def test_a_malformed_task_log_raises_too(tmp_path: Path) -> None:
@@ -932,3 +944,49 @@ def test_merged_still_beats_everything() -> None:
     assert _derive_status(log_status="merged", review_cycles=0,
                           verdict="[REWORK:0010] src/x.py:3 breaks",
                           on_a_branch=True, max_cycles=3) == "merged"
+
+
+def test_a_requirements_file_product_wrote_is_readable(tmp_path: Path) -> None:
+    """The first story product ever wrote 500'd the whole board.
+
+    Task briefs carry `---` frontmatter because a machine writes and reads
+    them. A requirements file is read by people first, and product writes it
+    the way a person would — nothing ever told it otherwise. `/api/state`
+    raises on a parse error, so one such file showed the owner an error
+    instead of every project they had.
+    """
+    from factory.board import _story_front
+
+    req = tmp_path / "ingest-documents.md"
+    req.write_text(
+        "# Ingest documents into a searchable chunk store\n"
+        "\n"
+        "story: ingest-documents-into-a-searchable-chunk-store\n"
+        "depends: []\n"
+        "\n"
+        "## Why\n"
+        "\n"
+        "Support re-answers the same questions by hand.\n"
+        "\n"
+        "**REQ-001** — WHEN a folder is given THE SYSTEM SHALL ingest it.\n",
+        encoding="utf-8",
+    )
+    front, body = _story_front(req)
+    assert front["title"] == "Ingest documents into a searchable chunk store"
+    assert front["story"] == "ingest-documents-into-a-searchable-chunk-store"
+    assert any("REQ-001" in line for line in body), "the body must still carry the requirements"
+
+
+def test_fenced_frontmatter_still_wins(tmp_path: Path) -> None:
+    """Where a file does carry a `---` block, nothing about it changes."""
+    from factory.board import _story_front
+
+    req = tmp_path / "fenced.md"
+    req.write_text(
+        "---\ntitle: The fenced one\ndescription: still parsed\n---\n\nbody\n",
+        encoding="utf-8",
+    )
+    front, body = _story_front(req)
+    assert front["title"] == "The fenced one"
+    assert front["description"] == "still parsed"
+    assert "# " not in "".join(body)
