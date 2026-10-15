@@ -194,11 +194,35 @@ MD
 git -C "$WT" add STATUS.md
 
 if ! git -C "$WT" diff --cached --quiet -- .card-reqs STATUS.md; then
+  was="$(git -C "$REPO" rev-parse "$PARENT" 2>/dev/null || echo none)"
   git -C "$WT" -c user.name=product -c user.email=product@factory \
       commit -q -m "$ID: claims $REQS; STATUS.md reset for this task" \
       -- .card-reqs STATUS.md
-  git -C "$REPO" branch -f "$PARENT" "$BRANCH"
-  echo "  ok   .card-reqs = $REQS, STATUS.md reset (committed, $PARENT moved to it)"
+    # Move the story branch by EXACTLY this stamp and nothing else.
+    #
+    # It used to move to the task branch's TIP, which on a first stamp is the
+    # same thing and on a re-stamp is not: the tip then carries the task's own
+    # commits. The next task cut from the story branch therefore inherited work
+    # that had been neither merged nor approved — observed directly, 0005 was
+    # cut from 0004 mid-review and carried the very acceptance test the tech
+    # lead had just rejected, while 0004's correction for it was absent. Gate 6
+    # then credited 0005's requirement to that inherited file, so a task passed
+    # REQ coverage on a sibling's stale test.
+    #
+    # Worse in principle: the dependency gate defines "landed" as merged into
+    # the story branch, and this made work landed with no merge at all.
+    #
+    # Fast-forward only, and only when this commit sits directly on the story
+    # tip read a moment ago. A diverged task branch leaves the story branch
+    # alone — merge-task.sh is the only thing that may advance it with a
+    # task's work, and only after the tech lead has approved it.
+    if [ "$(git -C "$WT" rev-parse HEAD^ 2>/dev/null)" = "$was" ]; then
+      git -C "$REPO" branch -f "$PARENT" "$(git -C "$WT" rev-parse HEAD)"
+      echo "  ok   .card-reqs = $REQS, STATUS.md reset (committed, $PARENT moved to it)"
+    else
+      echo "  ok   .card-reqs = $REQS, STATUS.md reset (committed; $PARENT left alone —"
+      echo "       this branch carries work, which only a merge may land)"
+    fi
 else
   echo "  ok   .card-reqs = $REQS, STATUS.md already current"
 fi

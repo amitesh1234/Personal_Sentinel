@@ -124,10 +124,22 @@ busy_desk() {
   # busy() is: pgrep is system-wide, so an agent running under another
   # FACTORY_PROJECTS root reported this desk busy and the sweep was sat out
   # for work that had nothing to do with it.
+  # Scoped to work THIS dispatcher owns — but a delivery agent does not stand
+  # in the project. It stands in its WORKTREE, under $WORKTREE_ROOT (delivery's
+  # home), so matching only $ROOT reported "not busy" with a task plainly
+  # running. Harmless today because start_task runs the pair loop in the
+  # foreground and the sweep is parked for its whole duration, which is the
+  # real reason two started tasks run one after the other. The moment anyone
+  # backgrounds that call, every sweep would start another task and true
+  # parallelism would arrive unannounced, through a guard that reads as though
+  # it were preventing exactly that.
   local pid cwd
   for pid in $(pgrep -f '^(/usr/bin/)?(ba)?sh \./(ralph|qa|run|product|qa-lead)\.sh ' 2>/dev/null); do
     cwd="$(readlink -f "/proc/$pid/cwd" 2>/dev/null)" || continue
-    case "$cwd/" in "$ROOT"/*) return 0 ;; esac
+    case "$cwd/" in
+      "$ROOT"/*) return 0 ;;
+      "${WORKTREE_ROOT:-$HOME/worktrees}"/*) return 0 ;;
+    esac
   done
   return 1
 }

@@ -97,7 +97,15 @@ cycle=0
 while :; do
   # Cycles are COUNTED from the thread, not tracked in a variable this loop
   # could get wrong after a crash and a restart.
-  cycle=$(grep -c '^\[DEFECT' "$REVIEW" 2>/dev/null || true); cycle=${cycle:-0}
+  # Every send-back counts, not only QA's. [DEFECT] is QA rejecting the code;
+  # [WEAK-TEST], [REWORK] and [SPLIT-WRONG] are the tech lead rejecting the
+  # work for reasons just as expensive to repeat — and they did not count at
+  # all. A task could cycle tech-lead-rejected forever with the counter
+  # reading 0, and MAX_REVIEW_CYCLES could never trip on it; the only bound
+  # was a dispatcher marker, which is not where anyone would look for it.
+  # Observed on 0004: two cycles, both logged as "cycle 1".
+  cycle=$(grep -cE '^\[(DEFECT|WEAK-TEST|REWORK|SPLIT-WRONG)' "$REVIEW" 2>/dev/null || true)
+  cycle=${cycle:-0}
 
   if [ "$cycle" -ge "$MAX_REVIEW_CYCLES" ]; then
     hand_to human "$cycle" "escalated after $cycle review cycles"
