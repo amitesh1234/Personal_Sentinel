@@ -73,6 +73,48 @@ MERGE_BY="${MERGE_BY:-human}"
 # TRUNK exists precisely so this is not a trade-off. Point it at `integration`
 # and the tech lead's merge does the job it is for — later stories can see the
 # work at once — while main stays what a human blessed.
+# MERGE_BY=product is a DIFFERENT case from techlead, and the difference is
+# which account runs it. The refusal below exists because the tech lead runs as
+# `delivery` — the account that wrote the code — so landing its own review on
+# main is invariant 2 broken by a config key. Product runs as `product`, writes
+# no code and reviews none; what it accepts is whether the story it specified
+# is complete, and every task in it was already approved by an agent that is
+# neither its author nor its specifier.
+#
+# That is still a real trade and worth naming: the constitution says only the
+# human merges, and with this key set, a story reaches the trunk without one.
+# What remains in front of it is every task's twelve gates, QA's acceptance
+# test, and the tech lead's review of each.
+if [ "$MERGE_BY" = "product" ]; then
+  who="$(id -un)"
+  if [ "$who" != product ] && [ "$who" != root ]; then
+    fail "MERGE_BY=product, but this is running as '$who'. Only product may take that path."
+  fi
+  # The merge needs a worktree, which means writing .git — and setup/factory-adopt
+  # hands .git to delivery outright rather than leaving product as its owner with
+  # delivery in the group, which is what setup/10-ownership.sh does. So product
+  # owns the project, owns this decision, and cannot write the one directory the
+  # decision needs. git's own message for it is "could not create directory of
+  # '.git/worktrees/...': Permission denied", which names neither the cause nor
+  # the cure.
+  if [ ! -w .git ]; then
+    {
+      echo "FAIL: MERGE_BY=product, but product cannot write .git."
+      echo
+      echo "  .git is $(stat -c '%U:%G %a' .git 2>/dev/null) — handed to delivery outright by"
+      echo "  setup/factory-adopt. A merge needs a worktree, so it needs to write there."
+      echo
+      echo "  One command, as root, fixes it for this project:"
+      echo "    sudo chown -R product:delivery '$(pwd)/.git' && sudo chmod -R g+w '$(pwd)/.git'"
+      echo
+      echo "  That is what setup/10-ownership.sh already does and factory-adopt does"
+      echo "  not: product owns it, delivery writes it through the group, and both"
+      echo "  halves of the factory can do their job."
+    } >&2
+    exit 1
+  fi
+fi
+
 if [ "$MERGE_BY" = "techlead" ] && [ "$TRUNK" = "main" ]; then
   {
     echo "FAIL: factory.conf sets MERGE_BY=techlead and TRUNK=main. Refusing."

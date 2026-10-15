@@ -409,6 +409,25 @@ $(for f in requirements/*.md; do [ -f "$f" ] && printf '\n===== %s =====\n%s\n' 
 Write requirements/$STORY.md and the tasks under tasks/$STORY/.
 Then run ./scripts/check-intake.sh $STORY and fix what it refuses.
 
+ONE ASK MAY BE MORE THAN ONE STORY, and splitting it is yours to decide.
+Write requirements/<other-slug>.md alongside this one, with its own tasks
+under tasks/<other-slug>/, and run check-intake.sh on each. Split when a part
+could ship on its own and be useful, or could be built by someone who never
+read the rest — not merely because the ask is long. Four requirements that
+must all land together are one story; a command and the web API that comes
+later are two.
+
+Where one story needs another, say so in the dependent one's frontmatter:
+
+    depends: [the-other-story-slug]
+
+That line is enforced, not decoration — a story cannot land on the trunk until
+every story it names is already there. Point it at what it genuinely needs to
+build against, never at what merely came first. A cycle will deadlock both.
+
+$STORY is the slug the person asked under, so it is the one that must exist;
+anything you split off is additional, never a replacement.
+
 If the ask is incomplete, do NOT fill the gap. Write what you were told, and
 end your reply with one [ASK] line naming the choice in plain language." \
   --output-format json < /dev/null 2>>"$LOG")

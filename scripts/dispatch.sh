@@ -161,6 +161,41 @@ queued_in() {                       # queued_in <project-dir>
   done
 }
 
+# Which of this task's declared dependencies have NOT landed on its story
+# branch yet? Empty output means it is free to start.
+#
+# "Landed" means merged into story/<slug> — not merely finished. A task whose
+# work sits on an unmerged feature branch is work the next task cannot see, so
+# starting on it would build against code that is not there. That is the exact
+# failure the brief's `depends_on` line exists to prevent, and nothing read it.
+unlanded_deps() {                   # unlanded_deps <project-dir> <num>
+  local repo="$1" num="$2" brief story deps d out=""
+  brief="$(find "$repo/tasks" -name "$num-*.md" -print -quit 2>/dev/null)"
+  [ -n "$brief" ] || return 0
+  story="$(sed -n 's/^story: *//p' "$brief" | head -1)"
+  [ -n "$story" ] || return 0
+  # Brackets and quotes go; commas BECOME separators. Deleting the spaces too
+  # fused "[0003, 0021]" into the single token 00030021, which matches no
+  # branch and so looked like one unlanded dependency — the right answer for
+  # the wrong reason, which is the kind that stops being right later.
+  deps="$(sed -n 's/^depends_on: *//p' "$brief" | head -1 | tr -d '[]"' | tr ',' ' ')"
+  for d in $deps; do
+    d="$(printf '%s' "$d" | tr -cd '0-9')"
+    [ -n "$d" ] || continue
+    # An ancestor of the story branch is landed. A branch that never existed
+    # counts as not landed, which is the safe way round.
+    if ! git -C "$repo" merge-base --is-ancestor \
+         "feature/CARD-$d" "story/$story" >/dev/null 2>&1; then
+      out="$out $d"
+    fi
+  done
+  printf '%s' "${out# }"
+}
+
+deps_landed() {                     # deps_landed <project-dir> <num>
+  [ -z "$(unlanded_deps "$1" "$2")" ]
+}
+
 # Did the tech lead send this back, with nobody having acted since?
 #
 # The LAST verdict decides. While a send-back is the most recent word the pair
@@ -488,6 +523,21 @@ sweep() {
         continue
       fi
       rm -f "$repo/.board/.waiting-story-$num"
+      # A task may name tasks it needs. Until now `depends_on` was recorded in
+      # the brief, stored in the board and drawn on the canvas, and read by
+      # NOTHING — the tech lead could declare that 0005 needs 0003 and the
+      # dispatcher would start 0005 first regardless. Order was whatever a
+      # human pressed Start in, which is fine for one task at a time and is
+      # exactly wrong the moment two run at once.
+      if ! deps_landed "$repo" "$num"; then
+        if [ ! -f "$repo/.board/.waiting-deps-$num" ]; then
+          mkdir -p "$repo/.board" 2>/dev/null
+          : > "$repo/.board/.waiting-deps-$num"
+          log "$num: waiting on $(unlanded_deps "$repo" "$num")"
+        fi
+        continue
+      fi
+      rm -f "$repo/.board/.waiting-deps-$num"
       if busy_desk; then
         log "$num: queued, but the desk is busy — waiting"
         return 0
