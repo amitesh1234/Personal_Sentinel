@@ -70,10 +70,30 @@ sweep_one() {                       # sweep_one <repo> -> 0 if it ran something
     [ -f "$f" ] || continue
     slug="$(basename "$f" .md)"
     [ -f "$repo/requirements/$slug.md" ] && continue
-    [ -f "$repo/review/product-$slug.md" ] && continue   # already asked
+    # "Already asked" has to mean questions were ASKED, not that a process ran.
+    # A journal carrying neither a [CLARIFY] nor a [READY] is the wreckage of a
+    # run that died, and the one that killed this lane was an API 429 — "you
+    # have hit your session limit". product exited 1 a second after starting,
+    # having written its [ASSIGN] and a [STOP] and nothing else. From then on
+    # step 1 read that journal as "already asked" and step 2 read it as
+    # "unreadable", so the ask was stuck between the two. The limit lifted
+    # forty minutes later and nothing moved for the rest of the night.
+    if [ -f "$repo/review/product-$slug.md" ]; then
+      grep -qE '^[[:space:]]*\[(CLARIFY|READY)' "$repo/review/product-$slug.md" && continue
+      log "$slug: the last interrogation left no questions — asking again"
+      rm -f "$repo/review/product-$slug.md" "$repo/spec/.tried-harden-$slug"
+    fi
     tried "$repo" harden "$slug" && continue
     log "$slug: product is hardening the ask"
     ( cd "$repo" && ./product.sh "$slug" --interrogate ) 2>&1 | sed "s/^/  [harden $slug] /"
+    rc=${PIPESTATUS[0]}
+    # A run that failed did not happen. Keeping the marker means a rate limit,
+    # a dropped connection or a restart stops that ask for good — silently,
+    # because nothing is running and nothing is written down.
+    if [ "$rc" -ne 0 ]; then
+      log "$slug: interrogation exited $rc — it will be retried"
+      rm -f "$repo/spec/.tried-harden-$slug"
+    fi
     return 0
   done
 
@@ -93,21 +113,20 @@ sweep_one() {                       # sweep_one <repo> -> 0 if it ran something
       b=$(grep -cE '^[[:space:]]*\[ANSWER'  "$j" | head -1); b="${b:-0}"
       [ "$a" -gt "$b" ] && continue                   # waiting on a human
       # An escalation, NOT any [ASK]. Every question product writes is the
-      # documented three-line block — prose, [CLARIFY], [ASK] — so a bare grep
-      # for [ASK] matched all eleven of them and read the ask's own questions
-      # as "escalated; a human decides". The spec lane could never advance past
-      # hardening on any story, however fully it was answered.
+      # documented block — [CLARIFY] for the technical scope and [ASK] for the
+      # same question in plain language — so they pair one to one, and a bare
+      # grep for [ASK] matched all of them and read the ask's own questions as
+      # "escalated; a human decides". No story could leave hardening.
       #
-      # The escalations (product.sh "asked N rounds and is still not clear",
-      # techlead.sh "sent it back N times") are standalone: no [CLARIFY] above
-      # them. That structural difference is what this tests. Blank lines do not
-      # break the pair; anything else does.
-      if awk '
-        /^[[:space:]]*\[CLARIFY/ { prev=1; next }
-        /^[[:space:]]*\[ASK/     { if (!prev) found=1; prev=0; next }
-        /^[[:space:]]*$/          { next }
-                                  { prev=0 }
-        END { exit !found }' "$j"; then
+      # An escalation ("asked N rounds and is still not clear", "sent it back N
+      # times") is an [ASK] with no [CLARIFY] of its own, so it shows up as an
+      # unpaired one. Counting says that; adjacency does not — product writes
+      # the detail prose AFTER the pair as often as before it, and an earlier
+      # fix here tested "is there a [CLARIFY] directly above" and wedged a
+      # fully answered ask that was correctly paired 4 and 4.
+      _asked=$(grep -cE '^[[:space:]]*\[CLARIFY' "$j"); _asked="${_asked:-0}"
+      _plain=$(grep -cE '^[[:space:]]*\[ASK' "$j");     _plain="${_plain:-0}"
+      if [ "$_plain" -gt "$_asked" ]; then
         continue                                      # escalated; a human decides
       fi
       grep -qE '^[[:space:]]*\[(CLARIFY|READY)' "$j" || continue  # unreadable
