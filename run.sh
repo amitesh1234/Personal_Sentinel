@@ -83,6 +83,16 @@ hand_to() {       # hand_to <agent> <cycle> <reason>
     echo "  → $1: $3 (already recorded)"
     return 0
   fi
+  # Start on a line of our own. Everything that reads this journal matches at
+  # a line start — run.sh's own verdict grep, the dispatcher's last-verdict
+  # test, the board — and the raw gate output folded in alongside does not
+  # always end in a newline. One [ASSIGN] has already landed spliced onto the
+  # tail of a gate header, where `grep '^\['` cannot see it. A verdict lost
+  # that way is the failure this factory keeps finding: the right answer
+  # written down somewhere nothing reads.
+  if [ -s "$REVIEW" ] && [ "$(tail -c 1 "$REVIEW" | od -An -c | tr -d ' ')" != '\n' ]; then
+    printf '\n' >> "$REVIEW"
+  fi
   if printf '[ASSIGN] %s cycle=%s :: %s\n' "$1" "$2" "$3" >> "$REVIEW"; then
     chmod 0666 "$REVIEW" 2>/dev/null || true
   else

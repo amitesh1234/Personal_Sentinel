@@ -70,6 +70,14 @@ if [ -z "$STORY" ]; then
 fi
 PARENT="story/$STORY"
 
+# The story tip as it stands BEFORE this stamp touches anything. Read here
+# and nowhere else: the stamper makes TWO commits — the brief, then the
+# claim — so a reading taken between them makes the fast-forward test
+# below structurally unsatisfiable, which is how it came to leave the
+# story branch behind on every task and hand the worker a gate 8 it was
+# forbidden to fix.
+STORY_WAS="$(git -C "$REPO" rev-parse "$PARENT" 2>/dev/null || echo none)"
+
 if ! git -C "$REPO" rev-parse --verify -q "$PARENT" >/dev/null 2>&1; then
   git -C "$REPO" branch "$PARENT" main
   echo "  new  story branch $PARENT (from main)"
@@ -194,7 +202,6 @@ MD
 git -C "$WT" add STATUS.md
 
 if ! git -C "$WT" diff --cached --quiet -- .card-reqs STATUS.md; then
-  was="$(git -C "$REPO" rev-parse "$PARENT" 2>/dev/null || echo none)"
   git -C "$WT" -c user.name=product -c user.email=product@factory \
       commit -q -m "$ID: claims $REQS; STATUS.md reset for this task" \
       -- .card-reqs STATUS.md
@@ -216,7 +223,20 @@ if ! git -C "$WT" diff --cached --quiet -- .card-reqs STATUS.md; then
     # tip read a moment ago. A diverged task branch leaves the story branch
     # alone — merge-task.sh is the only thing that may advance it with a
     # task's work, and only after the tech lead has approved it.
-    if [ "$(git -C "$WT" rev-parse HEAD^ 2>/dev/null)" = "$was" ]; then
+    # The story branch may absorb this stamp's SCAFFOLDING and must never
+    # absorb a task's WORK. Authorship is what tells them apart: everything
+    # the stamper writes is product's, everything the pair writes is
+    # delivery's or qa's. So fast-forward exactly when every commit added
+    # since STORY_WAS is product's — true on a first stamp, false the moment
+    # the branch carries a round of work, which is the re-stamp case that
+    # dragged task 0004's unapproved commits onto the story branch and left
+    # task 0005 building on a rejected test.
+    #
+    # Testing "is this commit directly on the story tip" instead was wrong in
+    # the other direction: never true, so the branch never moved, so gate 8
+    # charged the worker for product's own two commits.
+    if [ -z "$(git -C "$WT" log --format='%an' "$STORY_WAS..HEAD" 2>/dev/null \
+               | grep -v '^product$' || true)" ]; then
       git -C "$REPO" branch -f "$PARENT" "$(git -C "$WT" rev-parse HEAD)"
       echo "  ok   .card-reqs = $REQS, STATUS.md reset (committed, $PARENT moved to it)"
     else
