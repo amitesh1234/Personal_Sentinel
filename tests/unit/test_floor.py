@@ -1615,3 +1615,150 @@ def test_every_desk_has_a_name_on_a_card() -> None:
         assert ASSIGNEE[desk["id"]]["label"] == _DESK_LABEL[desk["id"]], (
             f"{desk['id']} is called two things in two files"
         )
+
+
+# --- the office's stress is the factory's, not one board's -----------------
+def _two_boards(root: Path) -> tuple[Path, Path, list[dict[str, Any]]]:
+    """A loud project and a quiet one, side by side.
+
+    Four tasks on one desk is past COMFORTABLE_QUEUE and one is not, so the
+    two boards disagree about the tech department as loudly as they can.
+    """
+    from factory import intake, projects
+
+    busy = Path(projects.create("Busy", self_repo=REPO, root=root)["path"])
+    quiet = Path(projects.create("Quiet", self_repo=REPO, root=root)["path"])
+    for repo, n in ((busy, 4), (quiet, 1)):
+        intake.create_story(repo, "Login")
+        intake.add_requirements(repo, "login", ["WHEN a THE SYSTEM SHALL b"])
+        for i in range(n):
+            intake.create_task(repo, "login", f"Task {i}", claims=["REQ-001"])
+    return busy, quiet, projects.discover(None, root)
+
+
+def _pressure(departments: list[dict[str, Any]], dept: str) -> float:
+    return next(d["pressure"] for d in departments if d["id"] == dept)
+
+
+def test_the_department_pressures_are_the_whole_factory(tmp_path: Path) -> None:
+    """The office is the factory, not one project's board.
+
+    `state` is ONE project's, so pressures read off its crew described only
+    the board you happened to have open: the same five people were calm on
+    one page and drowning on the next, a second apart.
+    """
+    from factory import projects
+
+    busy, quiet, found = _two_boards(tmp_path / "root")
+    from_busy = floor_state(busy, state(busy), projects.describe(busy), found)
+    from_quiet = floor_state(quiet, state(quiet), projects.describe(quiet), found)
+
+    assert from_busy["departments"] == from_quiet["departments"], (
+        "the office reports a different mood for the same people per board"
+    )
+
+
+def test_a_department_reports_its_worst_desk_not_its_average(tmp_path: Path) -> None:
+    """MAX, not mean. A glance at an office asks whether anyone is drowning.
+
+    A mean hides one desk on fire behind four calm ones, and hides it better
+    the bigger the factory gets.
+    """
+    from factory import projects
+
+    busy, quiet, found = _two_boards(tmp_path / "root")
+    alone_busy = _pressure(floor_state(busy, state(busy))["departments"], "tech")
+    alone_quiet = _pressure(floor_state(quiet, state(quiet))["departments"], "tech")
+    assert alone_quiet < alone_busy, "the fixture no longer has a loud and a quiet board"
+
+    everywhere = _pressure(
+        floor_state(quiet, state(quiet), projects.describe(quiet), found)["departments"],
+        "tech",
+    )
+    assert everywhere > alone_quiet, "the quiet board reported only itself"
+    assert everywhere >= alone_busy, "the loud board's desk was averaged away"
+    assert everywhere > (alone_busy + alone_quiet) / 2, "this is a mean, not a worst case"
+
+
+# --- whose task is whose --------------------------------------------------
+def test_every_card_says_which_project_it_belongs_to(tmp_path: Path) -> None:
+    """With several projects live, a card with no project is unattributable."""
+    from factory import projects
+
+    busy, _, found = _two_boards(tmp_path / "root")
+    me = projects.describe(busy)
+    snap = floor_state(busy, state(busy), me, found)
+
+    assert snap["cards"], "no cards to attribute"
+    for card in snap["cards"]:
+        assert card["projectKey"] == me["key"], card
+        assert card["projectId"] == me["id"], card
+        assert card["key"].startswith(card["projectKey"] + "-"), card
+
+
+def test_a_task_from_another_project_keeps_its_own_key() -> None:
+    """Keyed off the VIEWED project, every card on a five-project factory
+    claimed the same three letters — and a link to SLU-2 when the task was
+    RAG-2 points at a task that exists, in the wrong factory."""
+    from factory.floor import _cards
+
+    board = {"stories": [{
+        "slug": "login", "title": "Login", "requirements": [],
+        "tasks": [
+            {"id": "0001", "title": "Mine", "status": "queued"},
+            {"id": "0002", "title": "Theirs", "status": "queued", "project": "rag-api"},
+        ],
+    }]}
+    me = {"id": "slugify", "key": "SLU", "name": "Slugify"}
+    them = {"id": "rag-api", "key": "RAG", "name": "RAG"}
+    by_title = {c["title"]: c for c in _cards(board, me, [me, them])}
+
+    assert by_title["Mine"]["projectKey"] == "SLU"
+    assert by_title["Theirs"]["projectKey"] == "RAG"
+    assert by_title["Theirs"]["key"] == "RAG-2"
+    assert by_title["Theirs"]["url"] == "#RAG-2"
+    assert by_title["Theirs"]["projectId"] == "rag-api"
+
+
+def test_an_unknown_project_is_not_given_the_viewed_project_s_key() -> None:
+    """An id nobody recognises is a thing to notice, not to paper over."""
+    from factory.floor import _cards
+
+    board = {"stories": [{
+        "slug": "login", "title": "Login", "requirements": [],
+        "tasks": [{"id": "0001", "title": "Orphan", "status": "queued", "project": "gone"}],
+    }]}
+    me = {"id": "slugify", "key": "SLU", "name": "Slugify"}
+    card = _cards(board, me, [me])[1]
+    assert card["projectKey"] == "gone"
+    assert not card["key"].startswith("SLU-"), "borrowed the viewed project's key"
+
+
+def test_a_stalled_desk_on_another_project_is_named_correctly() -> None:
+    """A desk is the whole factory's, so a broken one can be broken on
+    somebody else's project."""
+    from factory.floor import _attention
+
+    board = {"crew": [{
+        "id": "work", "state": "broken", "department": "tech",
+        "tasks": [{"id": "0002", "title": "Chunker", "project": "rag-api"}],
+    }]}
+    me = {"id": "slugify", "key": "SLU"}
+    them = {"id": "rag-api", "key": "RAG"}
+    got = _attention(board, [], me, [me, them])
+
+    assert len(got) == 1, got
+    assert got[0]["key"] == "RAG-2", "the attention list renamed another project's task"
+    assert got[0]["url"] == "#RAG-2"
+    assert got[0]["projectKey"] == "RAG"
+
+
+def test_the_canvas_tags_a_bubble_with_its_project() -> None:
+    """The office draws one bubble per working desk; with several projects
+    live it has to say whose task it is showing."""
+    html = (REPO / "ui" / "office-app.html").read_text(encoding="utf-8")
+    assert "cardProject:(p.card&&p.card.projectKey)||null" in html, (
+        "the scene entity does not carry its card's project"
+    )
+    assert 'className:"px-bubble-card mono"' in html, "no project chip on the bubble"
+    assert "s.cardProject" in html

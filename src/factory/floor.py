@@ -467,13 +467,45 @@ def _task_progress(project: dict[str, Any], task: dict[str, Any]) -> dict[str, A
     return _progress(repo, str(task.get("id")), _max_iter(repo))
 
 
-def _cards(state: dict[str, Any], project: dict[str, Any]) -> list[dict[str, Any]]:
-    """Stories and tasks as the app's flat issue list."""
+def _card_project(item: dict[str, Any], project: dict[str, Any],
+                  keys: dict[str, str]) -> tuple[str, str]:
+    """Which project this story or task came from, as (id, key).
+
+    Read off the item when it says so, and only then falling back to the
+    project being viewed. Taking the key from the viewed project
+    unconditionally is what made every card on a five-project factory claim
+    the same three letters, which is worse than no label: a wrong owner reads
+    as a fact.
+
+    An id nobody recognises is reported as itself rather than given the
+    viewed project's key — an unknown project is a thing to notice, not a
+    thing to paper over.
+    """
+    mine = str(project.get("id") or "")
+    pid = str(item.get("project") or mine)
+    if pid == mine:
+        return pid, str(project.get("key") or "")
+    return pid, keys.get(pid) or pid
+
+
+def _cards(state: dict[str, Any], project: dict[str, Any],
+           projects: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+    """Stories and tasks as the app's flat issue list.
+
+    ``projects`` is the full discovered list, used only to turn a task's
+    project id into that project's issue key.
+    """
+    keys = {str(p["id"]): str(p.get("key") or "") for p in (projects or []) if p.get("id")}
     out: list[dict[str, Any]] = []
     for story in state.get("stories", []):
         sid = _story_id(story["slug"])
+        spid, skey = _card_project(story, project, keys)
         out.append({
-            "id": sid, "key": f"{project['key']}-{sid}", "projectId": project["id"],
+            "id": sid, "key": f"{skey}-{sid}", "projectId": spid,
+            # The project, as its own field. `key` embeds it, but a prefix is
+            # a string to parse, not a value to read — the office renders this
+            # one as a chip and nothing has to split an id to draw it.
+            "projectKey": skey,
             "type": "story", "parent": None, "title": story.get("title") or story["slug"],
             "slug": story["slug"],
             "description": story.get("description", ""), "status": "working",
@@ -483,13 +515,15 @@ def _cards(state: dict[str, Any], project: dict[str, Any]) -> list[dict[str, Any
             "assignee": ASSIGNEE["human"],
             "acceptance": [], "claimedBy": None, "branch": None, "pr": None,
             "lastSignal": None, "ageMinutes": 0, "iterations": 0,
-            "url": f"#{project['key']}-{sid}",
+            "url": f"#{skey}-{sid}",
         })
         for t in story.get("tasks", []):
             n = _num(t.get("id"))
             status = ISSUE_STATUS.get(str(t.get("status")), "draft")
+            tpid, tkey = _card_project(t, project, keys)
             out.append({
-                "id": n, "key": f"{project['key']}-{n}", "projectId": project["id"],
+                "id": n, "key": f"{tkey}-{n}", "projectId": tpid,
+                "projectKey": tkey,
                 "type": "subtask", "parent": sid, "title": t.get("title", ""),
                 "slug": t.get("slug", ""),
                 "description": "", "status": status,
@@ -512,7 +546,7 @@ def _cards(state: dict[str, Any], project: dict[str, Any]) -> list[dict[str, Any
                 "pr": None,
                 "lastSignal": None,
                 "ageMinutes": _age_minutes(t.get("path")),
-                "url": f"#{project['key']}-{n}",
+                "url": f"#{tkey}-{n}",
                 # Coarse by nature: the loop writes at round boundaries, so
                 # this says which round rather than pretending to a live feed.
                 "progress": _task_progress(project, t),
@@ -524,7 +558,8 @@ def _cards(state: dict[str, Any], project: dict[str, Any]) -> list[dict[str, Any
 
 
 def _attention(state: dict[str, Any], cards: list[dict[str, Any]],
-               project: dict[str, Any]) -> list[dict[str, Any]]:
+               project: dict[str, Any],
+               projects: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
     """What is actually waiting on a person. Nothing else belongs here.
 
     An attention list that includes anything less than "a human must act"
@@ -539,6 +574,7 @@ def _attention(state: dict[str, Any], cards: list[dict[str, Any]],
     on you" while the header counted 0, because the note and the list were
     computed from different things. They now come from this one function.
     """
+    keys = {str(p["id"]): str(p.get("key") or "") for p in (projects or []) if p.get("id")}
     out = []
     for task in cards:
         if task["type"] == "story" or task["status"] == "completed":
@@ -548,6 +584,7 @@ def _attention(state: dict[str, Any], cards: list[dict[str, Any]],
             continue
         out.append({
             "card": task["id"], "key": task["key"],
+            "projectKey": task.get("projectKey"),
             # Not "input-required": that is a question waiting on an answer.
             # This task is simply on a human's desk, which the app has no word
             # for — the installer teaches it one.
@@ -563,14 +600,20 @@ def _attention(state: dict[str, Any], cards: list[dict[str, Any]],
             continue
         for t in c.get("tasks", []):
             n = _num(t.get("id"))
+            # A desk is the whole factory's (api.crew_everywhere), so a stalled
+            # one can be stalled on somebody else's project. Keyed off the
+            # viewed project this said RAG-2 was SLU-2 — a link to a task that
+            # exists, in the wrong factory.
+            _, akey = _card_project(t, project, keys)
             out.append({
-                "card": n, "key": f"{project['key']}-{n}",
+                "card": n, "key": f"{akey}-{n}",
+                "projectKey": akey,
                 "reason": "input-required" if c["state"] == "waiting" else "failed",
                 "severity": "P1",
                 "tag": "CLARIFY" if c["state"] == "waiting" else None,
                 "excerpt": t.get("title", ""),
                 "waitingMinutes": 0,     # the factory does not clock this yet
-                "url": f"#{project['key']}-{n}",
+                "url": f"#{akey}-{n}",
             })
 
     # One entry per task. The two loops above ask different questions — is it
@@ -862,30 +905,69 @@ def _viewed_first(
     return (lead or [project]) + rest
 
 
+def _crew_everywhere(projects: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Every desk in the factory, merged. See api.crew_everywhere.
+
+    Imported inside the function on purpose: ``factory.api`` imports this
+    module, so naming it at module scope would close an import cycle.
+
+    Only projects with a `path` are offered: desks are read off disk, and a
+    project described without one (a stub, a test's stand-in) has none to
+    merge. `crew_everywhere` already survives an unreadable path, but a
+    missing key is a KeyError and would empty the whole office.
+    """
+    from factory.api import crew_everywhere
+
+    return crew_everywhere([p for p in projects if p.get("path")])
+
+
 def floor_state(repo: Path, state: dict[str, Any],
                 project: dict[str, Any] | None = None,
                 projects: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     """The whole envelope, in the app's shape.
 
-    ``project`` is the one being viewed and supplies every issue key;
-    ``projects`` is the full list, so the switcher can offer the others
-    without a second request.
+    ``project`` is the one being viewed and supplies the board; ``projects``
+    is the full list, so the switcher can offer the others without a second
+    request — and so the office can be the whole factory rather than one
+    board, which is what `state["crew"]` is replaced with below.
     """
     project = project or PROJECT
-    cards = _cards(state, project)
+    # THE OFFICE IS THE FACTORY. `state` is ONE project's, so every desk in
+    # it carries one project's work and the department pressures read off it
+    # describe only the board you happen to have open — switch project and
+    # the same office reports a different mood for the same people. Done here
+    # rather than in the caller (where it used to live, as
+    # `floor["crew"] = crew_everywhere(found)`) so the guarantee belongs to
+    # this function and not to each endpoint remembering it.
+    if projects:
+        state = {**state, "crew": _crew_everywhere(projects)}
+    cards = _cards(state, project, projects)
     requirements = _requirements(repo, cards)
 
     tested = {r["id"]: r["testStatus"] != "missing" for r in requirements}
     for card in cards:
         card["acceptance"] = _card_acceptance(card, tested)
 
-    attention = _attention(state, cards, project)
+    attention = _attention(state, cards, project, projects)
     waiting = len(attention)
     agents = _agents(repo, state)
     claimed = {a["card"]: a["host"] for a in agents}
     for card in cards:
         card["claimedBy"] = claimed.get(card["id"])
 
+    # Factory-wide, because `crew` is: each desk's `load` was recomputed by
+    # crew_everywhere from its metrics merged across every project.
+    #
+    # MAX, NOT MEAN — at both levels, and for the same reason. A department's
+    # pressure is the worst desk in it, and a desk's load is the worst of its
+    # projects (queue sums; cycles and rounds take the worst). What you look
+    # at an office to learn is whether anyone is drowning, and a mean cannot
+    # answer that: one desk on fire behind four calm ones averages to "fine",
+    # and the louder the factory the better it hides. A mean would also make
+    # this word mean two things at once, since `_desk_state` already resolves
+    # a desk's own several tasks by precedence and not by average. "How
+    # loaded is the factory on average" is a capacity question for a report,
+    # not for a glance.
     crew = state.get("crew", [])
     by_dept: dict[str, float] = {}
     for c in crew:

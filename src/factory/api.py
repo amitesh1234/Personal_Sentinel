@@ -979,8 +979,10 @@ class _Handler(BaseHTTPRequestHandler):
             try:
                 repo, proj, found = self._project()
                 floor: dict[str, Any] = state(repo)
-                # The BOARD is this project. The OFFICE is everyone, everywhere.
-                floor["crew"] = crew_everywhere(found)
+                # The BOARD is this project. The OFFICE is everyone, everywhere
+                # — now floor_state's own doing, from `found`, so every caller
+                # of it gets one office instead of each endpoint having to
+                # remember to merge the crew first.
                 body = json.dumps(
                     floor_state(repo, floor, proj, found), indent=2).encode()
             except Exception as exc:  # noqa: BLE001
@@ -1053,7 +1055,6 @@ class _Handler(BaseHTTPRequestHandler):
                 # paint shows a per-project floor and corrects itself a
                 # second later.
                 first: dict[str, Any] = state(repo)
-                first["crew"] = crew_everywhere(found)
                 snapshot = json.dumps(floor_state(repo, first, proj, found))
             except Exception as exc:  # noqa: BLE001
                 # Hand the page an explicit error rather than the placeholder.
