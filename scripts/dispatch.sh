@@ -148,10 +148,34 @@ queued_in() {                       # queued_in <project-dir>
       # Without this, answering was a dead end: the board wrote the answer, the
       # branch already existed, and this loop skipped the task forever. Nothing
       # in the factory ever read what the human said.
-      answered_since "$repo" "$num" || continue
+      # ...or the tech lead sent it back. A send-back is a reason to run again
+      # exactly as an answer is, and it was not one: the task has a branch and
+      # no new answer, so this skipped it forever. The review named a real
+      # defect in QA's own acceptance test, assigned it back to the QA worker
+      # in the journal, and nothing ever picked it up — the verdict sat in
+      # review/<num>.md while the board showed the task in review with no
+      # process alive.
+      answered_since "$repo" "$num" || sent_back "$repo" "$num" || continue
     fi
     printf '%s\n' "$num"
   done
+}
+
+# Did the tech lead send this back, with nobody having acted since?
+#
+# The LAST verdict decides. While a send-back is the most recent word the pair
+# owes another cycle; once QA writes [READY] again the review step owns it
+# instead, so this stops firing without a flag that could drift. Bounded by
+# MAX_REVIEW_CYCLES, which review_one already counts.
+sent_back() {                       # sent_back <project-dir> <num>
+  local repo="$1" num="$2" last
+  [ -f "$repo/review/$num.md" ] || return 1
+  last="$(grep -oE '^\[(WEAK-TEST|REWORK|SPLIT-WRONG|READY|DEFECT|APPROVE)' \
+          "$repo/review/$num.md" | tail -1)"
+  case "$last" in
+    '[WEAK-TEST'|'[REWORK'|'[SPLIT-WRONG') return 0 ;;
+    *) return 1 ;;
+  esac
 }
 
 # Is there an answer this task has not consumed yet?
