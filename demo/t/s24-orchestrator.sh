@@ -17,8 +17,15 @@ hits=$(grep -c '^run\.sh$' "$ROOT/scripts/qa-owned.txt" 2>/dev/null || true)
 eq  "S24.3  ...nor qa-owned" 0 "$hits"
 
 # --- cycles are counted from the thread, not tracked in a variable -------
+# The PROPERTY is "counted from the thread", not the spelling of the grep.
+# Pinning the literal `grep -c '^\[DEFECT'` meant this failed the moment the
+# count was widened to include the tech lead's send-backs — a real fix, caught
+# by a test that was describing the implementation rather than the rule.
 contains "S24.4  the cycle count is read from the review thread" \
-         "grep -c '^\[DEFECT'" "$(cat "$ROOT/run.sh")"
+         'cycle=$(grep -c' "$(cat "$ROOT/run.sh")"
+contains "S24.4a ...counting QA's rejections" "DEFECT" "$(cat "$ROOT/run.sh")"
+contains "S24.4b ...and the tech lead's, which cost just as much to repeat" \
+         "WEAK-TEST" "$(cat "$ROOT/run.sh")"
 contains "S24.5  ...and the reason is stated" "not tracked in a variable" "$(cat "$ROOT/run.sh")"
 
 # --- every exit path is accounted for ------------------------------------
