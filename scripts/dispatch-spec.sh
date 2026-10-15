@@ -235,8 +235,58 @@ sweep_one() {                       # sweep_one <repo> -> 0 if it ran something
     cap="$(sed -n 's/^MAX_CRITERIA_PER_TASK=//p' "$repo/factory.conf" 2>/dev/null | head -1)"
     ( cd "$repo" && python3 scripts/check-decomp.py "$slug" "${cap:-}" ) >/dev/null 2>&1 && continue
     tried "$repo" split "$slug" && continue
+    # A split REPLACES the decomposition; it does not add to one. Product
+    # drafts task files when it writes the story, the tech lead then writes its
+    # own, and the drafts stayed behind carrying no criteria — so check-decomp
+    # refused the result: "claims no criterion — a task needs a stated reason
+    # to exist". The tech lead cannot clear them: it is granted Edit and Write
+    # on tasks/ and no way to delete, by design, so it could only add to the
+    # pile it was being refused for. The same is true on a re-split, where the
+    # stale files are its own earlier attempt.
+    rm -f "$repo/tasks/$slug"/*.md 2>/dev/null
     log "$slug: the tech lead is splitting the story"
     ( cd "$repo" && ./techlead.sh "$slug" ) 2>&1 | sed "s/^/  [techlead $slug] /"
+    rc=${PIPESTATUS[0]}
+    # A refused split is a question, and it climbs the same ladder everything
+    # else does: the agent who can fix it, then the one with more context, then
+    # a person. It must not jump straight to a person, and when it does reach
+    # one it must arrive as a sentence — the raw assertion the tech lead prints
+    # is a thing you would have to read the code to act on.
+    if [ "$rc" -ne 0 ]; then
+      n=$(cat "$repo/spec/.split-blocked-$slug" 2>/dev/null); n="${n:-0}"
+      n=$((n + 1)); echo "$n" > "$repo/spec/.split-blocked-$slug"
+      why="$(grep -hoE '\[BLOCKED\].*|FAIL .*' "$repo/review/techlead-$slug.md" 2>/dev/null | tail -1)"
+      if [ "$n" -le "${SPLIT_RETRIES:-2}" ]; then
+        log "$slug: the split was refused — back to the QA lead (attempt $n)"
+        rm -f "$repo/review/design-$slug.md" \
+              "$repo/spec/.tried-design-$slug" "$repo/spec/.tried-split-$slug"
+      elif [ "$n" -eq $(( ${SPLIT_RETRIES:-2} + 1 )) ]; then
+        # Product owns the requirements and can rule on which one a disputed
+        # criterion belongs to — the question the QA lead keeps answering the
+        # same way. Hand it over where product already looks.
+        log "$slug: the QA lead could not clear it — up to product"
+        {
+          printf '[INCOMPLETE:split] the tech lead cannot split this story.\n'
+          printf 'It reports: %s\n' "${why:-the criteria do not account for the story}"
+          printf 'The QA lead has reworded the criteria %s times and it is still refused.\n' "$n"
+          printf 'Decide which requirement each disputed criterion belongs to and say so in\n'
+          printf 'the requirement itself, so the QA lead can write criteria from that.\n'
+        } > "$repo/review/design-$slug.md"
+        rm -f "$repo/spec/.tried-revise-$slug" "$repo/spec/.tried-split-$slug"
+      else
+        log "$slug: nobody could clear the split — it needs you"
+        {
+          printf '\n[ASK] This story cannot be broken into tasks, and neither the QA lead nor\n'
+          printf 'product could resolve it after %s attempts. The tech lead objects to:\n' "$n"
+          printf '  %s\n' "${why:-the criteria do not account for the story}"
+          printf 'In plain terms: every task must name at least one acceptance criterion as\n'
+          printf 'its reason to exist, and no criterion may belong to two requirements at\n'
+          printf 'once — otherwise a failing test cannot say which requirement broke. Reword\n'
+          printf 'review/criteria-%s.md so each criterion proves exactly one\n' "$slug"
+          printf 'requirement, and this carries on by itself.\n'
+        } >> "$repo/review/techlead-$slug.md"
+      fi
+    fi
     return 0
   done
 
