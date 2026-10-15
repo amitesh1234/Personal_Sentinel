@@ -455,6 +455,17 @@ Read STATUS.md first. Run ./checks.sh. Commit when it passes." \
   if [ "$now_done" -le "$prev_done" ] && [ "$now_head" = "$prev_head" ]; then
     stalled=$((stalled + 1))
     if [ "$stalled" -ge 2 ]; then
+      # "Nothing changed" and "nothing LEFT to change" look identical from
+      # here, and they are opposite outcomes. The loop condition is
+      # `while ! ./checks.sh`, so it would have told them apart one line
+      # later — but this stop fires first, and it killed a task whose work was
+      # complete and whose oracle was green. The worker had committed
+      # everything in an earlier round; there was nothing to do, and it was
+      # stopped for not doing it. Ask the oracle before calling it a stall.
+      if ./checks.sh >>"$LOG" 2>&1; then
+        echo "  nothing left to change and the oracle is green — done" | tee -a "$LOG"
+        break
+      fi
       stop stalled 1 "no progress for two rounds" "$(tail -30 "$LOG")"
     fi
   else
@@ -463,6 +474,12 @@ Read STATUS.md first. Run ./checks.sh. Commit when it passes." \
   prev_done=$now_done; prev_head=$now_head
 
   if [ "$i" -ge "$MAX_ITER" ]; then
+    # Same question as the stall above: the last round may well have been
+    # the one that finished it.
+    if ./checks.sh >>"$LOG" 2>&1; then
+      echo "  the last round closed it and the oracle is green — done" | tee -a "$LOG"
+      break
+    fi
     stop failed 1 "round $i: reached the round cap" "$(tail -30 "$LOG")"
   fi
 done
