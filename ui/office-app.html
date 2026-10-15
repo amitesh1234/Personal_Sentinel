@@ -1602,6 +1602,541 @@ body.fx-has-side{padding-left:196px}
   setInterval(load, 15000);
 })();
 </script>
+<style>
+/* Injected by scripts/install-office-app.py — the board, as rows.
+
+   Tokens only, no literal colours: the bundle redefines every one of these
+   under prefers-color-scheme and under [data-theme], so a hex here would be
+   right in exactly one theme. */
+/* Appended to .board-tools, so `auto` puts it at the far end of that row —
+   where the bundle's own text-button sits, and the only slot React is
+   reliably not going to reconcile out from under it. */
+.fx-bl-seg{margin:0 0 0 auto}
+.fx-bl-seg button{flex:none}
+.board-wrap.fx-bl-on > .board-scroll{display:none}
+/* The bundle's own "Collapse all" folds LANES. With the lanes hidden it is a
+   control that visibly does nothing, and two buttons spelled collapse is the
+   one thing guaranteed to get pressed by mistake. */
+.board-wrap.fx-bl-on > .board-tools > .text-button{display:none}
+
+.fx-bl{flex:1;overflow:auto;padding:0 max(16px,2vw) 28px}
+.fx-bl ul{list-style:none;margin:0;padding:0}
+.fx-bl-head,.fx-bl-row{display:grid;align-items:center;gap:10px;
+  grid-template-columns:minmax(0,1fr) 8.5rem 10rem}
+.fx-bl-head{position:sticky;top:0;z-index:1;background:var(--bg);
+  align-items:baseline;padding:8px 2px;border-bottom:1px solid var(--separator);
+  font-size:13px;font-weight:600;color:var(--ink-2)}
+.fx-bl-row{border-bottom:1px solid var(--separator)}
+.fx-bl-story{background:var(--surface)}
+
+/* One control per row, spanning the whole label column so the target is the
+   row and not a 16px glyph. A story's is the disclosure; a task's opens it. */
+.fx-bl-disc,.fx-bl-open{grid-column:1;display:flex;align-items:baseline;gap:8px;
+  min-width:0;width:100%;border:0;background:none;color:inherit;cursor:pointer;
+  text-align:left;font:inherit;padding:9px 2px}
+.fx-bl-disc:hover,.fx-bl-open:hover{background:var(--fill)}
+.fx-bl-open:disabled{cursor:default;background:none}
+.fx-bl-chev{flex:none;align-self:center;display:inline-flex;color:var(--ink-3)}
+.fx-bl-chev svg{transition:transform .14s ease}
+.fx-bl-disc[aria-expanded=true] .fx-bl-chev svg{transform:rotate(90deg)}
+.fx-bl-gap{flex:none;width:16px}
+.fx-bl-type{flex:none;align-self:center;display:inline-flex}
+.fx-bl-task .fx-bl-open{padding-left:20px}
+.fx-bl-key{flex:none;font-family:var(--font-mono);font-size:12px;color:var(--ink-3);
+  font-variant-numeric:tabular-nums}
+.fx-bl-title{font-size:14px;font-weight:500;line-height:1.32;letter-spacing:-.008em;
+  overflow-wrap:anywhere}
+.fx-bl-story .fx-bl-title{font-weight:600}
+.fx-bl-done{flex:none;margin-left:auto;padding-left:10px;font-size:12px;
+  color:var(--ink-3);font-variant-numeric:tabular-nums}
+
+.fx-bl-st{grid-column:2;justify-self:start;font-size:12px;font-weight:500;
+  padding:3px 10px;border-radius:980px;background:var(--fill);color:var(--ink-2)}
+.fx-bl-st.q-queued{background:var(--accent-soft);color:var(--accent)}
+.fx-bl-st.q-working{background:var(--accent);color:#fff}
+.fx-bl-st.q-review,.fx-bl-st.q-landed,.fx-bl-st.q-approved{background:var(--amber-soft);
+  color:var(--amber)}
+.fx-bl-st.q-defect,.fx-bl-st.q-blocked{background:color-mix(in srgb,var(--red) 16%,transparent);
+  color:var(--red)}
+.fx-bl-st.q-merged{background:color-mix(in srgb,var(--green) 16%,transparent);
+  color:var(--green)}
+
+.fx-bl-who{grid-column:3;display:flex;align-items:center;gap:7px;min-width:0;
+  font-size:13px;color:var(--ink-2)}
+.fx-bl-who .fx-bl-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.fx-bl-empty,.fx-bl-note{color:var(--ink-3);font-size:13px}
+.fx-bl-empty{padding:22px 2px}
+.fx-bl-note{grid-column:1;padding:9px 2px 9px 46px}
+
+@media (max-width:760px){
+  .fx-bl-head{display:none}
+  .fx-bl-head,.fx-bl-row{grid-template-columns:minmax(0,1fr)}
+  .fx-bl-st,.fx-bl-who{grid-column:1;justify-self:start}
+  .fx-bl-st{margin:0 2px 2px}
+  .fx-bl-who{padding:0 2px 9px}
+  .fx-bl-disc,.fx-bl-open{padding-bottom:3px;flex-wrap:wrap}
+  .fx-bl-done{margin-left:0}
+}
+</style>
+<script>
+/* Injected by scripts/install-office-app.py — the board, as rows.
+
+   WHY THIS IS NOT IN THE BUNDLE
+   The lane board is the bundle's. This is a second reading of the same data,
+   added the way every other panel in this head is added: observe the DOM the
+   bundle draws, hang something off it. Nothing here touches the bundle's
+   state, so the lanes keep working and the toggle can always put them back —
+   which is the point of keeping a third segment that says Lanes rather than
+   replacing a working view with this one.
+
+   WHY /api/board AND NOT window.__factoryState
+   __factoryState is /api/state, which is the canvas office's shape: tasks are
+   flattened into `cards` whose status has already been squashed onto the six
+   words the lanes use (floor.ISSUE_STATUS), so `defect` arrives as `working`
+   and `review`, `landed` and `approved` arrive as one word. /api/board is the
+   factory's own vocabulary — all nine statuses, the desk ids, and a per-story
+   `progress` roll-up. Same server function behind both; this one has not lost
+   anything on the way out. No new endpoint: /api/board is what the canvas
+   office and the board have always been served by.
+
+   HOW A ROW OPENS
+   It does not know how. The lanes stay in the document while hidden, so a row
+   finds the bundle's own card button and presses it: the drawer, Start and the
+   answer flow are then the same ones the lanes reach. There is one drawer and
+   this is not a second one. */
+(function () {
+  var STORE = "fx.board.view";
+  var MODES = {expanded: 1, collapsed: 1, lanes: 1};
+  var LABELS = [
+    ["expanded", "Expanded", "Every story and every task as its own row"],
+    ["collapsed", "Collapsed", "Stories only — open one to see its tasks"],
+    ["lanes", "Lanes", "The bundle's status columns"]
+  ];
+
+  /* floor.ISSUE_STATUS, transcribed: the nine factory statuses onto the six
+     words the board's columns use. Carried as the chip's tooltip so a row and
+     the lane it would sit in cannot read as two different things. */
+  var LANE = {
+    draft: "Draft", queued: "Approved", working: "In progress",
+    defect: "In progress", review: "In review", landed: "In review",
+    approved: "In review", blocked: "Stopped", merged: "Done"
+  };
+
+  /* floor.ASSIGNEE's labels, with board.ALIASES in front of them: a task file
+     names the Unix user that owns the work (`delivery`, `qa`) while every desk
+     is keyed by role id. api.state() already normalises this at the boundary,
+     but a journalled [ASSIGN] line can still name either. */
+  var ALIAS = {delivery: "work", qa: "qa-exec", product: "spec"};
+  var WHO = {
+    work: "Tech worker", "qa-exec": "QA worker", techlead: "Tech lead",
+    spec: "Product", "qa-design": "QA lead", human: "You"
+  };
+
+  /* Worst first. A story has no status of its own — floor.py gives every story
+     card the literal "working", which says nothing — so its row reports where
+     its tasks have got to, in the order of what would stop you first. */
+  var ROLLUP = ["blocked", "defect", "review", "landed", "approved", "working",
+                "queued", "draft", "merged"];
+
+  var mode = restore();
+  var data = null;        /* last good /api/board payload */
+  var opened = {};        /* group id -> its tasks are showing */
+  var seeded = false;     /* the mode has had its say about `opened` */
+  var sig = null;         /* what is drawn, so an unchanged poll is a no-op */
+
+  function restore() {
+    try {
+      var v = window.localStorage.getItem(STORE);
+      if (v && MODES[v]) return v;
+    } catch (e) { /* no storage: the default stands */ }
+    return "expanded";
+  }
+
+  function remember(v) {
+    try { window.localStorage.setItem(STORE, v); } catch (e) { /* not fatal */ }
+  }
+
+  function esc(s) {
+    return String(s == null ? "" : s)
+      .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  function desk(a) { var w = String(a || ""); return ALIAS[w] || w; }
+
+  function whoLabel(a) {
+    var d = desk(a);
+    return WHO[d] || d || "Unassigned";
+  }
+
+  function initials(label) {
+    return String(label).split(/\s+/).map(function (w) {
+      return (w[0] || "").toUpperCase();
+    }).join("").slice(0, 2);
+  }
+
+  function avatar(a) {
+    var label = whoLabel(a);
+    var d = desk(a);
+    var kind = d === "human" ? "human" : (d ? "agent" : "queue");
+    return '<span class="fx-bl-who">'
+      + '<span class="avatar avatar-' + kind + '" title="' + esc(label) + '"'
+      + ' aria-hidden="true">' + (kind === "queue" ? "" : esc(initials(label))) + "</span>"
+      + '<span class="fx-bl-name">' + esc(label) + "</span></span>";
+  }
+
+  function chip(status) {
+    var s = String(status || "draft");
+    return '<span class="fx-bl-st q-' + esc(s) + '" title="'
+      + esc(LANE[s] || s) + ' on the board">' + esc(s) + "</span>";
+  }
+
+  /* The bundle's own two type marks and its chevron, so a row and a lane head
+     draw the same glyph. Copied rather than called: they are React components
+     inside a minified bundle with nothing exported to reach. */
+  function icon(kind) {
+    var inner = kind === "story"
+      ? '<rect x="2" y="2" width="12" height="12" rx="3" fill="currentColor"/>'
+        + '<path d="M6 5h4v6l-2-1.6L6 11z" fill="#fff"/>'
+      : '<rect x="2" y="2" width="12" height="12" rx="3" fill="currentColor"/>'
+        + '<path d="M5.5 4.6v3.6a1 1 0 0 0 1 1h4" stroke="#fff" stroke-width="1.5"'
+        + ' fill="none" stroke-linecap="round" stroke-linejoin="round"/>';
+    return '<span class="fx-bl-type"><svg width="16" height="16" viewBox="0 0 16 16"'
+      + ' fill="none" aria-hidden="true" class="icon type-icon type-'
+      + (kind === "story" ? "story" : "subtask") + '">' + inner + "</svg></span>";
+  }
+
+  function chevron() {
+    return '<span class="fx-bl-chev"><svg width="16" height="16" viewBox="0 0 16 16"'
+      + ' fill="none" aria-hidden="true"><path d="M6 3.5l5 4.5-5 4.5"'
+      + ' stroke="currentColor" stroke-width="1.6" stroke-linecap="round"'
+      + ' stroke-linejoin="round"/></svg></span>';
+  }
+
+  /* The bundle's two filters are React state with no handle on it, so they get
+     read back off the pressed chips. Without this they would still look
+     pressed and change nothing, which is worse than not having them. */
+  function filters() {
+    var out = {dept: null, who: null};
+    var d = document.querySelector('.board-tools .dept-filter .chip[aria-pressed="true"]');
+    if (d) {
+      var m = /(?:^|\s)dept-([a-z]+)/.exec(d.className || "");
+      if (m) out.dept = m[1];
+    }
+    var w = document.querySelector('.board-tools .who-filter .chip-who[aria-pressed="true"]');
+    if (w) {
+      /* The avatar carries the exact label in its title. The chip's own text
+         has the initials glued to the front of it. */
+      var av = w.querySelector(".avatar");
+      out.who = av && av.title ? av.title : w.textContent.trim();
+    }
+    return out;
+  }
+
+  function keeps(task, f) {
+    if (f.dept && String(task.department || "") !== f.dept) return false;
+    if (f.who && whoLabel(task.assignee) !== f.who) return false;
+    return true;
+  }
+
+  function rollup(tasks) {
+    for (var i = 0; i < ROLLUP.length; i++) {
+      for (var j = 0; j < tasks.length; j++) {
+        if (tasks[j].status === ROLLUP[i]) return ROLLUP[i];
+      }
+    }
+    return "draft";
+  }
+
+  /* RAG-1, from task "0001": floor._cards keys every card on the integer, so
+     the leading zeros go. A story's key is a crc32 of its slug over there,
+     which is not worth reproducing — the lane head already prints it, so it is
+     read back by title instead. */
+  function taskKey(project, id) {
+    var n = parseInt(String(id).replace(/\D/g, ""), 10);
+    if (!project || !project.key || isNaN(n)) return "";
+    return project.key + "-" + n;
+  }
+
+  function storyKeys() {
+    var out = {};
+    var heads = document.querySelectorAll(".board-scroll .lane-head");
+    for (var i = 0; i < heads.length; i++) {
+      var t = heads[i].querySelector(".lane-title");
+      var k = heads[i].querySelector(".lane-key");
+      if (t && k) out[t.textContent.trim()] = k.textContent.trim();
+    }
+    return out;
+  }
+
+  /* ---- the model ------------------------------------------------------- */
+
+  function groups() {
+    if (!data) return [];
+    var f = filters();
+    var keys = storyKeys();
+    var out = (data.stories || []).map(function (s) {
+      var all = s.tasks || [];
+      var p = s.progress || {};
+      return {
+        id: "story-" + s.slug,
+        key: keys[String(s.title || "").trim()] || "",
+        title: s.title || s.slug,
+        done: p.done || 0,
+        total: p.tasks == null ? all.length : p.tasks,
+        status: rollup(all),
+        /* floor.py puts every story on the human's desk and the lane head
+           draws it that way. The same answer here, not a second one. */
+        assignee: "human",
+        tasks: all.filter(function (t) { return keeps(t, f); })
+      };
+    });
+    /* board.board() reports tasks whose `story:` matches no file rather than
+       dropping them, and the lanes give them one called "Other work". A row
+       list that quietly omitted them would be the reason nobody noticed. */
+    var loose = data.orphan_tasks || [];
+    if (loose.length) {
+      out.push({
+        id: "loose", key: "", title: "Other work", done: 0, total: loose.length,
+        status: rollup(loose), assignee: "",
+        tasks: loose.filter(function (t) { return keeps(t, f); })
+      });
+    }
+    return out;
+  }
+
+  /* ---- drawing --------------------------------------------------------- */
+
+  /* A story row carries exactly one control, and it is the disclosure. The
+     bundle has no path from the board to a story's drawer — stories are lanes
+     there, not cards — so a second button here would be an affordance for
+     something that does not happen. */
+  function storyRow(g, show) {
+    var kids = "fx-bl-kids-" + g.id;
+    return '<div class="fx-bl-row fx-bl-story">'
+      + '<button type="button" class="fx-bl-disc" aria-expanded="'
+      + (show ? "true" : "false") + '" aria-controls="' + esc(kids) + '"'
+      + ' data-fx-bl-group="' + esc(g.id) + '"'
+      + ' aria-label="' + esc(g.title) + ", story, " + g.done + " of " + g.total
+      + ' done. Show its tasks.">'
+      + chevron() + icon("story")
+      + (g.key ? '<span class="fx-bl-key">' + esc(g.key) + "</span>" : "")
+      + '<span class="fx-bl-title">' + esc(g.title) + "</span>"
+      + '<span class="fx-bl-done">' + g.done + " of " + g.total + " done</span>"
+      + "</button>"
+      + chip(g.status)
+      + (g.assignee ? avatar(g.assignee) : '<span class="fx-bl-who"></span>')
+      + "</div>";
+  }
+
+  function taskRow(t, project) {
+    var key = taskKey(project, t.id);
+    return '<li class="fx-bl-row fx-bl-task">'
+      + '<button type="button" class="fx-bl-open" data-fx-bl-key="' + esc(key) + '"'
+      + (key ? "" : " disabled")
+      + ' aria-label="' + esc(key || t.id) + ", " + esc(t.title) + ", "
+      + esc(t.status) + ", assigned to " + esc(whoLabel(t.assignee))
+      + '. Open details.">'
+      + '<span class="fx-bl-gap" aria-hidden="true"></span>' + icon("subtask")
+      + '<span class="fx-bl-key">' + esc(key || t.id) + "</span>"
+      + '<span class="fx-bl-title">' + esc(t.title) + "</span>"
+      + "</button>"
+      + chip(t.status)
+      + avatar(t.assignee)
+      + "</li>";
+  }
+
+  function html() {
+    var gs = groups();
+    if (!gs.length) {
+      return '<p class="fx-bl-empty">'
+        + (data ? "No stories in this project yet. Write one in "
+            + "<code>requirements/</code> and it appears here."
+          : "Reading the board…") + "</p>";
+    }
+    var project = data && data.project;
+    var head = '<div class="fx-bl-head" aria-hidden="true">'
+      + "<span>Story and tasks</span><span>Status</span><span>Assignee</span></div>";
+    var body = gs.map(function (g) {
+      var show = !!opened[g.id];
+      var rows = g.tasks.map(function (t) { return taskRow(t, project); }).join("");
+      if (!rows) {
+        rows = '<li class="fx-bl-row"><span class="fx-bl-note">'
+          + (g.total ? "Every task here is filtered out." : "No tasks yet.")
+          + "</span></li>";
+      }
+      return "<li>" + storyRow(g, show)
+        + '<ul id="fx-bl-kids-' + esc(g.id) + '"' + (show ? "" : " hidden") + ">"
+        + rows + "</ul></li>";
+    }).join("");
+    return head + "<ul>" + body + "</ul>";
+  }
+
+  /* ---- the toggle ------------------------------------------------------ */
+
+  function toggle() {
+    var seg = document.createElement("div");
+    seg.className = "seg fx-bl-seg";
+    seg.id = "fx-board-view";
+    seg.setAttribute("role", "group");
+    seg.setAttribute("aria-label", "Board view");
+    LABELS.forEach(function (m) {
+      var b = document.createElement("button");
+      b.type = "button";
+      b.textContent = m[1];
+      b.title = m[2];
+      b.setAttribute("aria-pressed", String(mode === m[0]));
+      b.onclick = function () { setMode(m[0]); };
+      seg.appendChild(b);
+    });
+    return seg;
+  }
+
+  function setMode(next) {
+    mode = next;
+    remember(next);
+    /* The toggle sets every story at once; a chevron then moves one. That is
+       the whole difference between the two words, so setting the open set is
+       the only thing the mode does. */
+    opened = {};
+    seeded = false;
+    sig = null;
+    paint();
+  }
+
+  function seed() {
+    if (seeded || !data) return;
+    seeded = true;
+    if (mode !== "expanded") return;
+    groups().forEach(function (g) { opened[g.id] = true; });
+  }
+
+  /* ---- opening a row --------------------------------------------------- */
+
+  /* A card whose lane the bundle has folded is not in the document at all.
+     ?open= is the mechanism already in this head for exactly that, so it is
+     the fallback rather than a second implementation of the drawer. */
+  function openKey(key) {
+    if (!key) return;
+    var marks = document.querySelectorAll(".board-scroll .card-key");
+    for (var i = 0; i < marks.length; i++) {
+      if (marks[i].textContent.trim() === key) {
+        (marks[i].closest("button") || marks[i]).click();
+        return;
+      }
+    }
+    var u = new URL(location.href);
+    u.searchParams.set("open", key);
+    u.searchParams.set("view", "board");
+    location.href = u.toString();
+  }
+
+  /* ---- mount and repaint ----------------------------------------------- */
+
+  function paint() {
+    var wrap = document.querySelector(".board-wrap");
+    var tools = wrap && wrap.querySelector(".board-tools");
+    if (!wrap || !tools) { sig = null; return; }
+    if (!tools.querySelector("#fx-board-view")) tools.appendChild(toggle());
+    mark();
+
+    var list = wrap.querySelector(".fx-bl");
+    if (mode === "lanes") {
+      wrap.classList.remove("fx-bl-on");
+      if (list) list.remove();
+      sig = null;
+      return;
+    }
+    wrap.classList.add("fx-bl-on");
+    if (!list) {
+      list = document.createElement("div");
+      list.className = "fx-bl";
+      wrap.insertBefore(list, wrap.querySelector(".board-scroll") || null);
+      sig = null;
+    }
+    seed();
+
+    var next = html();
+    if (next === sig) return;
+
+    /* Rebuilt whole, so the poll must not steal the keyboard. */
+    var was = document.activeElement;
+    var attr = was && was.getAttribute && was.getAttribute("data-fx-bl-group")
+      ? "data-fx-bl-group" : "data-fx-bl-key";
+    var held = was && was.getAttribute ? was.getAttribute(attr) : null;
+
+    list.innerHTML = next;
+    sig = next;
+    wire(list);
+
+    if (held) {
+      var back = list.querySelector("[" + attr + '="' + held.replace(/"/g, "") + '"]');
+      if (back) back.focus();
+    }
+  }
+
+  /* Only ever writes an attribute that is actually wrong. setAttribute records
+     a mutation even when the value is unchanged, and the observer below watches
+     aria-pressed — so an unconditional write here would make every paint
+     schedule the next one, forever. */
+  function mark() {
+    var seg = document.getElementById("fx-board-view");
+    if (!seg) return;
+    var bs = seg.querySelectorAll("button");
+    for (var i = 0; i < bs.length && i < LABELS.length; i++) {
+      var want = String(LABELS[i][0] === mode);
+      if (bs[i].getAttribute("aria-pressed") !== want) {
+        bs[i].setAttribute("aria-pressed", want);
+      }
+    }
+  }
+
+  function wire(list) {
+    var discs = list.querySelectorAll(".fx-bl-disc");
+    for (var i = 0; i < discs.length; i++) {
+      (function (btn) {
+        btn.onclick = function () {
+          var id = btn.getAttribute("data-fx-bl-group");
+          opened[id] = !opened[id];
+          var kids = document.getElementById("fx-bl-kids-" + id);
+          if (kids) kids.hidden = !opened[id];
+          btn.setAttribute("aria-expanded", opened[id] ? "true" : "false");
+          /* The drawn string no longer describes the screen, and it is the
+             only thing stopping the next poll from redrawing it. */
+          sig = null;
+        };
+      })(discs[i]);
+    }
+    var opens = list.querySelectorAll(".fx-bl-open");
+    for (var j = 0; j < opens.length; j++) {
+      (function (btn) {
+        btn.onclick = function () { openKey(btn.getAttribute("data-fx-bl-key")); };
+      })(opens[j]);
+    }
+  }
+
+  function pull() {
+    fetch("/api/board" + window.location.search, {cache: "no-store"})
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (j) {
+        if (!j || j.error) return;     /* keep the last good rows on screen */
+        data = j;
+        paint();
+      })
+      .catch(function () { /* same */ });
+  }
+
+  pull();
+  setInterval(pull, 2500);
+  /* aria-pressed as well as childList: the bundle's two filters are read off
+     those attributes, and a filter that takes a second to apply reads as a
+     filter that did not work. */
+  new MutationObserver(paint).observe(document.documentElement,
+    {childList: true, subtree: true, attributes: true,
+     attributeFilter: ["aria-pressed"]});
+  setInterval(paint, 1000);
+})();
+</script>
 <script type="module" crossorigin>(function(){const t=document.createElement("link").relList;if(t&&t.supports&&t.supports("modulepreload"))return;for(const l of document.querySelectorAll('link[rel="modulepreload"]'))r(l);new MutationObserver(l=>{for(const s of l)if(s.type==="childList")for(const i of s.addedNodes)i.tagName==="LINK"&&i.rel==="modulepreload"&&r(i)}).observe(document,{childList:!0,subtree:!0});function n(l){const s={};return l.integrity&&(s.integrity=l.integrity),l.referrerPolicy&&(s.referrerPolicy=l.referrerPolicy),l.crossOrigin==="use-credentials"?s.credentials="include":l.crossOrigin==="anonymous"?s.credentials="omit":s.credentials="same-origin",s}function r(l){if(l.ep)return;l.ep=!0;const s=n(l);fetch(l.href,s)}})();var Ya={exports:{}},Pl={},Ga={exports:{}},O={};/**
  * @license React
  * react.production.min.js
