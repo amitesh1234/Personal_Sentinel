@@ -166,17 +166,20 @@ $(grep -E '^\[(DEFECT|READY|SCOPE)' "$REVIEW" | tail -4)"
     #
     # So a [CLARIFY] naming a qa-owned path goes to QA. Anything else is a
     # real question and still ends where the constitution puts it.
-    # WHOSE StatusMd? run.sh stands in the project root. The worker stands
-    # in its WORKTREE, and that is the only place it writes STATUS.md. The
-    # bare name here therefore read the root's committed copy, which never
-    # carries the worker's live [CLARIFY] -- so this route could not fire,
-    # not once, and every disputed acceptance test fell through to the tech
-    # lead instead of to the one party allowed to edit the file.
+    # Resolve the worker's STATUS.md explicitly rather than by position.
     #
-    # That is the whole question loop. Task 0015 was ruled on three times,
-    # each ruling saying in plain words "hand it back to QA, do not raise
-    # this again", and nothing ever handed it to QA -- because the branch
-    # that would have was reading a file the worker does not write.
+    # dispatch.sh invokes `( cd "$wt" && ./run.sh )`, so this script already
+    # stands in the worktree and the bare name is already the right file. The
+    # resolution is kept anyway: it makes this correct when run from the project
+    # root too, and the cost is one git call.
+    #
+    # It is NOT the reason this route once never fired. I recorded that cause
+    # here and it was wrong. A worktree is a checkout, so a task runs the
+    # machine committed when its branch was cut -- 0015's copy of this file
+    # predated the route entirely, so there was nothing to fire. The fix is in
+    # setup/stamp-worktree.sh, which now refreshes a worktree's machine from the
+    # story branch. Left uncorrected, the wrong cause reads as evidence to
+    # whoever debugs this next.
     _wst=$(git worktree list --porcelain 2>/dev/null |
            awk -v b="branch refs/heads/feature/CARD-$ID" \
                '/^worktree /{w=$2} $0==b{print w; exit}')

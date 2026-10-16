@@ -87,6 +87,43 @@ fi
 
 if [ -d "$WT" ]; then
   echo "  ok   worktree already at $WT"
+  # A worktree is a checkout, so the machine a task RUNS is the machine that
+  # was committed when its branch was cut -- dispatch.sh invokes
+  # `( cd "$wt" && ./run.sh )`. An in-flight task therefore keeps executing
+  # the oracle, the loop and the routing it was born with, and every later
+  # fix is invisible to it.
+  #
+  # That is why 0015 asked one question 25 times. Its worktree held a run.sh
+  # predating the route that hands a disputed acceptance test to QA, so the
+  # route was not failing to fire -- it was not in the file at all. Three
+  # tech-lead rulings said "hand it back to QA" and nothing was able to.
+  #
+  # Taken FROM $PARENT, so the content matches the story branch exactly and
+  # the task's diff against its own base still shows nothing product-owned.
+  # Gate 8 stays as strict as it was.
+  _mach=()
+  for _f in checks.sh ralph.sh qa.sh run.sh product.sh qa-lead.sh techlead.sh \
+            merge-story.sh merge-task.sh constitution.md; do
+    if git -C "$WT" cat-file -e "$PARENT:$_f" 2>/dev/null; then
+      _mach+=("$_f")
+    fi
+  done
+  for _d in scripts lib hooks .agents/roles setup; do
+    while IFS= read -r _line; do
+      [ -n "$_line" ] && _mach+=("$_line")
+    done < <(git -C "$WT" ls-tree -r --name-only "$PARENT" -- "$_d" 2>/dev/null || true)
+  done
+  if [ "${#_mach[@]}" -gt 0 ]; then
+    git -C "$WT" checkout "$PARENT" -- "${_mach[@]}" 2>/dev/null || true
+    if git -C "$WT" diff --cached --quiet -- "${_mach[@]}" 2>/dev/null; then
+      echo "  ok   machine already current with $PARENT"
+    elif git -C "$WT" -c user.name=product -c user.email=product@factory \
+           commit -q -m "$ID: refresh the machine from $PARENT" -- "${_mach[@]}" 2>/dev/null; then
+      echo "  ok   machine refreshed from $PARENT"
+    else
+      echo "  warn could not refresh the machine from $PARENT"
+    fi
+  fi
 else
   git -C "$REPO" worktree add -q -B "$BRANCH" "$WT" "$PARENT"
   echo "  new  worktree $WT on $BRANCH (from $PARENT)"
