@@ -259,20 +259,11 @@ if [ "$MODE" = "--answer" ]; then
   # [ANSWERED] is not in this alternation and must not be: it is the tech lead's
   # own verdict and it lives in $AJOURNAL, not here. `[ANSWER` would match its
   # prefix and the mode would decide it had already been answered by the worker.
-    # [ASK] is NOT evidence a human has been consulted. run.sh writes one into
-    # this thread the moment it hands a [SCOPE] onward — the plain language
-    # copy of the question, produced by the same escalation the tech lead is
-    # being asked to pre-empt. Counting it meant a QA [SCOPE] could never reach
-    # the tech lead at all: the spec lane dutifully ran `techlead.sh --answer`
-    # and the tech lead replied "a human has already been asked about this one"
-    # about a hand-off the factory had written itself a second earlier. Every
-    # requirement question QA raised went straight to a person, and the hop
-    # that exists to spare them was dead for exactly the questions they see.
-    # The real end of the chain is product escalating, read just below.
-  LASTQ="$(grep -oE '^[[:space:]]*\[(CLARIFY|SCOPE|ANSWER\])' "$THREAD" \
+  LASTQ="$(grep -oE '^[[:space:]]*\[(CLARIFY|SCOPE|ANSWER\]|ASK)' "$THREAD" \
            2>/dev/null | tr -d '[:blank:]' | tail -1)"
   case "$LASTQ" in
     \[CLARIFY|\[SCOPE) ;;
+    \[ASK) echo "$NUM: a human has already been asked about this one"; exit 0 ;;
     *)     echo "$NUM: no open question"; exit 0 ;;
   esac
 
