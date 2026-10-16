@@ -1355,7 +1355,12 @@ def test_run_sh_treats_a_worker_question_as_a_handoff_not_a_failure() -> None:
     block = from_[from_.index('./ralph.sh "$ID" $RESUME_ARG; _rc=$?'):]
     block = block[: block.index("hand_to qa \"$cycle\" \"verifying")]
     assert '[ "$_rc" -eq 4 ]' in block, "run.sh cannot tell a question from a crash"
-    assert "hand_to human" in block, "the question never reaches the board"
+    assert "hand_to techlead" in block, (
+        "a worker question must reach the tech lead before it reaches a person — "
+        "the chain is worker -> tech lead -> product -> human, and handing "
+        "straight to the human put all 46 questions of one story on the owner's "
+        "board while the tech lead was answering them anyway"
+    )
     assert "tests/acceptance/" in block, (
         "a disputed acceptance test is sent to a person, who may not edit it either"
     )

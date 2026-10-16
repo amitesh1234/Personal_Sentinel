@@ -173,8 +173,20 @@ $(grep -E '^\[(DEFECT|READY|SCOPE)' "$REVIEW" | tail -4)"
       [ "$rc" -eq 0 ] || { echo "$ID: QA did not settle it"; exit 1; }
       exit 0
     fi
-    hand_to human "$cycle" "the worker raised a question"
-    echo "$ID: the worker raised a question — yours to answer"; exit 0
+    # To the TECH LEAD, not straight to a person. The chain is worker -> tech
+    # lead -> product -> human, and this handed to the human the instant the
+    # worker stopped — then the spec lane asked the tech lead anyway. So every
+    # question reached a person in parallel with reaching the agent whose job
+    # it was. Measured across one story: 46 questions raised, all 46 on the
+    # human's board, every one of them also sent to the tech lead. The hop
+    # existed and was never allowed to do its work first.
+    #
+    # A person still gets it, by the route the constitution defines: the tech
+    # lead escalates to product, product escalates to a human, and a
+    # requirement question terminates there. What changes is that it arrives
+    # after the two agents with more context have tried, not before.
+    hand_to techlead "$cycle" "the worker raised a question"
+    echo "$ID: the worker raised a question — the tech lead has it"; exit 0
   fi
   if [ "$_rc" -ne 0 ]; then
     # ralph.sh has already notified on whichever path it took, and every one

@@ -51,8 +51,21 @@ echo "    $STORIES story/ies · $TASKS task(s) · $MERGED merged · $COMMITS com
 
 # A running agent mid-write would be archived half-done, and the dispatchers
 # would keep sweeping a directory being deleted underneath them.
-BUSY="$(pgrep -af "ralph\.sh|qa\.sh|product\.sh|qa-lead\.sh|techlead\.sh" 2>/dev/null \
-        | grep -v 'grep' || true)"
+# Scoped to THIS project. pgrep is system-wide, so the bare form refused to
+# archive a dead throwaway because a different project's worker was mid-build —
+# and would refuse for as long as the factory had any work at all. An agent
+# stands either in the project or in its worktree, so both are checked by
+# resolving each candidate's cwd.
+BUSY=""
+for _pid in $(pgrep -f "ralph\.sh|qa\.sh|product\.sh|qa-lead\.sh|techlead\.sh" 2>/dev/null); do
+  _cwd="$(readlink -f "/proc/$_pid/cwd" 2>/dev/null)" || continue
+  case "$_cwd/" in
+    "$P"/*|"${WORKTREE_ROOT:-/home/delivery/worktrees}/$ID"/*)
+      BUSY="$BUSY$(ps -o pid=,args= -p "$_pid" 2>/dev/null)
+" ;;
+  esac
+done
+BUSY="${BUSY%$'\n'}"
 if [ -n "$BUSY" ]; then
   echo "  an agent is running:" >&2
   printf '    %s\n' "$BUSY" >&2
