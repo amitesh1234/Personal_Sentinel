@@ -290,11 +290,21 @@ if [ "$MODE" = "--answer" ]; then
   CYC=$(grep -cE '^[[:space:]]*\[(ANSWERED|ESCALATE:product)\]' "$AJOURNAL" 2>/dev/null | head -1)
   CYC="${CYC:-0}"
   if [ "$CYC" -ge "${MAX_REVIEW_CYCLES:-3}" ]; then
-    arecord "$(printf '[ASK] %s has raised %s question(s) the tech lead has already ruled on — decide this one' \
+    # UP, not out. The chain is worker -> tech lead -> product -> human, and
+    # this wrote [ASK], which ends at a person — so the one hop with more
+    # context than the tech lead was skipped at exactly the moment the tech
+    # lead admitted it could not settle the thing. Product hardened the ask
+    # with the owner and holds the reasoning behind every requirement; if the
+    # answer exists anywhere short of asking, it is there.
+    #
+    # Product escalates to a human itself when it cannot settle it either, so
+    # nothing is trapped: this lengthens the chain by one rung, it does not
+    # close the exit.
+    arecord "$(printf '[ESCALATE:product] %s has raised %s question(s) the tech lead has ruled on and it is still asking — product owns the requirement' \
       "$NUM" "$CYC")"
-    ./lib/notify.sh "techlead-$NUM" waiting "$NUM: $CYC questions already ruled on — needs you" \
+    ./lib/notify.sh "techlead-$NUM" waiting "$NUM: $CYC questions ruled on — up to product" \
       2>/dev/null || true
-    echo "$NUM: question cap reached"; exit 4
+    echo "$NUM: question cap reached — up to product"; exit 4
   fi
 
   # The diff so far, which may not exist: a worker often asks before it has
