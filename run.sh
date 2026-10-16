@@ -154,6 +154,25 @@ $(grep -E '^\[(DEFECT|READY|SCOPE)' "$REVIEW" | tail -4)"
     # The worker raised a [CLARIFY]. Not a failure — it is the one thing
     # this factory exists to make an agent do. It goes on the board the way
     # QA's [SCOPE] does, rather than dying in a log nobody opens.
+    # But not every [CLARIFY] is a question for a person. ralph.sh tells the
+    # worker, in as many words, that when an acceptance test contradicts a
+    # decision the human already made it must "stop with a [CLARIFY] in
+    # STATUS.md naming the test and the decision it contradicts, SO QA CAN
+    # CHANGE IT". QA is the only party allowed to — tests/acceptance/ is
+    # qa-owned and the worker may not touch it. Yet nothing routed that
+    # anywhere near QA; it went to a person, who can only relay it. One task
+    # asked the same thing thirteen times because what it needed was an edit
+    # nobody with the rights was ever asked to make.
+    #
+    # So a [CLARIFY] naming a qa-owned path goes to QA. Anything else is a
+    # real question and still ends where the constitution puts it.
+    if grep -A 6 -E "$SIGNAL_CLARIFY_RE" STATUS.md 2>/dev/null | grep -q 'tests/acceptance/'; then
+      hand_to qa "$cycle" "the worker says an acceptance test contradicts a decision"
+      echo "$ID: an acceptance test is disputed — QA owns that file"
+      ./qa.sh "$ID"; rc=$?
+      [ "$rc" -eq 0 ] || { echo "$ID: QA did not settle it"; exit 1; }
+      exit 0
+    fi
     hand_to human "$cycle" "the worker raised a question"
     echo "$ID: the worker raised a question — yours to answer"; exit 0
   fi

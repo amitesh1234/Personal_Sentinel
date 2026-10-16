@@ -1343,11 +1343,22 @@ def test_a_worker_question_is_journalled_not_only_notified() -> None:
 
 
 def test_run_sh_treats_a_worker_question_as_a_handoff_not_a_failure() -> None:
+    """And routes it to whoever can actually settle it.
+
+    The slice used to end at the first `hand_to qa`, which assumed the only one
+    was QA's verify hand-off further down. There are two now: a [CLARIFY] that
+    names a qa-owned acceptance test goes to QA, because ralph.sh tells the
+    worker to raise one precisely so QA can change a test the worker may not
+    touch. Everything else still ends at a person.
+    """
     from_ = (REPO / "run.sh").read_text(encoding="utf-8")
     block = from_[from_.index('./ralph.sh "$ID" $RESUME_ARG; _rc=$?'):]
-    block = block[: block.index("hand_to qa")]
+    block = block[: block.index("hand_to qa \"$cycle\" \"verifying")]
     assert '[ "$_rc" -eq 4 ]' in block, "run.sh cannot tell a question from a crash"
     assert "hand_to human" in block, "the question never reaches the board"
+    assert "tests/acceptance/" in block, (
+        "a disputed acceptance test is sent to a person, who may not edit it either"
+    )
 
 
 def test_a_question_exit_code_means_the_same_thing_in_both_loops() -> None:
