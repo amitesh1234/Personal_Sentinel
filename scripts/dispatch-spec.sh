@@ -173,6 +173,34 @@ sweep_one() {                       # sweep_one <repo> -> 0 if it ran something
                  | tr -d '[:blank:]' | tail -1)"
     fi
 
+    # How many times has the tech lead sent this up? The marker below is
+    # keyed to THIS count, not to the question count, so each new escalation
+    # buys exactly one product run and a re-ask does not buy another.
+    esc=0
+    if [ -f "$tl" ]; then
+      esc=$(grep -cE '^[[:space:]]*\[ESCALATE:product\]' "$tl" | head -1)
+      esc="${esc:-0}"
+    fi
+
+    # An escalation already issued outranks a backlog of unanswered questions,
+    # and this ordering is the whole reason the product rung had never run.
+    #
+    # `ruled < asked` used to be tested first. The worker asks faster than the
+    # tech lead rules -- 0015 reached asked=157, ruled=126 -- so that was
+    # permanently true, this always went to the tech lead, and once the marker
+    # for the current count was spent it `continue`d instead. The case below,
+    # the only route to product, was unreachable. 123 [ESCALATE:product]
+    # verdicts were recorded for one task and product was never once asked.
+    #
+    # Once the tech lead has said "this is product's to decide", asking the
+    # tech lead again is exactly the loop that produced those 123 verdicts.
+    if [ "$verdict" = '[ESCALATE:product]' ]; then
+      tried "$repo" q "$num-esc$esc" && continue
+      log "$num: the tech lead sent it up — product is looking at the question"
+      ( cd "$repo" && ./product.sh "$num" --answer "$num" ) 2>&1 | sed "s/^/  [product $num] /"
+      return 0
+    fi
+
     if [ "$ruled" -lt "$asked" ]; then
       tried "$repo" q "$num-ask$asked" && continue
       log "$num: the tech lead is looking at the question"
@@ -180,17 +208,10 @@ sweep_one() {                       # sweep_one <repo> -> 0 if it ran something
       return 0
     fi
 
-    case "$verdict" in
-      '[ESCALATE:product]')
-        tried "$repo" q "$num-esc$asked" && continue
-        log "$num: the tech lead sent it up — product is looking at the question"
-        ( cd "$repo" && ./product.sh "$num" --answer "$num" ) 2>&1 | sed "s/^/  [product $num] /"
-        return 0 ;;
-      # [ANSWERED]: the worker has its answer in answers/CARD-<num>.md and
-      # nothing is owed here. The thread still reads [CLARIFY] until the worker
-      # resumes and clears it, which is the worker's job and not this loop's.
-      *) continue ;;
-    esac
+    # [ANSWERED]: the worker has its answer in answers/CARD-<num>.md and
+    # nothing is owed here. The thread still reads [CLARIFY] until the worker
+    # resumes and clears it, which is the worker's job and not this loop's.
+    continue
   done
 
   # 4. a story the QA lead refused, which product has not yet answered

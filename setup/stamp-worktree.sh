@@ -87,6 +87,35 @@ fi
 
 if [ -d "$WT" ]; then
   echo "  ok   worktree already at $WT"
+  # Then catch the branch up with the story, not just its machine.
+  #
+  # Gate 8's base is the story TIP (scripts/lib.sh), so a branch cut at an
+  # older commit goes red the moment siblings land: every file the story
+  # gained since reads as a path this task "modified but does not own".
+  # 0008 is 41 commits behind and fails gate 8 listing acceptance tests and
+  # task briefs it never went near.
+  #
+  # The human ruled on this in answers/CARD-0008.md -- catching the branch
+  # up is the merge step's job, not the worker's, so leave the flagged paths
+  # alone and hand the card on. The worker obeyed and stopped; nothing then
+  # caught the branch up, so it stalled and was never handed on. This is the
+  # half of that decision nobody implemented.
+  #
+  # A MERGE, never a reset: the task's own commits have to survive. On a
+  # conflict the branch is left exactly as it was -- a conflict is a real
+  # decision and not one to take unattended -- and the machine refresh below
+  # still runs so at least the routing is current.
+  if [ "$STORY_WAS" != none ] \
+     && ! git -C "$WT" merge-base --is-ancestor "$PARENT" HEAD 2>/dev/null; then
+    _behind=$(git -C "$WT" rev-list --count "HEAD..$PARENT" 2>/dev/null || echo 0)
+    if git -C "$WT" merge --no-edit --no-ff \
+         -m "$ID: catch up with $PARENT ($_behind commit(s))" "$PARENT" >/dev/null 2>&1; then
+      echo "  ok   caught $BRANCH up with $PARENT ($_behind commit(s))"
+    else
+      git -C "$WT" merge --abort >/dev/null 2>&1 || true
+      echo "  warn $BRANCH is $_behind behind $PARENT and the catch-up conflicts — left alone"
+    fi
+  fi
   # A worktree is a checkout, so the machine a task RUNS is the machine that
   # was committed when its branch was cut -- dispatch.sh invokes
   # `( cd "$wt" && ./run.sh )`. An in-flight task therefore keeps executing
