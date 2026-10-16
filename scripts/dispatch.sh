@@ -303,6 +303,30 @@ start_task() {                      # start_task <project-dir> <num>
   reqs="$(reqs_for "$repo" "$num")" || { log "$num: no task brief — skipping"; return 1; }
   [ -n "$reqs" ] || { log "$num: claims no requirement — skipping"; return 1; }
 
+  # How many times may one task be started over? Every other cap here bounds
+  # what happens INSIDE a task -- rounds per loop, review cycles, questions
+  # per tech lead -- and nothing bounded this. Task 0015 ran the pair loop
+  # 1319 times: a task that could not progress spun at about a cycle a minute,
+  # indefinitely, burning quota while looking exactly like work in progress.
+  #
+  # Kept on disk beside the project rather than in memory, so bouncing the
+  # dispatcher does not silently reset it. A cap the operator resets by
+  # accident is not a cap.
+  local _starts_f _starts
+  _starts_f="$repo/.dispatch-starts-$num"
+  _starts=$(cat "$_starts_f" 2>/dev/null || echo 0)
+  case "$_starts" in ''|*[!0-9]*) _starts=0 ;; esac
+  if [ "$_starts" -ge "${MAX_TASK_STARTS:-25}" ]; then
+    if [ ! -f "$repo/.dispatch-parked-$num" ]; then
+      : > "$repo/.dispatch-parked-$num" 2>/dev/null || true
+      log "$num: parked after $_starts starts with no verdict — it cannot progress unaided"
+      ( cd "$repo" && ./lib/notify.sh "$num" too-big \
+          "$num has been restarted $_starts times without reaching a verdict. It is stuck, not working." ) \
+        >/dev/null 2>&1 || true
+    fi
+    return 1
+  fi
+  printf '%s\n' "$((_starts + 1))" > "$_starts_f" 2>/dev/null || true
   log "$num: stamping a worktree (claims $reqs)"
   ( cd "$repo" && FACTORY_REPO="$repo" ./setup/stamp-worktree.sh "$num" "$reqs" ) >/dev/null || {
     log "$num: stamp failed"; return 1; }

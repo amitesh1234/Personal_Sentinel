@@ -331,7 +331,7 @@ MD
 # the worker's phase and the worker may not touch review/, so the task could
 # not go green by any route either agent had. The first two real runs both
 # stopped there.
-[ -f .gitignore ] || printf '__pycache__/\n*.pyc\n.venv/\n.pytest_cache/\n.hardcap\nnode_modules/\nreview/\n' > .gitignore
+[ -f .gitignore ] || printf '__pycache__/\n*.pyc\n.venv/\n.pytest_cache/\n.hardcap\nnode_modules/\nreview/\n.dispatch-starts-*\n.dispatch-parked-*\n' > .gitignore
 
 # --- the first commit ---------------------------------------------------
 # `git init -b main` does NOT create main — a branch with no commits on it is
