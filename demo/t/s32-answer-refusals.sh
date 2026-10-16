@@ -102,9 +102,16 @@ P=$(mkproj); brief "$P"
 printf '[CLARIFY:P1:REQ-001] x\n' > "$P/review/0007.md"
 printf '[ANSWERED] a\n[ESCALATE:product] b\n[ANSWERED] c\n' > "$P/review/techlead-answer-0007.md"
 answer "$P" 0007
-is "R8  three rulings on one task escalate to a human" "$RC" "4"
-is "R8b ...and the journal says a human must decide" \
-   "$(grep -c '^\[ASK\]' "$P/review/techlead-answer-0007.md")" "1"
+# Up, not out. The owner's rule: worker -> tech lead -> product -> human, and
+# a tech lead that has ruled three times and is still being asked has not
+# earned the right to end the chain — it has earned the right to hand it to
+# the one party with more context than itself. Product escalates to a person
+# on its own cap, so the exit is reached last rather than closed.
+is "R8  three rulings on one task escalate off the tech lead" "$RC" "4"
+is "R8b ...to product, which holds the reasoning behind the requirement" \
+   "$(grep -c '^\[ESCALATE:product\]' "$P/review/techlead-answer-0007.md")" "2"
+is "R8b2 ...and not straight to a person" \
+   "$(grep -c '^\[ASK\]' "$P/review/techlead-answer-0007.md")" "0"
 is "R8c ...with no model call"                   "$(tripped "$P")" "no"
 
 # --- and the path that DOES spend a call -------------------------------
