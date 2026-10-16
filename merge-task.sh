@@ -108,8 +108,31 @@ cleanup() { git worktree remove --force "$WT" >/dev/null 2>&1 || true; }
 trap cleanup EXIT
 
 cd "$WT"
-git -c user.name=techlead -c user.email=techlead@factory \
-    merge --no-ff "$BRANCH" -m "Merge CARD-$NUM: $(sed -n 's/^title: *//p' "$ROOT/$BRIEF" | head -1)"
+if ! git -c user.name=techlead -c user.email=techlead@factory \
+     merge --no-ff "$BRANCH" -m "Merge CARD-$NUM: $(sed -n 's/^title: *//p' "$ROOT/$BRIEF" | head -1)"; then
+  # logs/tasks/index.md is DERIVED — check-handover.sh --emit-index rebuilds it
+  # from the task logs, and gate 10's H15 checks it against exactly that
+  # regeneration. Every task appends its own line, so any two tasks that run
+  # before either merges conflict there, every time. A derived file must never
+  # be able to block a merge: there is nothing to decide, only something to
+  # recompute. The first pair of tasks landed in the same hour hit it.
+  #
+  # Anything else conflicting IS a real disagreement about the work, and stays
+  # a refusal.
+  conflicts="$(git diff --name-only --diff-filter=U)"
+  if [ "$conflicts" = "logs/tasks/index.md" ]; then
+    echo "  the only conflict is the derived task index — regenerating it"
+    "$ROOT/scripts/check-handover.sh" --emit-index > logs/tasks/index.md
+    git add logs/tasks/index.md
+    git -c user.name=techlead -c user.email=techlead@factory \
+        commit -q --no-edit
+  else
+    echo "FAIL: CARD-$NUM does not merge cleanly into $PARENT:" >&2
+    printf '  %s\n' $conflicts >&2
+    git merge --abort 2>/dev/null || true
+    exit 1
+  fi
+fi
 
 # The stamp. Derived state cannot see a merge — the branch still exists and
 # every file is unchanged — so this is a DECISION and is stored, like the
