@@ -188,7 +188,10 @@ $(grep -E '^\[(DEFECT|READY|SCOPE)' "$REVIEW" | tail -4)"
     if grep -A 6 -E "$SIGNAL_CLARIFY_RE" "$_wst" 2>/dev/null | grep -q 'tests/acceptance/'; then
       hand_to qa "$cycle" "the worker says an acceptance test contradicts a decision"
       echo "$ID: an acceptance test is disputed — QA owns that file"
-      ./qa.sh "$ID"; rc=$?
+      # Say why QA is being called. The red gate is in QA's own file, so the
+      # baseline in qa.sh must not turn away the one party allowed to fix it.
+      # Stated by the caller; never inferred inside qa.sh.
+      QA_DISPUTED_TEST=1 ./qa.sh "$ID"; rc=$?
       [ "$rc" -eq 0 ] || { echo "$ID: QA did not settle it"; exit 1; }
       exit 0
     fi

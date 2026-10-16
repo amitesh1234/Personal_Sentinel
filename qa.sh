@@ -105,9 +105,26 @@ fi
 #
 # The full oracle still runs, in run.sh, after the verdict — which is the
 # point at which every gate can actually be satisfied.
+# ...with one exception, and the CALLER states it rather than this
+# function guessing. run.sh routes a [CLARIFY] naming a tests/acceptance/
+# file to QA, because that directory is qa-owned and the worker may not
+# touch it. When the red gate IS that file, this baseline turns away the
+# only party allowed to fix it -- the same deadlock described above,
+# entered from the other side. 0015 hit it exactly: route fired, QA
+# summoned, QA refused, rc=1, worker sent back to ask a 26th time.
+#
+# Nothing is weakened. This baseline only decides whether work is worth
+# reviewing. The FULL oracle still runs in run.sh after the verdict and
+# is still the only thing that decides whether anything merges.
 if ! FACTORY_PHASE=worker ./checks.sh >>"$LOG" 2>&1; then
-  echo "$ID: the worker's own gates are red — not ready for review" >&2
-  exit 2
+  if [ "${QA_DISPUTED_TEST:-0}" = "1" ]; then
+    printf '[ASSIGN] qa-exec cycle=%s :: the red gate is in a qa-owned file - reviewing anyway\n' \
+      "$cycles" >> "$REVIEW"
+    echo "$ID: gates are red inside a qa-owned file - QA owns it, proceeding"
+  else
+    echo "$ID: the worker's own gates are red — not ready for review" >&2
+    exit 2
+  fi
 fi
 
 echo "── review cycle $((cycles + 1))/$MAX_REVIEW_CYCLES for $ID ──"
