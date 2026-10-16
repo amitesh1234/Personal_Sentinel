@@ -233,15 +233,15 @@ requirement questions at a human, at every tier — so raising one the
 requirement already settles spends the single most expensive thing here on a
 question that had an answer.
 
-The test is not "is this ambiguous to me". It is "does the requirement decide
-it". If the requirement says the thing and you merely had to read further, that
+The test is not \"is this ambiguous to me\". It is \"does the requirement decide
+it\". If the requirement says the thing and you merely had to read further, that
 is not a [SCOPE]; implement what it says. If the requirement names a choice and
 then does not make it, quote the words that stop short, and raise it.
 
 One of these has already gone the wrong way: a card asked whether an accented
-letter should transliterate or be dropped, when its own REQ said "delete that
+letter should transliterate or be dropped, when its own REQ said \"delete that
 character without emitting a separator, so that the characters on either side
-of it join" — and the person who wrote it had struck transliteration by name,
+of it join\" — and the person who wrote it had struck transliteration by name,
 in the same file. The answer was two lines above the question.
 
 A [SCOPE] or a [DEFECT] that needs a human goes on a screen the person reading
