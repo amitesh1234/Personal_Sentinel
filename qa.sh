@@ -27,6 +27,18 @@ cd "$ROOT" || exit 1
 
 # The model this role runs on, from factory.conf. Empty -> omit --model and let
 # the account default stand, so a repo that never set it behaves as before.
+# How much of the review journal goes into the prompt.
+#
+# This used to be the whole file. Linux caps a SINGLE argv string at
+# MAX_ARG_STRLEN -- 128 KiB -- however large ARG_MAX is, and slugify's
+# review/0015.md reached 1,089,182 bytes during a restart loop. Every QA
+# invocation on that task died with "Argument list too long" before the model
+# was ever reached, and the broken quoting then spilled prompt prose into the
+# shell as commands. QA had never once run on that task.
+#
+# A bound, not a fix for the growth: the journal is still appended to, and the
+# full file is named in the prompt so a reviewer can read the rest.
+REVIEW_TAIL_LINES="${REVIEW_TAIL_LINES:-200}"
 MODEL_ARGS=(); [ -n "${WORKER_MODEL:-}" ] && MODEL_ARGS=(--model "$WORKER_MODEL")
 
 ID="${1:?usage: qa.sh <card-id>}"
@@ -207,7 +219,7 @@ your review that the quarantine line can be removed.
 
 The thread so far, which you cannot read from disk — it lives outside this
 worktree:
-$( [ -s "$REVIEW" ] && cat "$REVIEW" || echo "(this is the first review)" )
+$( [ -s "$REVIEW" ] && { printf '(the most recent %s lines of %s; the whole journal is on disk at that path)\n' "${REVIEW_TAIL_LINES:-200}" "$REVIEW"; tail -n "${REVIEW_TAIL_LINES:-200}" "$REVIEW"; } || echo "(this is the first review)" )
 
 Write your review to $DRAFT. That file, not the journal: the journal is outside
 this worktree and a write there will be refused. The loop appends your draft to

@@ -197,7 +197,28 @@ sweep_one() {                       # sweep_one <repo> -> 0 if it ran something
     if [ "$verdict" = '[ESCALATE:product]' ]; then
       tried "$repo" q "$num-esc$esc" && continue
       log "$num: the tech lead sent it up — product is looking at the question"
-      ( cd "$repo" && ./product.sh "$num" --answer "$num" ) 2>&1 | sed "s/^/  [product $num] /"
+      # product.sh takes a STORY SLUG, not a task number. This call passed
+      # "$num", so product was handed "0015" as the story it owns, found no
+      # such story, wrote a zero-byte log, produced no answer and printed
+      # nothing -- while the line above logged that product was looking at it.
+      # Every other product.sh call here passes "$slug"; only this one did not,
+      # and this is the path that had never once executed.
+      #
+      # tasks/<slug>/<num>-*.md is the authoritative mapping. If it cannot be
+      # resolved, say so and stop rather than inventing a story name: product
+      # being asked about a story that does not exist is exactly how this
+      # failed without a sound.
+      _pslug=""
+      for _b in "$repo"/tasks/*/"$num"-*.md; do
+        [ -f "$_b" ] || continue
+        _pslug="$(basename "$(dirname "$_b")")"
+        break
+      done
+      if [ -z "$_pslug" ]; then
+        log "$num: no task brief under tasks/*/ — cannot tell which story it belongs to, so product cannot be asked"
+        continue
+      fi
+      ( cd "$repo" && ./product.sh "$_pslug" --answer "$num" ) 2>&1 | sed "s/^/  [product $num] /"
       return 0
     fi
 
