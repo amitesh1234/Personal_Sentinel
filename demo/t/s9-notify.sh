@@ -146,4 +146,33 @@ fi
 eq "S9.8b no suppression directives" 0 \
    "$(cat "$ROOT/lib/notify.sh" "$0" | grep -cE 'shellcheck[[:space:]]+disable' || true)"
 
+# --- S9.9  only a reason with nobody above it reaches a person ---------
+# The chain is worker -> tech lead -> product -> human. A message is worth
+# a person's attention exactly when no agent is left to route it to. These
+# cases pin the two that qualify and a sample of those that do not, so the
+# channel cannot quietly become a firehose again -- the state it was in when
+# it carried 46 messages in one night and buried the few that mattered.
+#
+# `would send:` is asserted rather than the absence of output, because the
+# payload is still composed for every reason: the subject map (S9.2) and the
+# truncation (S9.3) are separate invariants and must keep working whether or
+# not this particular reason is routed onward.
+for r in waiting too-big; do
+  contains "S9.9a $r stops on a human" "would send: yes" "$(n 104 "$r" x)"
+done
+for r in clarify stalled failed timeout pr; do
+  contains "S9.9b $r stays on the board" "would send: no" "$(n 104 "$r" x)"
+done
+# Suppression skips the SEND, never the payload -- otherwise S9.2/S9.3 would
+# be passing on reasons nobody ever composes.
+contains "S9.9c a suppressed reason still composes its subject" \
+         "FAILED" "$(n 104 failed x)"
+contains "S9.9d a suppressed reason still truncates" \
+         "truncated: showing the last 30 lines of 200" "$(n 104 failed "$TMP/big")"
+# The escape hatch, for debugging the notifier itself.
+contains "S9.9e FACTORY_NOTIFY_ALL restores the firehose" "would send: yes" \
+  "$(FACTORY_NOTIFY_ALL=1 NOTIFY_ENV_FILE="$ENVF" DRY_RUN=1 "$NOTIFY" 104 failed x)"
+# And it is opt-in: unset must not behave as if set.
+contains "S9.9f the firehose is off by default" "would send: no" "$(n 104 failed x)"
+
 summary

@@ -60,39 +60,36 @@ esac
 #  Who is the assignee?
 #
 #  Every reason above is a true statement about the factory, and for a while
-#  every one of them was sent. The result was that the owner got 46 messages
-#  in a night, of which the number that genuinely needed a person was small
-#  enough to count on one hand -- and those were indistinguishable from the
-#  rest. A channel that reports everything reports nothing: the signal the
-#  notifier exists to carry was buried by the noise it also carried.
+#  every one of them was sent. The owner got 46 messages in a night, of which
+#  the number that genuinely needed a person was small enough to count on one
+#  hand -- and those were indistinguishable from the rest. A channel that
+#  reports everything reports nothing.
 #
-#  So the gate is not "is this important". Importance is a judgement and it
-#  drifts. The gate is the question the board already asks: AFTER this event,
-#  whose desk is the work on? If the answer is a person, send. If the answer
-#  is an agent -- a tech lead who will rule on it, product who will answer it,
-#  a worker who will fix the red checks -- the factory has somewhere to route
-#  it and the owner does not need to be interrupted yet.
+#  The gate is not "is this important". Importance is a judgement and it
+#  drifts. It is the question the board already asks: AFTER this event, whose
+#  desk is the work on? A person: send. An agent -- a tech lead who will rule
+#  on it, product who will answer it, a worker who will fix the red checks --
+#  the factory has somewhere to route it and the owner is not interrupted.
 #
-#  The escalation chain is worker -> tech lead -> product -> human, and only
-#  the last rung terminates here:
+#  The chain is worker -> tech lead -> product -> human. Only the last rung
+#  terminates here:
 #    waiting  product asked and could not settle it. Nobody sits above product.
 #    too-big  a split that no agent is permitted to decide.
-#  Deliberately NOT sent: clarify / stalled / failed / timeout, each of which
-#  is some agent's next move, and pr, because the tech lead merges it (see
-#  MERGE_BY in factory.conf).
+#  Not sent: clarify / stalled / failed / timeout, each some agent's next move,
+#  and pr, because the tech lead merges it (MERGE_BY in factory.conf).
 #
-#  SUPPRESSED IS NOT LOST. Every one of these still lands in the task journal
-#  and on the board -- places you read on purpose, rather than being pulled
-#  out of your evening to read. FACTORY_NOTIFY_ALL=1 restores the firehose
-#  for debugging the notifier itself.
+#  SUPPRESSED IS NOT LOST -- all of it still lands in the journal and on the
+#  board. FACTORY_NOTIFY_ALL=1 restores the firehose for debugging this script.
+#
+#  This decides ONLY whether the network call happens. The payload is composed
+#  for every reason regardless: the subject map, the excerpt truncation and the
+#  refusal of an unknown reason are separate invariants, each with its own case
+#  in demo/t/s9-notify.sh, and gating before them silently voided all three.
 # ---------------------------------------------------------------------------
 case "${FACTORY_NOTIFY_ALL:-0}:$reason" in
-  1:*)                 : ;;   # the caller explicitly asked for everything
-  *:waiting|*:too-big) : ;;   # the chain ran out of agents -- it is yours
-  *)
-    printf 'notify: %s for %s stays on the board -- no human decision pending\n' \
-      "$reason" "$card" >&2
-    exit 0 ;;
+  1:*)                 human_bound=yes ;;  # caller asked for everything
+  *:waiting|*:too-big) human_bound=yes ;;  # the chain ran out of agents
+  *)                   human_bound=no  ;;
 esac
 
 # The path override is honoured ONLY in dry-run. ralph.sh runs as `delivery`
@@ -157,6 +154,11 @@ fi
 
 if [ "${DRY_RUN:-0}" = "1" ]; then
   step "notify · DRY_RUN · no network call"
+  if [ "$human_bound" = yes ]; then
+    step "would send: yes — $reason stops on a human"
+  else
+    step "would send: no — $reason stays on the board"
+  fi
   printf 'chat_id=%s\nparse_mode=MarkdownV2\ntext:\n' "$chat"
   cat "$tmp/text"
   exit 0
@@ -165,6 +167,12 @@ fi
 # The token goes in the URL path, so it is fed through a 0600 curl config file
 # rather than argv — otherwise every `ps` on the box reads the secret.
 printf 'url = "https://api.telegram.org/bot%s/sendMessage"\n' "$token" > "$tmp/rc"
+if [ "$human_bound" != yes ]; then
+  printf 'notify: %s for %s stays on the board — no human decision pending\n' \
+    "$reason" "$card" >&2
+  exit 0
+fi
+
 if ! curl -sS --connect-timeout 5 --max-time 15 --config "$tmp/rc" \
      --data-urlencode "chat_id=$chat" \
      --data-urlencode "parse_mode=MarkdownV2" \
