@@ -56,6 +56,45 @@ case "$reason" in
   *) fail "notify: unknown reason '$reason' (clarify stalled failed timeout too-big pr waiting ready)" ;;
 esac
 
+# ---------------------------------------------------------------------------
+#  Who is the assignee?
+#
+#  Every reason above is a true statement about the factory, and for a while
+#  every one of them was sent. The result was that the owner got 46 messages
+#  in a night, of which the number that genuinely needed a person was small
+#  enough to count on one hand -- and those were indistinguishable from the
+#  rest. A channel that reports everything reports nothing: the signal the
+#  notifier exists to carry was buried by the noise it also carried.
+#
+#  So the gate is not "is this important". Importance is a judgement and it
+#  drifts. The gate is the question the board already asks: AFTER this event,
+#  whose desk is the work on? If the answer is a person, send. If the answer
+#  is an agent -- a tech lead who will rule on it, product who will answer it,
+#  a worker who will fix the red checks -- the factory has somewhere to route
+#  it and the owner does not need to be interrupted yet.
+#
+#  The escalation chain is worker -> tech lead -> product -> human, and only
+#  the last rung terminates here:
+#    waiting  product asked and could not settle it. Nobody sits above product.
+#    too-big  a split that no agent is permitted to decide.
+#  Deliberately NOT sent: clarify / stalled / failed / timeout, each of which
+#  is some agent's next move, and pr, because the tech lead merges it (see
+#  MERGE_BY in factory.conf).
+#
+#  SUPPRESSED IS NOT LOST. Every one of these still lands in the task journal
+#  and on the board -- places you read on purpose, rather than being pulled
+#  out of your evening to read. FACTORY_NOTIFY_ALL=1 restores the firehose
+#  for debugging the notifier itself.
+# ---------------------------------------------------------------------------
+case "${FACTORY_NOTIFY_ALL:-0}:$reason" in
+  1:*)                 : ;;   # the caller explicitly asked for everything
+  *:waiting|*:too-big) : ;;   # the chain ran out of agents -- it is yours
+  *)
+    printf 'notify: %s for %s stays on the board -- no human decision pending\n' \
+      "$reason" "$card" >&2
+    exit 0 ;;
+esac
+
 # The path override is honoured ONLY in dry-run. ralph.sh runs as `delivery`
 # and invokes this script, so on a real send an env var would let the agent
 # redirect the notifier at a config it controls. Same reasoning as the oracle

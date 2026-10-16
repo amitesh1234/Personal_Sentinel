@@ -166,7 +166,23 @@ $(grep -E '^\[(DEFECT|READY|SCOPE)' "$REVIEW" | tail -4)"
     #
     # So a [CLARIFY] naming a qa-owned path goes to QA. Anything else is a
     # real question and still ends where the constitution puts it.
-    if grep -A 6 -E "$SIGNAL_CLARIFY_RE" STATUS.md 2>/dev/null | grep -q 'tests/acceptance/'; then
+    # WHOSE StatusMd? run.sh stands in the project root. The worker stands
+    # in its WORKTREE, and that is the only place it writes STATUS.md. The
+    # bare name here therefore read the root's committed copy, which never
+    # carries the worker's live [CLARIFY] -- so this route could not fire,
+    # not once, and every disputed acceptance test fell through to the tech
+    # lead instead of to the one party allowed to edit the file.
+    #
+    # That is the whole question loop. Task 0015 was ruled on three times,
+    # each ruling saying in plain words "hand it back to QA, do not raise
+    # this again", and nothing ever handed it to QA -- because the branch
+    # that would have was reading a file the worker does not write.
+    _wst=$(git worktree list --porcelain 2>/dev/null |
+           awk -v b="branch refs/heads/feature/CARD-$ID" \
+               '/^worktree /{w=$2} $0==b{print w; exit}')
+    [ -n "$_wst" ] || _wst="${WORKTREE_ROOT:-/home/delivery/worktrees}/$(basename "$PWD")/$ID"
+    if [ -r "$_wst/STATUS.md" ]; then _wst="$_wst/STATUS.md"; else _wst=STATUS.md; fi
+    if grep -A 6 -E "$SIGNAL_CLARIFY_RE" "$_wst" 2>/dev/null | grep -q 'tests/acceptance/'; then
       hand_to qa "$cycle" "the worker says an acceptance test contradicts a decision"
       echo "$ID: an acceptance test is disputed — QA owns that file"
       ./qa.sh "$ID"; rc=$?
