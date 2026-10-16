@@ -50,4 +50,44 @@ title: right
 MD
 eq "S1.13 fm does not match a longer key with the same prefix" "right" "$(fm "$TMP/pfx.md" title)"
 
+# --- S1.14  stamp_log_merged: the record that a task landed -------------
+# merge-task.sh has no suite of its own, and the stamp it writes is what
+# merge-story.sh reads to decide whether a story's tasks finished. The old
+# implementation was `sed 's/^status: .*/status: merged/'`, which only
+# rewrites a line that already exists -- so on every worker-written log,
+# which has no `status:` key at all, it matched nothing, changed nothing,
+# and the caller printed success. Thirteen tasks landed in slugify's story
+# branch reading unmerged and the story could never be merged.
+S9T="$TMP/s19"; mkdir -p "$S9T"
+
+# (a) the key is present: it is replaced, whatever it said before.
+printf -- '---\ntype: Handover\ncard: "0001"\nstatus: in-progress\n---\n\nbody\n' \
+  > "$S9T/a.md"
+stamp_log_merged "$S9T/a.md"
+eq "S1.14a an existing status: is replaced" 1 \
+   "$(grep -c '^status: merged$' "$S9T/a.md")"
+eq "S1.14a2 and the old value is gone"      0 \
+   "$(grep -c '^status: in-progress$' "$S9T/a.md" || true)"
+
+# (b) THE CASE THAT WAS BROKEN: no key at all, as every worker log has.
+printf -- '---\ntype: Handover\ncard: "0002"\ncommits: []\n---\n\n## What changed\nbody\n' \
+  > "$S9T/b.md"
+stamp_log_merged "$S9T/b.md"
+eq "S1.14b a missing status: is inserted" 1 \
+   "$(grep -c '^status: merged$' "$S9T/b.md")"
+# In the FRONT MATTER, not appended to the body where no parser would look.
+eq "S1.14b2 and it lands inside the front matter" 1 \
+   "$(awk 'BEGIN{d=0} /^---$/{d++; next} d==1 && /^status: merged$/{n++} END{print n+0}' "$S9T/b.md")"
+eq "S1.14b3 the body survives" 1 "$(grep -c '^## What changed$' "$S9T/b.md")"
+
+# (c) it refuses rather than reporting a stamp it did not write.
+stamp_log_merged "$S9T/does-not-exist.md" 2>/dev/null \
+  && no "S1.14c a missing log is refused" \
+  || ok "S1.14c a missing log is refused"
+
+# (d) idempotent: stamping twice leaves exactly one key.
+stamp_log_merged "$S9T/b.md"
+eq "S1.14d stamping twice leaves one status: line" 1 \
+   "$(grep -c '^status: ' "$S9T/b.md")"
+
 summary

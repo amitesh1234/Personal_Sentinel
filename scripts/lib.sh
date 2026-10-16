@@ -196,5 +196,39 @@ trim_status() {   # trim_status <file>
 # start, the lint expected "- [ASSUME...]" — so a correctly-formatted
 # assumption blocked the round it was supposed to merely annotate.
 # Both spellings are accepted; the bullet form is what the template shows.
+# stamp_log_merged <task-log> — record that a task's log has landed.
+#
+# Replaces the `status:` key when the log has one, inserts it into the YAML
+# front matter when it does not, and FAILS when neither worked.
+#
+# merge-task.sh used to do this with `sed 's/^status: .*/status: merged/'`,
+# which only rewrites a line that already exists. The worker's handover front
+# matter does not emit `status:` -- only the scaffolded baseline log does -- so
+# on every real task the substitution matched nothing, changed nothing, and the
+# caller printed "stamped ... status: merged" regardless. merge-story.sh reads
+# that key, found none, and refused a story whose every task had landed.
+#
+# Hence the final grep: a stamp that can silently do nothing is the defect, so
+# this one reports failure instead of success.
+stamp_log_merged() {
+  local log="${1:-}"
+  [ -n "$log" ] || { echo "stamp_log_merged: no log given" >&2; return 2; }
+  [ -f "$log" ] || { echo "stamp_log_merged: no such log: $log" >&2; return 2; }
+
+  if grep -q '^status: ' "$log"; then
+    sed -i 's/^status: .*/status: merged/' "$log"
+  else
+    # Before the CLOSING `---` of the first block, so the key lands in the
+    # front matter and not in the body where no parser would look for it.
+    awk 'BEGIN{d=0} /^---$/{d++; if(d==2){print "status: merged"}} {print}' \
+      "$log" > "$log.stamp" && mv "$log.stamp" "$log"
+  fi
+
+  grep -q '^status: merged$' "$log" || {
+    echo "stamp_log_merged: could not stamp status: merged into $log" >&2
+    return 1
+  }
+}
+
 export SIGNAL_CLARIFY_RE='^-?[[:space:]]*\[CLARIFY:'
 export SIGNAL_ASSUME_RE='^-?[[:space:]]*\[ASSUME:'

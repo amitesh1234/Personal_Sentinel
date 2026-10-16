@@ -148,29 +148,10 @@ if [ -z "${LOG:-}" ]; then
   exit 1
 fi
 if [ -f "$LOG" ]; then
-  # Replace the key, or insert it when the log never had one. sed's s///
-  # only rewrites a line that exists, and the worker's handover front matter
-  # does not emit `status:` -- only the scaffolded baseline log does. So this
-  # matched nothing, changed nothing, and printed its success line regardless.
-  # Fourteen tasks landed in slugify's story branch still reading unmerged,
-  # which made merge-story.sh refuse the story forever: that step was not
-  # untried, it was unreachable.
-  #
-  # The key belongs in the YAML front matter, so an insert goes before the
-  # CLOSING `---` of the first block -- never appended to the body, where no
-  # parser would think to look for it.
-  if grep -q '^status: ' "$LOG"; then
-    sed -i 's/^status: .*/status: merged/' "$LOG"
-  else
-    awk 'BEGIN{d=0} /^---$/{d++; if(d==2){print "status: merged"}} {print}' \
-      "$LOG" > "$LOG.stamp" && mv "$LOG.stamp" "$LOG"
-  fi
-  # Assert it rather than trust it. A stamp that silently does nothing is the
-  # precise failure being fixed here, and it cost a story branch.
-  if ! grep -q '^status: merged$' "$LOG"; then
-    echo "FAIL: could not stamp status: merged into $LOG" >&2
-    exit 1
-  fi
+  # Record the landing. The function lives in scripts/lib.sh so it can be
+  # called by a test: this stamp silently matched nothing on every task
+  # before tonight, and merge-task.sh has no suite of its own to catch it.
+  stamp_log_merged "$LOG" || exit 1
   git add "$LOG"
   git -c user.name=techlead -c user.email=techlead@factory \
       commit -q -m "CARD-$NUM: mark the task log merged"
