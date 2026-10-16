@@ -14,7 +14,13 @@ is() {   # A && B || C is not if-then-else (SC2015), and this repo treats
 
 mkproj() {                    # mkproj <root-dir>  -> prints the project dir
   local R="$1" P="$1/proj"
-  mkdir -p "$P"/{review,spec,inbox,requirements,tasks,answers}
+  mkdir -p "$P"/{review,spec,inbox,requirements,tasks/s,answers}
+  # The brief every real task has. dispatch.sh refuses to start a task without
+  # one, and tasks/<slug>/<num>-*.md is how an escalation learns which story to
+  # ask product about. The old fixture omitted it because the old code passed
+  # the card number and never needed to know the story.
+  printf -- '---\nstory: s\nclaims: [REQ-001]\ncriteria: [c1a2b3c45678]\n---\nwork\n' \
+    > "$P/tasks/s/0007-a.md"
   printf 'MAX_REVIEW_CYCLES=3\n' > "$P/factory.conf"
   cat > "$P/techlead.sh" <<'SH'
 #!/usr/bin/env bash
@@ -23,6 +29,18 @@ echo "stub techlead: $*"
 SH
   cat > "$P/product.sh" <<'SH'
 #!/usr/bin/env bash
+# This stub enforces product.sh's REAL interface: $1 is a story slug.
+#
+# It used to record whatever it was handed and exit 0. That is why a call
+# passing a card number where the story goes passed these suites while being
+# incapable of doing anything against the real product.sh, which looks up a
+# story by that name, finds none, and writes nothing.
+case "$1" in
+  ''|*[!0-9]*) ;;   # contains a non-digit: a plausible story slug
+  *) printf 'product BAD-ARGS %s\n' "$*" >> called.log
+     printf 'stub product REFUSED: $1=%s is a card number, not a story slug\n' "$1" >&2
+     exit 2 ;;
+esac
 printf 'product %s\n' "$*" >> called.log
 echo "stub product: $*"
 SH
@@ -55,7 +73,7 @@ printf '[ASSIGN] techlead cycle=0 :: reading the question\n[ESCALATE:product] No
 out=$(run "$R")
 printf '%s\n' "$out" | sed 's/^/    | /'
 is "B1  an [ESCALATE:product] goes to product" \
-   "$(cat "$P/called.log")" "product 0007 --answer 0007"
+   "$(cat "$P/called.log")" "product s --answer 0007"
 
 # --- C. an answer goes to nobody -----------------------------------------
 R=$(mktemp -d); P=$(mkproj "$R")

@@ -30,6 +30,18 @@ mkproj() {
   printf '#!/usr/bin/env bash\nexit 0\n' > "$P/lib/notify.sh"; chmod +x "$P/lib/notify.sh"
   cat > "$P/product.sh" <<'SH'
 #!/usr/bin/env bash
+# This stub enforces product.sh's REAL interface: $1 is a story slug.
+#
+# It used to record whatever it was handed and exit 0. That is why a call
+# passing a card number where the story goes passed these suites while being
+# incapable of doing anything against the real product.sh, which looks up a
+# story by that name, finds none, and writes nothing.
+case "$1" in
+  ''|*[!0-9]*) ;;   # contains a non-digit: a plausible story slug
+  *) printf 'product BAD-ARGS %s\n' "$*" >> called.log
+     printf 'stub product REFUSED: $1=%s is a card number, not a story slug\n' "$1" >&2
+     exit 2 ;;
+esac
 printf 'product %s\n' "$*" >> called.log
 echo "stub product: $*"
 SH
@@ -71,7 +83,7 @@ out=$(sweep "$R" 'unused')
 printf '%s\n' "$out" | sed 's/^/    | /'
 has "C4  sweep 2 goes to product"         "$out" "the tech lead sent it up"
 is  "C4b ...with the arguments product.sh expects" "$(cat "$P/called.log")" \
-    "product 0007 --answer 0007"
+    "product s --answer 0007"
 out=$(sweep "$R" 'unused')
 is  "C5  sweep 3 does not call product twice" \
     "$(grep -c . "$P/called.log")" "1"
@@ -89,7 +101,7 @@ is  "C6b ...and writes no answer for the worker" \
     "$([ -f "$P/answers/CARD-0007.md" ] && echo exists || echo absent)" "absent"
 out=$(sweep "$R" 'unused')
 is  "C6c ...so the next sweep takes it to product" "$(cat "$P/called.log")" \
-    "product 0007 --answer 0007"
+    "product s --answer 0007"
 
 printf '\n  %s passed, %s failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]
