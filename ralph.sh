@@ -311,7 +311,7 @@ Fix exactly that, then continue with the task.
       if [ -n "$_ANSWER_FILE" ] && [ -s "$_ANSWER_FILE" ]; then
         ANSWERS="
       DECISIONS THE HUMAN HAS ALREADY MADE ON THIS TASK ($_ANSWER_FILE):
-      $(cat "$_ANSWER_FILE")
+      $(tail -n "${PROMPT_TAIL_LINES:-200}" "$_ANSWER_FILE")
       
       These outrank your own reading of the requirement. If an acceptance test
       asserts the opposite of one of them, do NOT implement the test and do NOT

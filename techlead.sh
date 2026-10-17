@@ -355,7 +355,8 @@ if [ "$MODE" = "--answer" ]; then
 JSON
 
   PRIOR="(nothing has been decided on this task yet)"
-  [ -f "$ANSWERFILE" ] && PRIOR="$(cat "$ANSWERFILE")"
+  # Bounded: this file gains an entry per ruling and ends up in argv.
+  [ -f "$ANSWERFILE" ] && PRIOR="$(tail -n "${PROMPT_TAIL_LINES:-200}" "$ANSWERFILE")"
 
   arecord "[ASSIGN] techlead cycle=$CYC :: the tech lead is reading the question on $NUM"
 
