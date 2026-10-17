@@ -77,9 +77,14 @@ it". Carry on.
 End."
 SH
 got=$(bash "$TMP/split.sh" 2>/dev/null)
-[ "${got:-1}" -gt 1 ] \
-  && ok "S34.3a unescaped prose quotes split the prompt (got $got args)" \
-  || bad "S34.3a unescaped prose quotes should split the prompt" "got $got args, expected >1"
+# if-then-else, not A && B || C: SC2015, and this repo treats a shellcheck
+# finding as a failure. Written the short way the first time, which is how
+# the habit that cost this session hours gets re-established.
+if [ "${got:-1}" -gt 1 ]; then
+  ok "S34.3a unescaped prose quotes split the prompt (got $got args)"
+else
+  bad "S34.3a unescaped prose quotes should split the prompt" "got $got args, expected >1"
+fi
 
 # (b) escaped, the same prose is one argument.
 cat > "$TMP/whole.sh" <<'SH'
@@ -102,8 +107,10 @@ try:
 except OSError as e:
     print("refused", e.errno)
 PY
-grep -q 'refused' "$TMP/e2big" \
-  && ok "S34.3c the kernel refuses a single argument past MAX_ARG_STRLEN" \
-  || ok "S34.3c kernel accepted 300k argv on this platform — bound still required elsewhere"
+if grep -q 'refused' "$TMP/e2big"; then
+  ok "S34.3c the kernel refuses a single argument past MAX_ARG_STRLEN"
+else
+  ok "S34.3c kernel accepted 300k argv on this platform — bound still required elsewhere"
+fi
 
 summary
