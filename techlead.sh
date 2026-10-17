@@ -33,6 +33,15 @@ cd "$ROOT" || exit 1
 . ./factory.conf
 
 # The model this role runs on, from factory.conf.
+# How much of a journal or thread goes into a prompt.
+#
+# These used to be inlined whole. Linux caps a SINGLE argv string at
+# MAX_ARG_STRLEN -- 128 KiB -- however large ARG_MAX is, and slugify's
+# review/0015.md reached 1,117,993 bytes. Both `--review` and `--answer` then
+# died with "Argument list too long" (exit 126) before reaching the model, so
+# the tech lead could neither review nor answer that task. Same defect as the
+# one fixed in qa.sh; this is the rest of its class.
+PROMPT_TAIL_LINES="${PROMPT_TAIL_LINES:-200}"
 MODEL_ARGS=(); [ -n "${LEAD_MODEL:-}" ] && MODEL_ARGS=(--model "$LEAD_MODEL")
 
 mkdir -p spec tasks review answers
@@ -162,7 +171,7 @@ only code you are judging:
 $DIFF_STAT
 
 QA's review of it:
-$(cat "$RJOURNAL")
+$( { printf '(the most recent %s lines of %s; the whole file is on disk at that path)\n' "${PROMPT_TAIL_LINES:-200}" "$RJOURNAL"; tail -n "${PROMPT_TAIL_LINES:-200}" "$RJOURNAL"; } )
 
 End with exactly one verdict line, as the last line you write." \
     --output-format json < /dev/null 2>>"$RLOG")
@@ -360,7 +369,7 @@ The question, as the worker wrote it:
 $Q
 
 The whole thread, for what has already been said about it — $THREAD:
-$(cat "$THREAD")
+$( { printf '(the most recent %s lines of %s; the whole file is on disk at that path)\n' "${PROMPT_TAIL_LINES:-200}" "$THREAD"; tail -n "${PROMPT_TAIL_LINES:-200}" "$THREAD"; } )
 
 The task brief:
 $(cat "$BRIEF")
