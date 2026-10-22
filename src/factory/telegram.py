@@ -1361,7 +1361,11 @@ class Bot:
         """
         found: list[dict[str, Any]] = []
         for entry in api.thread(repo, target):
-            if entry["kind"] not in ("CLARIFY", "SCOPE") or entry.get("settled"):
+            # api._DECIDES is the one definition of "waits for a person".
+            # This used to repeat it as a literal tuple and the two drifted:
+            # api gained ASK and this did not, so an escalated question existed,
+            # notified, and never appeared in /questions.
+            if entry["kind"] not in api._DECIDES or entry.get("settled"):
                 continue
             qid = str(entry.get("id") or "")
             if not qid:

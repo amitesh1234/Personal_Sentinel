@@ -1337,7 +1337,16 @@ _SIGNAL = re.compile(
 
 
 #: Kinds that stop and wait for a person. Nothing else in a thread does.
-_DECIDES = frozenset({"SCOPE", "CLARIFY"})
+#
+#: ASK belongs here even though it reads like a softer word than CLARIFY.
+#: Product writes [CLARIFY] while interrogating an ask and [ASK] once it has
+#: revised all it can and the rest needs a decision -- the SAME event, one rung
+#: later. With ASK missing, the notifier said "product has questions for you"
+#: and /questions said "nothing waiting", because `id`, `ask` and the
+#: settled-tracking below are all keyed off this set. Seen on llm-cost-tracker:
+#: 12 intake CLARIFYs listed and answered normally, then two escalated ASKs
+#: that arrived by Telegram and could be neither seen nor answered.
+_DECIDES = frozenset({"SCOPE", "CLARIFY", "ASK"})
 
 #: A sentence that hands the choice over. Matched to find where the evidence
 #: stops and the question starts — not to understand it.
@@ -1505,9 +1514,31 @@ def thread(repo: Path, card: str) -> list[dict[str, Any]]:
         # it reads as a second, unexplained thing to answer.
         if kind == "ASK":
             for prev in reversed(entries):
-                if prev["kind"] in _DECIDES:
+                # A verdict, never another ASK. With ASK in _DECIDES a second
+                # standalone question attached itself to the first and vanished
+                # from the list -- two questions were raised and one could be
+                # seen.
+                if prev["kind"] in _DECIDES and prev["kind"] != "ASK":
                     prev["ask"] = said_text
                     break
+            else:
+                # Nothing to attach to, so the [ASK] IS the question and must
+                # stand alone. QA always writes one after a verdict; product
+                # writes one with no verdict above it, when it has revised all
+                # it can and the remainder needs a decision. Falling through to
+                # `continue` discarded those entirely: the owner was told
+                # "product has questions for you" by Telegram and /questions
+                # answered "nothing waiting", with no way to see or answer them.
+                entries.append({
+                    "kind": kind,
+                    "meta": (m.group("meta") or "").strip(),
+                    "who": who.strip() or None,
+                    "text": said_text,
+                    "detail": "\n".join(pending).strip(),
+                    "ask": said_text,
+                    "id": question_id(said_text),
+                })
+                pending = []
             continue
         entries.append({
             "kind": kind,
