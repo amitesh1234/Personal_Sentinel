@@ -90,7 +90,21 @@ sweep_one() {                       # sweep_one <repo> -> 0 if it ran something
     # A run that failed did not happen. Keeping the marker means a rate limit,
     # a dropped connection or a restart stops that ask for good — silently,
     # because nothing is running and nothing is written down.
-    if [ "$rc" -ne 0 ]; then
+    # Exit 4 is NOT a failure: product asked its questions and is waiting on a
+    # person. Clearing the marker on 4 re-runs the interrogation on the next
+    # sweep, which re-asks and re-notifies -- the owner gets the same twelve
+    # questions every few minutes until they answer. Observed live on
+    # llm-cost-tracker the first time this path ever ran.
+    #
+    # The comment below is still right for a genuine failure, and that is the
+    # distinction that was missing: a crash did not happen and must be retried;
+    # a question DID happen and must not be asked twice.
+    if [ "$rc" -eq 4 ]; then
+      log "$slug: product is waiting on a human — the marker stays, so it will not re-ask"
+    elif [ "$rc" -ne 0 ]; then
+      # A run that failed did not happen. Keeping the marker means a rate limit,
+      # a dropped connection or a restart stops that ask for good — silently,
+      # because nothing is running and nothing is written down.
       log "$slug: interrogation exited $rc — it will be retried"
       rm -f "$repo/spec/.tried-harden-$slug"
     fi
@@ -336,6 +350,31 @@ sweep_one() {                       # sweep_one <repo> -> 0 if it ran something
   for f in "$repo"/requirements/*.md; do
     [ -f "$f" ] || continue
     slug="$(basename "$f" .md)"
+
+    # Scope what it depends on FIRST.
+    #
+    # This loop reads requirements/*.md in glob order, so which story gets
+    # judged is decided by the alphabet. On llm-cost-tracker that scoped the
+    # dependent story into seven ready-to-build tasks while the collector it
+    # checks itself against stayed at twelve requirements and no tasks --
+    # dispatching those would have produced workers inventing collector
+    # endpoints that passed their own acceptance tests.
+    #
+    # A dependency counts as scoped once it HAS task briefs: that is what a
+    # dependent story needs to be written against something real. The work
+    # lane still gates building on the dependency actually landing.
+    _deps="$(sed -n 's/^depends: *//p' "$f" | head -1 | tr -d '[]"' | tr ',' ' ')"
+    _wait=""
+    for _d in $_deps; do
+      [ -n "$_d" ] || continue
+      [ -f "$repo/requirements/$_d.md" ] || continue   # names nothing here
+      [ -n "$(ls -A "$repo/tasks/$_d" 2>/dev/null)" ] && continue
+      _wait="$_wait $_d"
+    done
+    if [ -n "$_wait" ]; then
+      tried "$repo" depwait "$slug" || log "$slug: waiting on$_wait to be scoped first"
+      continue
+    fi
     if [ -f "$repo/review/design-$slug.md" ] &&
        grep -qE '^[[:space:]]*\[READY\]' "$repo/review/design-$slug.md" 2>/dev/null; then
       continue
