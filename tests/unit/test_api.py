@@ -47,9 +47,57 @@ def test_nothing_is_invented_when_there_is_no_question() -> None:
 
 def test_only_the_kinds_that_wait_carry_an_ask() -> None:
     from factory.api import _DECIDES
-    assert _DECIDES == {"SCOPE", "CLARIFY"}
-    for noise in ("ASSIGN", "DEFECT", "READY", "ASSUME", "NOTE"):
+
+    # The invariant is which kinds WAIT FOR A PERSON, not a snapshot of the
+    # set. ASK joined them: product writes [CLARIFY] while interrogating an ask
+    # and [ASK] once it has revised all it can and the rest needs a decision --
+    # the same event, one rung later. While ASK was absent the notifier said
+    # "product has questions for you" and /questions said "nothing waiting",
+    # because `id`, `ask` and settled-tracking are all keyed off this set.
+    for waits in ("SCOPE", "CLARIFY", "ASK"):
+        assert waits in _DECIDES, f"{waits} stops and waits for a person"
+
+    # The half that actually guards something: a hand-off, a verdict or a note
+    # must never summon the owner.
+    for noise in ("ASSIGN", "DEFECT", "READY", "ASSUME", "NOTE", "APPROVE"):
         assert noise not in _DECIDES
+
+
+def test_an_orphan_ask_is_its_own_question(tmp_path: Path) -> None:
+    """QA writes [ASK] after a verdict, so it phrases that verdict. Product
+    writes one with no verdict above it, when it has revised all it can and the
+    rest needs a decision. That ASK IS the question: with nothing to attach to
+    it used to be discarded, so the owner was told by Telegram that product had
+    questions and the board answered that nothing was waiting."""
+    from factory.api import thread
+    (tmp_path / "review").mkdir()
+    (tmp_path / "review" / "product-a-story.md").write_text(
+        "[ASSIGN] spec cycle=0 :: product is writing the story\n"
+        "[ASK] Should the receiving half be built first?\n"
+        "[ASSIGN] human cycle=0 :: the rest needs you\n",
+        encoding="utf-8",
+    )
+    rows = [r for r in thread(tmp_path, "a-story") if r["kind"] == "ASK"]
+    assert len(rows) == 1, "an ASK with no verdict above it stands alone"
+    assert rows[0]["id"], "and carries an id, so it can be answered"
+    assert "receiving half" in rows[0]["ask"]
+
+
+def test_two_orphan_asks_stay_two_questions(tmp_path: Path) -> None:
+    """With ASK in _DECIDES, a second standalone question attached itself to
+    the first and vanished -- two raised, one visible. An ASK phrases a
+    verdict, never another ASK."""
+    from factory.api import thread
+    (tmp_path / "review").mkdir()
+    (tmp_path / "review" / "product-a-story.md").write_text(
+        "[ASK] First question?\n"
+        "[ASSIGN] spec cycle=1 :: product revised again\n"
+        "[ASK] Second, different question?\n",
+        encoding="utf-8",
+    )
+    rows = [r for r in thread(tmp_path, "a-story") if r["kind"] == "ASK"]
+    assert len(rows) == 2, "both questions are answerable"
+    assert rows[0]["id"] != rows[1]["id"], "and each has its own id"
 
 
 def test_qas_own_plain_question_beats_the_extraction(tmp_path: Path) -> None:

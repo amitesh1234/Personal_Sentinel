@@ -1,0 +1,1337 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The Second Key — board</title>
+<style>
+/* ------------------------------------------------------------------ tokens */
+:root{
+  color-scheme: dark;
+  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", Inter, system-ui, sans-serif;
+  --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+
+  --bg:        #0e1014;
+  --bg-sunk:   #0a0c0f;
+  --panel:     #15181e;
+  --panel-2:   #1b1f27;
+  --raise:     #212632;
+  --line:      rgba(255,255,255,.10);
+  --line-soft: rgba(255,255,255,.06);
+  --line-hard: rgba(255,255,255,.20);
+
+  --ink:       #e9edf4;
+  --ink-2:     #b6bfcd;
+  --muted:     #8b95a5;
+  --faint:     #6b7484;
+
+  /* one hue per bucket, each paired with its own glyph + word in the markup */
+  --done:      #41d992;
+  --flight:    #64a8ff;
+  --waiting:   #ffbe4d;
+  --pending:   #7c8798;
+  --accent:    #8ea9ff;
+  --danger:    #ff7b72;
+
+  --dept-product:  #c48cff;
+  --dept-tech:     #7fb6ff;
+  --dept-qa:       #ffad57;
+  --dept-delivery: #5fd4c6;
+
+  --r-lg: 14px; --r: 10px; --r-sm: 7px;
+  --shadow: 0 18px 46px rgba(0,0,0,.55);
+}
+*{box-sizing:border-box}
+html,body{overflow-x:hidden}
+body{
+  margin:0; background:var(--bg); color:var(--ink);
+  font-family:var(--font); font-size:14px; line-height:1.5;
+  -webkit-font-smoothing:antialiased;
+}
+button,input,select,textarea{font:inherit;color:inherit}
+:focus-visible{outline:2px solid var(--accent); outline-offset:2px; border-radius:4px}
+.num{font-variant-numeric:tabular-nums; font-feature-settings:"tnum" 1}
+.mono{font-family:var(--mono)}
+.vh{position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;
+    clip:rect(0 0 0 0);white-space:nowrap;border:0}
+
+/* ------------------------------------------------------------------ header */
+header{
+  position:sticky; top:0; z-index:30;
+  background:rgba(14,16,20,.86); backdrop-filter:saturate(170%) blur(14px);
+  border-bottom:1px solid var(--line);
+}
+.hdr{
+  max-width:1560px; margin:0 auto; padding:13px 24px;
+  display:flex; align-items:center; gap:18px; flex-wrap:wrap;
+}
+.brand{display:flex; flex-direction:column; min-width:0}
+.brand h1{margin:0; font-size:15px; font-weight:650; letter-spacing:-.01em; white-space:nowrap}
+.brand .tag{font-size:11px; color:var(--faint); letter-spacing:.04em; text-transform:uppercase}
+
+.proj{display:flex; align-items:center; gap:8px; min-width:0}
+.proj label{font-size:11px; color:var(--faint); text-transform:uppercase; letter-spacing:.06em}
+select.ctl, button.ctl, .ctl{
+  background:var(--panel-2); border:1px solid var(--line); color:var(--ink);
+  border-radius:var(--r-sm); padding:6px 10px; font-size:13px; cursor:pointer;
+  max-width:240px; text-overflow:ellipsis;
+}
+.ctl:hover{background:var(--raise); border-color:var(--line-hard)}
+.ctl[disabled]{opacity:.45; cursor:not-allowed}
+.ctl.ghost{background:transparent}
+.ctl.primary{background:var(--accent); color:#0b0e14; border-color:transparent; font-weight:600}
+.ctl.primary:hover{filter:brightness(1.08); background:var(--accent)}
+
+/* the one counter */
+.counter{
+  margin-left:auto; display:flex; align-items:center; gap:11px;
+  border:1px solid var(--line); border-radius:999px; padding:7px 15px 7px 13px;
+  background:var(--panel); cursor:pointer; text-align:left;
+}
+.counter:hover{border-color:var(--line-hard); background:var(--panel-2)}
+.counter .big{font-size:19px; font-weight:700; letter-spacing:-.02em; line-height:1}
+.counter .cap{font-size:12px; color:var(--ink-2); line-height:1.25}
+.counter .cap small{display:block; font-size:10.5px; color:var(--faint)}
+.counter.alert{border-color:rgba(255,190,77,.55); background:rgba(255,190,77,.10)}
+.counter.alert .big, .counter.alert .glyph{color:var(--waiting)}
+.counter.calm{cursor:default}
+.counter.calm .glyph{color:var(--done)}
+.counter .glyph{font-size:15px; line-height:1}
+.hdr-right{display:flex; align-items:center; gap:10px; margin-left:auto}
+.hdr-right .counter{margin-left:0}
+.stamp{font-size:11px; color:var(--faint); font-family:var(--mono); white-space:nowrap}
+.authchip{font-size:11px; color:var(--faint); border:1px solid var(--line-soft);
+  border-radius:999px; padding:3px 9px; white-space:nowrap}
+.authchip.on{color:var(--done); border-color:rgba(65,217,146,.4)}
+
+/* ------------------------------------------------------------------ layout */
+.wrap{max-width:1560px; margin:0 auto; padding:20px 24px 72px;
+  display:grid; grid-template-columns: minmax(0,1fr) 384px; gap:22px; align-items:start}
+@media (max-width:1180px){ .wrap{grid-template-columns:minmax(0,1fr)} aside.me{order:-1} }
+
+/* ---------------------------------------------------------------- at a glance */
+.glance{display:flex; gap:10px; flex-wrap:wrap; margin:0 0 16px}
+.stat{
+  flex:1 1 150px; min-width:0; background:var(--panel); border:1px solid var(--line-soft);
+  border-radius:var(--r); padding:10px 13px;
+}
+.stat .v{font-size:21px; font-weight:650; letter-spacing:-.02em; line-height:1.15;
+  display:flex; align-items:baseline; gap:7px}
+.stat .v .of{font-size:12px; font-weight:500; color:var(--faint)}
+.stat .k{font-size:11px; color:var(--muted); text-transform:uppercase; letter-spacing:.05em;
+  margin-top:3px; display:flex; align-items:center; gap:6px}
+.stat .k .glyph{font-size:12px}
+
+/* ------------------------------------------------------------------- board */
+.sec-head{display:flex; align-items:center; gap:12px; margin:0 0 11px}
+.sec-head h2{margin:0; font-size:12px; font-weight:650; letter-spacing:.08em;
+  text-transform:uppercase; color:var(--muted)}
+.sec-head .fill{flex:1}
+.linkish{background:none; border:0; color:var(--accent); font-size:12px; cursor:pointer;
+  padding:3px 6px; border-radius:5px}
+.linkish:hover{background:rgba(142,169,255,.12)}
+
+.stories{display:flex; flex-direction:column; gap:10px}
+.story{background:var(--panel); border:1px solid var(--line); border-radius:var(--r-lg);
+  overflow:hidden}
+.story.open{border-color:var(--line-hard)}
+.story-row{
+  display:grid; grid-template-columns: 22px minmax(0,1fr) 190px auto; gap:14px;
+  align-items:center; padding:14px 16px; cursor:pointer; background:none; border:0;
+  width:100%; text-align:left;
+}
+.story-row:hover{background:var(--panel-2)}
+.caret{color:var(--faint); font-size:11px; transition:transform .14s ease;
+  display:inline-block; text-align:center}
+.story.open .caret{transform:rotate(90deg); color:var(--ink-2)}
+.story-id{font-family:var(--mono); font-size:11px; color:var(--faint); letter-spacing:.02em;
+  overflow:hidden; text-overflow:ellipsis; white-space:nowrap; display:block}
+.story.sel{box-shadow:inset 3px 0 0 var(--accent)}
+.story-title{display:block; font-size:14.5px; font-weight:600; letter-spacing:-.01em;
+  margin-top:1px; overflow-wrap:anywhere}
+.story-desc{display:block; font-size:12px; color:var(--muted); margin-top:3px; overflow:hidden;
+  display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow-wrap:anywhere}
+
+.prog{display:flex; flex-direction:column; gap:5px; min-width:0}
+.bar{height:7px; border-radius:4px; background:var(--bg-sunk); display:flex; overflow:hidden;
+  border:1px solid var(--line-soft)}
+.bar i{display:block; height:100%}
+.bar i.done{background:var(--done)}
+.bar i.in_flight{background:var(--flight)}
+.bar i.waiting{background:var(--waiting)}
+.bar i.pending{background:
+  repeating-linear-gradient(135deg, var(--pending) 0 3px, rgba(124,135,152,.35) 3px 6px)}
+.prog .cap{font-size:11.5px; color:var(--ink-2)}
+.prog .cap b{font-weight:650}
+
+.buckets{display:flex; gap:5px; flex-wrap:wrap; justify-content:flex-end}
+.bchip{display:inline-flex; align-items:center; gap:5px; font-size:11px; padding:3px 8px;
+  border-radius:999px; background:var(--panel-2); border:1px solid var(--line-soft);
+  color:var(--ink-2); white-space:nowrap}
+.bchip .glyph{font-size:11px; line-height:1}
+.bchip.done .glyph{color:var(--done)}
+.bchip.in_flight .glyph{color:var(--flight)}
+.bchip.waiting{border-color:rgba(255,190,77,.45); color:var(--waiting)}
+.bchip.waiting .glyph{color:var(--waiting)}
+.bchip.pending .glyph{color:var(--pending)}
+.bchip.zero{opacity:.42}
+.qbadge{display:inline-flex; align-items:center; gap:5px; font-size:11px; font-weight:600;
+  padding:3px 9px; border-radius:999px; white-space:nowrap;
+  background:rgba(255,190,77,.14); border:1px solid rgba(255,190,77,.5); color:var(--waiting)}
+
+/* tasks inside a story */
+.tasks{border-top:1px solid var(--line); background:var(--bg-sunk)}
+.task{
+  display:grid; grid-template-columns: 46px minmax(0,1fr) 168px 130px 104px; gap:12px;
+  align-items:center; padding:10px 16px 10px 52px; width:100%; text-align:left;
+  background:none; border:0; border-bottom:1px solid var(--line-soft); cursor:pointer;
+}
+.task:last-child{border-bottom:0}
+.task:hover{background:var(--panel-2)}
+.task.sel{background:rgba(142,169,255,.10); box-shadow:inset 3px 0 0 var(--accent)}
+.task .tid{font-family:var(--mono); font-size:12px; color:var(--faint)}
+.task .ttitle{font-size:13.5px; overflow-wrap:anywhere}
+.task .trow{display:flex; align-items:center; gap:8px; min-width:0; flex-wrap:wrap}
+.task .who{font-size:12px; color:var(--ink-2); display:flex; align-items:center; gap:6px;
+  min-width:0}
+.task .who .av{width:19px; height:19px; border-radius:5px; flex:none; font-size:10px;
+  font-weight:700; display:grid; place-items:center; background:var(--raise); color:var(--ink-2)}
+.task .who.human .av{background:var(--waiting); color:#1a1304}
+.task .dept{font-size:11px; letter-spacing:.03em; text-transform:uppercase}
+.dept-product{color:var(--dept-product)} .dept-tech{color:var(--dept-tech)}
+.dept-qa{color:var(--dept-qa)} .dept-delivery{color:var(--dept-delivery)}
+.dept-exec{color:var(--ink-2)} .dept-none{color:var(--faint)}
+
+/* Narrow: the fixed trailing columns stop earning their width before the page
+   starts scrolling sideways, so they wrap underneath instead. */
+@media (max-width:880px){
+  .story-row{grid-template-columns:22px minmax(0,1fr); gap:10px}
+  .story-row .prog, .story-row .buckets{grid-column:2; justify-content:flex-start}
+  .task{grid-template-columns:46px minmax(0,1fr); padding-left:30px; row-gap:7px}
+  .task .pill-cell, .task .who, .task .dept{grid-column:2}
+  .task .dept{margin-top:-4px}
+}
+@media (max-width:560px){
+  .hdr{padding:11px 14px; gap:11px}
+  .wrap{padding:14px 14px 56px}
+  footer{padding:0 14px 28px}
+  .counter{padding:6px 12px}
+}
+
+/* status pill: glyph + word + colour, so colour is never the only channel */
+.pill{display:inline-flex; align-items:center; gap:6px; font-size:11.5px; font-weight:600;
+  padding:3px 9px; border-radius:var(--r-sm); border:1px solid var(--line);
+  background:var(--panel-2); white-space:nowrap; max-width:100%}
+.pill .glyph{font-size:11px; line-height:1}
+.pill .txt{overflow:hidden; text-overflow:ellipsis}
+.pill.b-done   {border-color:rgba(65,217,146,.45);  color:var(--done);    background:rgba(65,217,146,.10)}
+.pill.b-in_flight{border-color:rgba(100,168,255,.45); color:var(--flight); background:rgba(100,168,255,.10)}
+.pill.b-waiting{border-color:rgba(255,190,77,.5);   color:var(--waiting); background:rgba(255,190,77,.11)}
+.pill.b-pending{border-color:var(--line);           color:var(--ink-2);   background:var(--panel-2)}
+.pill.andon-red{box-shadow:inset 0 0 0 1px rgba(255,123,114,.6)}
+
+/* ------------------------------------------------------------- empty states */
+.empty{border:1px dashed var(--line); border-radius:var(--r); padding:22px 18px;
+  color:var(--muted); font-size:13px; background:var(--panel)}
+.empty b{display:block; color:var(--ink-2); font-size:13.5px; font-weight:600; margin-bottom:4px}
+.empty.tight{padding:14px 16px}
+.err{border:1px solid rgba(255,123,114,.55); background:rgba(255,123,114,.08);
+  color:var(--danger); border-radius:var(--r); padding:13px 15px; font-size:13px;
+  font-family:var(--mono); overflow-wrap:anywhere}
+
+/* ------------------------------------------------------- assigned-to-me rail */
+aside.me{position:sticky; top:78px; display:flex; flex-direction:column; gap:12px;
+  max-height:calc(100vh - 100px); min-width:0}
+.rail{background:var(--panel); border:1px solid var(--line); border-radius:var(--r-lg);
+  display:flex; flex-direction:column; min-height:0; overflow:hidden}
+.rail > h2{margin:0; padding:13px 15px 11px; font-size:12px; font-weight:650;
+  letter-spacing:.08em; text-transform:uppercase; color:var(--muted);
+  border-bottom:1px solid var(--line); display:flex; align-items:center; gap:9px}
+.rail > h2 .n{margin-left:auto; font-size:12px; color:var(--ink-2); background:var(--panel-2);
+  border-radius:999px; padding:1px 9px; border:1px solid var(--line-soft)}
+.rail-body{overflow-y:auto; padding:12px; display:flex; flex-direction:column; gap:12px;
+  min-height:0}
+.rail-sub{font-size:11px; font-weight:650; letter-spacing:.07em; text-transform:uppercase;
+  color:var(--faint); display:flex; align-items:center; gap:7px; margin-top:2px}
+.rail-sub .glyph{color:var(--waiting)}
+.rail-sub hr{flex:1; border:0; border-top:1px solid var(--line-soft)}
+
+.qcard{border:1px solid rgba(255,190,77,.38); background:rgba(255,190,77,.055);
+  border-radius:var(--r); padding:12px 13px; display:flex; flex-direction:column; gap:9px}
+.qcard .qtop{display:flex; align-items:center; gap:8px; flex-wrap:wrap}
+.qcard .qid{font-family:var(--mono); font-size:11px; color:var(--waiting);
+  background:rgba(255,190,77,.14); border-radius:5px; padding:1px 6px}
+.qcard .qkind{font-size:10.5px; font-weight:700; letter-spacing:.07em; color:var(--waiting)}
+.qcard .qwhere{font-size:11.5px; color:var(--muted); min-width:0; overflow-wrap:anywhere}
+.qcard .qwhere button{background:none;border:0;color:var(--accent);cursor:pointer;padding:0;
+  font-size:11.5px; text-decoration:underline; text-underline-offset:2px; text-align:left}
+.qcard .qask{font-size:13.5px; line-height:1.5; color:var(--ink); overflow-wrap:anywhere}
+.qcard details{font-size:12px; color:var(--muted)}
+.qcard details summary{cursor:pointer; color:var(--accent); font-size:11.5px}
+.qcard details pre{white-space:pre-wrap; margin:7px 0 0; font-family:var(--mono);
+  font-size:11.5px; color:var(--ink-2); overflow-wrap:anywhere}
+textarea.reply{
+  width:100%; min-height:72px; resize:vertical; background:var(--bg-sunk);
+  border:1px solid var(--line); border-radius:var(--r-sm); padding:9px 10px;
+  font-size:13px; line-height:1.45;
+}
+textarea.reply:focus{border-color:var(--accent)}
+.qact{display:flex; align-items:center; gap:9px; flex-wrap:wrap}
+.qact .msg{font-size:11.5px; color:var(--muted); flex:1; min-width:0; overflow-wrap:anywhere}
+.qact .msg.bad{color:var(--danger); font-family:var(--mono)}
+.qact .msg.good{color:var(--done)}
+
+.wcard{border:1px solid var(--line); background:var(--panel-2); border-radius:var(--r);
+  padding:10px 12px; cursor:pointer; text-align:left; width:100%;
+  display:flex; flex-direction:column; gap:7px}
+.wcard:hover{border-color:var(--line-hard)}
+.wcard .wtop{display:flex; align-items:center; gap:8px; flex-wrap:wrap}
+.wcard .wtitle{font-size:13px; overflow-wrap:anywhere}
+.wcard .wmeta{font-size:11.5px; color:var(--faint)}
+
+/* ------------------------------------------------------------------ drawer */
+.scrim{position:fixed; inset:0; background:rgba(4,6,9,.62); backdrop-filter:blur(2px);
+  z-index:40; opacity:0; pointer-events:none; transition:opacity .16s ease}
+.scrim.on{opacity:1; pointer-events:auto}
+.drawer{
+  position:fixed; top:0; right:0; height:100vh; width:min(620px, 96vw); z-index:50;
+  background:var(--panel); border-left:1px solid var(--line-hard); box-shadow:var(--shadow);
+  transform:translateX(102%); transition:transform .18s cubic-bezier(.3,.7,.3,1);
+  display:flex; flex-direction:column;
+}
+.drawer.on{transform:none}
+.drawer-head{padding:15px 18px 13px; border-bottom:1px solid var(--line); display:flex;
+  gap:12px; align-items:flex-start}
+.drawer-head .kind{font-size:10.5px; font-weight:700; letter-spacing:.09em;
+  text-transform:uppercase; color:var(--faint)}
+.drawer-head h3{margin:3px 0 0; font-size:16.5px; font-weight:650; letter-spacing:-.01em;
+  line-height:1.35; overflow-wrap:anywhere}
+.drawer-head .idline{font-family:var(--mono); font-size:11.5px; color:var(--faint); margin-top:5px;
+  overflow-wrap:anywhere}
+.xbtn{background:var(--panel-2); border:1px solid var(--line); color:var(--ink-2);
+  border-radius:var(--r-sm); width:30px; height:30px; flex:none; cursor:pointer; font-size:15px;
+  line-height:1}
+.xbtn:hover{background:var(--raise)}
+.drawer-body{overflow-y:auto; padding:16px 18px 40px; display:flex; flex-direction:column;
+  gap:18px}
+.dblock > h4{margin:0 0 8px; font-size:11px; font-weight:650; letter-spacing:.08em;
+  text-transform:uppercase; color:var(--muted)}
+.kv{display:grid; grid-template-columns: 124px minmax(0,1fr); gap:7px 14px; font-size:13px}
+.kv dt{color:var(--faint); font-size:12px}
+.kv dd{margin:0; overflow-wrap:anywhere; color:var(--ink)}
+.prose{font-size:13.5px; line-height:1.6; color:var(--ink-2); overflow-wrap:anywhere;
+  white-space:pre-wrap}
+.chips{display:flex; gap:6px; flex-wrap:wrap}
+.chip{font-size:11.5px; font-family:var(--mono); border:1px solid var(--line);
+  background:var(--panel-2); border-radius:6px; padding:2px 7px; color:var(--ink-2);
+  overflow-wrap:anywhere}
+.reqlist{display:flex; flex-direction:column; gap:9px}
+.reqitem{border:1px solid var(--line-soft); border-radius:var(--r-sm); padding:9px 11px;
+  background:var(--panel-2)}
+.reqitem .rid{font-family:var(--mono); font-size:11.5px; color:var(--accent)}
+.reqitem p{margin:4px 0 0; font-size:12.5px; color:var(--ink-2); line-height:1.5;
+  overflow-wrap:anywhere}
+
+/* thread */
+.thread{display:flex; flex-direction:column; gap:0; border-left:2px solid var(--line);
+  margin-left:5px; padding-left:0}
+.ent{position:relative; padding:9px 0 9px 20px}
+.ent:before{content:""; position:absolute; left:-6px; top:16px; width:9px; height:9px;
+  border-radius:50%; background:var(--pending); border:2px solid var(--panel)}
+.ent.k-question:before{background:var(--waiting)}
+.ent.k-verdict:before{background:var(--danger)}
+.ent.k-good:before{background:var(--done)}
+.ent.k-answer:before{background:var(--accent)}
+.ent .etop{display:flex; align-items:center; gap:8px; flex-wrap:wrap}
+.ent .ekind{font-size:10px; font-weight:700; letter-spacing:.08em; padding:1px 6px;
+  border-radius:4px; background:var(--panel-2); border:1px solid var(--line); color:var(--ink-2)}
+.ent.k-question .ekind{color:var(--waiting); border-color:rgba(255,190,77,.45)}
+.ent.k-verdict .ekind{color:var(--danger); border-color:rgba(255,123,114,.45)}
+.ent.k-good .ekind{color:var(--done); border-color:rgba(65,217,146,.45)}
+.ent.k-answer .ekind{color:var(--accent); border-color:rgba(142,169,255,.45)}
+.ent .ewho{font-family:var(--mono); font-size:11px; color:var(--faint); overflow-wrap:anywhere}
+.ent .etext{font-size:13px; line-height:1.55; margin-top:5px; color:var(--ink);
+  overflow-wrap:anywhere}
+.ent .edetail{margin-top:6px; font-family:var(--mono); font-size:11.5px; color:var(--muted);
+  white-space:pre-wrap; background:var(--bg-sunk); border:1px solid var(--line-soft);
+  border-radius:var(--r-sm); padding:8px 10px; overflow-x:auto}
+.ent .settled{font-size:11px; color:var(--done); display:inline-flex; gap:5px; align-items:center}
+.hops{display:flex; gap:7px; flex-wrap:wrap; margin-bottom:12px}
+.hop{font-size:11.5px; border:1px solid var(--line); border-radius:999px; padding:3px 10px;
+  background:var(--panel-2); color:var(--ink-2); display:inline-flex; gap:7px; align-items:center}
+.hop .o{color:var(--faint)}
+
+/* dialog */
+dialog{border:0; padding:0; border-radius:var(--r-lg); background:var(--panel); color:var(--ink);
+  box-shadow:var(--shadow); max-width:420px; width:92vw}
+dialog::backdrop{background:rgba(4,6,9,.6)}
+.dlg{padding:19px 21px; display:flex; flex-direction:column; gap:12px}
+.dlg h3{margin:0; font-size:15.5px; font-weight:650}
+.dlg p{margin:0; font-size:12.5px; color:var(--muted)}
+.dlg input{background:var(--bg-sunk); border:1px solid var(--line); border-radius:var(--r-sm);
+  padding:9px 11px; width:100%; font-size:13px}
+.dlg .row{display:flex; gap:9px; justify-content:flex-end}
+.dlg .bad{color:var(--danger); font-size:12px; font-family:var(--mono); margin:0}
+footer{max-width:1560px; margin:0 auto; padding:0 24px 34px; font-size:11.5px;
+  color:var(--faint)}
+footer code{font-family:var(--mono); color:var(--muted)}
+</style>
+</head>
+<body>
+
+<header>
+  <div class="hdr">
+    <div class="brand">
+      <h1>The Second Key</h1>
+      <span class="tag">Board</span>
+    </div>
+
+    <div class="proj">
+      <label for="proj">Project</label>
+      <select class="ctl" id="proj" aria-label="Project"></select>
+    </div>
+
+    <div class="hdr-right">
+      <span class="stamp" id="stamp"></span>
+      <span class="authchip" id="authchip">read-only</span>
+      <button class="ctl ghost" id="signin" type="button">Sign in</button>
+      <button class="counter calm" id="counter" type="button" aria-live="polite">
+        <span class="glyph" aria-hidden="true">✓</span>
+        <span class="cap">Loading…</span>
+      </button>
+    </div>
+  </div>
+</header>
+
+<div class="wrap">
+  <main>
+    <div class="glance" id="glance"></div>
+
+    <div class="sec-head">
+      <h2>Stories</h2>
+      <span class="fill"></span>
+      <button class="linkish" id="expand-all" type="button">Expand all</button>
+      <button class="linkish" id="collapse-all" type="button">Collapse all</button>
+    </div>
+
+    <div id="board"><div class="empty"><b>Loading the board…</b>Reading <code>/api/board</code>.</div></div>
+  </main>
+
+  <aside class="me">
+    <section class="rail">
+      <h2><span class="glyph" aria-hidden="true">◆</span> Assigned to me
+        <span class="n num" id="me-n">0</span></h2>
+      <div class="rail-body" id="me-body"></div>
+    </section>
+  </aside>
+</div>
+
+<footer>
+  <span id="foot"></span>
+</footer>
+
+<div class="scrim" id="scrim"></div>
+<section class="drawer" id="drawer" role="dialog" aria-modal="false" aria-label="Detail">
+  <div class="drawer-head">
+    <div style="min-width:0;flex:1">
+      <div class="kind" id="dw-kind">—</div>
+      <h3 id="dw-title">—</h3>
+      <div class="idline" id="dw-id"></div>
+    </div>
+    <button class="xbtn" id="dw-close" type="button" aria-label="Close detail">✕</button>
+  </div>
+  <div class="drawer-body" id="dw-body"></div>
+</section>
+
+<dialog id="dlg-login"><form class="dlg" method="dialog">
+  <h3>Sign in to answer</h3>
+  <p>Answering a question writes to the project. Reading the board needs nothing.</p>
+  <input type="password" id="pw" placeholder="shared secret" autocomplete="current-password">
+  <p class="bad" id="login-err"></p>
+  <div class="row">
+    <button class="ctl" value="cancel" type="submit">Cancel</button>
+    <button class="ctl primary" id="do-login" value="ok">Sign in</button>
+  </div>
+</form></dialog>
+
+<script>
+"use strict";
+/* =====================================================================
+   The Second Key — board
+
+   One rule governs this page, and it is the rule the old board got wrong:
+
+     A thing "needs you" only when nobody else can move it.
+
+   Concretely, mirrored from src/factory/api.py:
+     * TASK_BUCKET maps a task status to one of four buckets. A task needs you
+       when its bucket is `waiting`, or when it is assigned to `human`.
+     * A question needs you when its kind is SCOPE / CLARIFY / ASK and
+       `settled` is falsy. api.py's _settle() sets settled=true on anything
+       answered, superseded, or with no extractable ask.
+
+   A `draft` task is `pending`. It has a Start button, which is not the same
+   thing as waiting on an answer — that conflation is what produced
+   "7 tasks need you" on a board where nothing was waiting at all.
+   ===================================================================== */
+
+/* ---- the server's own table, copied verbatim (api.py TASK_BUCKET) ------- */
+const TASK_BUCKET = {
+  draft: "pending",   queued: "pending",
+  working: "in_flight", defect: "in_flight", review: "in_flight",
+  approved: "waiting", blocked: "waiting", landed: "waiting",
+  merged: "done",
+};
+// Unknown status => pending, same fallback as _story_progress: it under-reports
+// progress rather than inventing an alarm.
+const bucketOf = (s) => TASK_BUCKET[String(s || "draft")] || "pending";
+
+const BUCKET_META = {
+  done:      { glyph: "✓", word: "done" },
+  in_flight: { glyph: "◐", word: "in flight" },
+  waiting:   { glyph: "△", word: "with you" },
+  pending:   { glyph: "○", word: "not started" },
+};
+// Chips read most-urgent-first; the bar reads done-first, because a progress
+// bar is a story about how far along something is, left to right.
+const BUCKET_ORDER = ["waiting", "in_flight", "pending", "done"];
+const BAR_ORDER = ["done", "in_flight", "waiting", "pending"];
+
+// Every status board._derive_status can return, with the word a person reads.
+const STATUS_LABEL = {
+  blocked:  "blocked — needs you",
+  approved: "approved, ready to merge",
+  landed:   "merged into its story",
+  review:   "with QA",
+  defect:   "sent back",
+  working:  "in progress",
+  queued:   "queued for a worker",
+  draft:    "not started",
+  merged:   "merged",
+};
+
+const QUESTION_KINDS = new Set(["SCOPE", "CLARIFY", "ASK"]);  // api.py _DECIDES
+const isOpenQuestion = (e) => QUESTION_KINDS.has(e.kind) && !e.settled;
+
+const ENTRY_TONE = {
+  SCOPE: "question", CLARIFY: "question", ASK: "question",
+  DEFECT: "verdict", BLOCKED: "verdict", INCOMPLETE: "verdict", REWORK: "verdict",
+  READY: "good", PASS: "good", APPROVED: "good", MERGED: "good", LANDED: "good",
+  ANSWER: "answer",
+};
+const DEPT_CLASS = (d) => {
+  const k = String(d || "").toLowerCase();
+  return ["product", "tech", "qa", "delivery", "exec"].includes(k) ? "dept-" + k : "dept-none";
+};
+
+/* ------------------------------------------------------------------ state */
+const S = {
+  projects: [],
+  project: null,       // current project id
+  board: null,         // last good /api/board payload
+  threads: new Map(),  // "s:<slug>" | "t:<id>"  ->  {entries, hops}
+  expanded: new Set(), // story slugs
+  open: null,          // {kind:"story"|"task", key}
+  drafts: new Map(),   // qid -> half-typed answer. Never cleared by a refresh.
+  notes: new Map(),    // reply-box key -> {text, cls}
+  authed: false,
+  error: "",
+  stamp: "",
+  busy: false,         // a POST is in flight — hold the refresh
+  sig: "",             // signature of the last render's inputs
+};
+
+const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) =>
+  ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const $ = (id) => document.getElementById(id);
+const plural = (n, one, many) => n === 1 ? one : many;
+
+async function getJSON(url) {
+  const r = await fetch(url, { cache: "no-store" });
+  const j = await r.json().catch(() => ({ error: "unreadable response" }));
+  if (!r.ok) throw new Error(j.error || ("HTTP " + r.status));
+  if (j && j.error) throw new Error(j.error);
+  return j;
+}
+async function postJSON(url, body) {
+  const r = await fetch(url, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const j = await r.json().catch(() => ({ error: "unreadable response" }));
+  if (!r.ok) { const e = new Error(j.error || ("HTTP " + r.status)); e.status = r.status; throw e; }
+  return j;
+}
+
+/* ------------------------------------------------------ derived quantities */
+function allTasks(b) {
+  if (!b) return [];
+  const out = [];
+  for (const st of b.stories || []) for (const t of st.tasks || []) out.push(t);
+  for (const t of b.orphan_tasks || []) out.push(t);
+  return out;
+}
+
+/** Tasks genuinely waiting on the owner. The whole rule, in one place. */
+function waitingTasks(b) {
+  return allTasks(b).filter(
+    (t) => bucketOf(t.status) === "waiting" || String(t.assignee || "") === "human");
+}
+
+/** Open questions, flattened across every thread we hold. */
+function openQuestions(b) {
+  const out = [];
+  const seen = new Set();
+  const push = (card, where, label, e) => {
+    const key = card + "|" + (e.id || e.text);
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push({
+      qid: e.id || "", kind: e.kind, card, where, label,
+      ask: e.ask || e.text || "", detail: e.detail || "", who: e.who || "",
+    });
+  };
+  for (const st of (b && b.stories) || []) {
+    const th = S.threads.get("s:" + st.slug);
+    for (const e of (th && th.entries) || []) {
+      if (isOpenQuestion(e)) push(st.slug, "story", st.title || st.slug, e);
+    }
+  }
+  for (const t of allTasks(b)) {
+    const th = S.threads.get("t:" + t.id);
+    for (const e of (th && th.entries) || []) {
+      if (isOpenQuestion(e)) push(t.id, "task", t.id + " · " + (t.title || t.slug), e);
+    }
+  }
+  return out;
+}
+
+/** Open questions on one card, for the badges. */
+function qCountFor(kind, key) {
+  const th = S.threads.get((kind === "story" ? "s:" : "t:") + key);
+  if (!th) return 0;
+  return (th.entries || []).filter(isOpenQuestion).length;
+}
+function storyQCount(st) {
+  let n = qCountFor("story", st.slug);
+  for (const t of st.tasks || []) n += qCountFor("task", t.id);
+  return n;
+}
+
+/* ------------------------------------------------------------------- fetch */
+async function loadProjects() {
+  const j = await getJSON("/api/projects");
+  S.projects = j.projects || [];
+  if (!S.project) S.project = pickProject(S.projects);
+}
+/* Which project to open cold. ?project= wins, then the last one you looked at,
+   then the project that actually has work in it — landing on an empty project
+   by default makes a working board look broken. */
+function pickProject(list) {
+  const q = new URL(location.href).searchParams.get("project");
+  if (q) return q;
+  let last = null;
+  try { last = localStorage.getItem("tsk.project"); } catch (e) { /* private mode */ }
+  if (last && list.some((p) => p.id === last)) return last;
+  const busy = list.filter((p) => (p.tasks || 0) + (p.stories || 0) > 0)
+                   .sort((a, b) => ((b.tasks || 0) + (b.stories || 0)) - ((a.tasks || 0) + (a.stories || 0)));
+  return (busy[0] || list[0] || {}).id || "";
+}
+
+async function loadBoard() {
+  const q = S.project ? "?project=" + encodeURIComponent(S.project) : "";
+  S.board = await getJSON("/api/board" + q);
+  S.stamp = S.board.generated_at || "";
+  if (S.board.project && S.board.project.id) {
+    S.project = S.board.project.id;
+    try { localStorage.setItem("tsk.project", S.project); } catch (e) { /* ignore */ }
+  }
+}
+
+/* Threads are per-card, so the board costs 1 + (stories + tasks) requests.
+   Capped concurrency keeps a 60-task project from opening 60 sockets at once
+   against a threaded stdlib server. */
+async function loadThreads() {
+  const b = S.board;
+  if (!b) return;
+  const want = [];
+  for (const st of b.stories || []) want.push(["s:" + st.slug, st.slug]);
+  for (const t of allTasks(b)) want.push(["t:" + t.id, t.id]);
+  const fresh = new Map();
+  const q = S.project ? "&project=" + encodeURIComponent(S.project) : "";
+  let i = 0;
+  const worker = async () => {
+    while (i < want.length) {
+      const [key, card] = want[i++];
+      try {
+        const j = await getJSON("/api/thread?card=" + encodeURIComponent(card) + q);
+        fresh.set(key, { entries: j.entries || [], hops: j.hops || [] });
+      } catch (e) {
+        // A thread that will not load must not blank the board. Keep whatever
+        // we had; a stale thread is better than a page that errors out.
+        const prev = S.threads.get(key);
+        fresh.set(key, prev || { entries: [], hops: [], error: e.message });
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(6, want.length) }, worker));
+  S.threads = fresh;
+}
+
+async function loadSession() {
+  try {
+    const j = await getJSON("/api/session");
+    S.authed = j.authed === true;
+  } catch (e) { S.authed = false; }
+}
+
+/* ------------------------------------------------------------------ render */
+
+/** Preserve exactly what a refresh must not destroy: scroll, focus, caret. */
+function captureUI() {
+  const a = document.activeElement;
+  const snap = {
+    y: window.scrollY,
+    rail: $("me-body") ? $("me-body").scrollTop : 0,
+    body: $("dw-body") ? $("dw-body").scrollTop : 0,
+    focusKey: null, start: 0, end: 0,
+  };
+  if (a && a.dataset && a.dataset.replyKey) {
+    snap.focusKey = a.dataset.replyKey;
+    snap.start = a.selectionStart; snap.end = a.selectionEnd;
+  }
+  return snap;
+}
+function restoreUI(snap) {
+  if ($("me-body")) $("me-body").scrollTop = snap.rail;
+  if ($("dw-body")) $("dw-body").scrollTop = snap.body;
+  window.scrollTo(0, snap.y);
+  if (snap.focusKey) {
+    const el = document.querySelector('[data-reply-key="' + snap.focusKey + '"]');
+    if (el) {
+      el.focus({ preventScroll: true });
+      try { el.setSelectionRange(snap.start, snap.end); } catch (e) { /* ignore */ }
+    }
+  }
+}
+
+/** A signature of everything the DOM depends on, so an unchanged poll is a
+    no-op. The cheapest possible guarantee that a refresh cannot eat a draft. */
+function signature() {
+  const b = S.board;
+  const parts = [S.project, S.authed, S.error, S.open ? S.open.kind + S.open.key : "",
+                 Array.from(S.expanded).sort().join(","),
+                 S.projects.map((p) => p.id + p.name).join("|")];
+  if (b) {
+    parts.push(JSON.stringify(b.project_progress), JSON.stringify(b.counts));
+    for (const st of b.stories || []) {
+      parts.push(st.slug + ":" + JSON.stringify(st.progress) + ":" + (st.title || ""));
+      for (const t of st.tasks || []) parts.push(t.id + t.status + t.assignee + t.department);
+    }
+    for (const t of b.orphan_tasks || []) parts.push("o" + t.id + t.status + t.assignee);
+  }
+  for (const [k, v] of Array.from(S.threads.entries()).sort())
+    parts.push(k + "#" + (v.entries || []).map((e) => e.kind + (e.id || "") + (e.settled ? "1" : "0")).join(","));
+  for (const [k, v] of Array.from(S.notes.entries()).sort()) parts.push("n" + k + v.cls + v.text);
+  return parts.join("§");
+}
+
+function render(force) {
+  const sig = signature();
+  if (!force && sig === S.sig) return;   // nothing changed: do not touch the DOM
+  S.sig = sig;
+  const snap = captureUI();
+
+  renderProjects();
+  const qs = openQuestions(S.board);
+  const wt = waitingTasks(S.board);
+  renderCounter(qs, wt);
+  renderGlance();
+  renderBoard();
+  renderRail(qs, wt);
+  renderDrawer();
+  renderFoot(qs, wt);
+
+  restoreUI(snap);
+}
+
+function renderProjects() {
+  const sel = $("proj");
+  const want = S.projects.map((p) => p.id).join(",");
+  if (sel.dataset.ids !== want) {
+    sel.dataset.ids = want;
+    sel.innerHTML = S.projects.map((p) => {
+      const n = (p.tasks || 0);
+      const note = p.stories || p.tasks
+        ? ` — ${p.stories || 0} ${plural(p.stories || 0, "story", "stories")}, ${n} ${plural(n, "task", "tasks")}`
+        : " — empty";
+      return `<option value="${esc(p.id)}">${esc(p.name || p.id)}${esc(note)}</option>`;
+    }).join("");
+  }
+  if (S.project) sel.value = S.project;
+  $("stamp").textContent = S.stamp ? "updated " + S.stamp.replace("T", " ").replace(/\..*$/, "") : "";
+  const chip = $("authchip");
+  chip.textContent = S.authed ? "signed in" : "read-only";
+  chip.className = "authchip" + (S.authed ? " on" : "");
+  $("signin").style.display = S.authed ? "none" : "";
+}
+
+function renderCounter(qs, wt) {
+  const n = qs.length + wt.length;
+  const el = $("counter");
+  if (n === 0) {
+    el.className = "counter calm";
+    el.innerHTML = `<span class="glyph" aria-hidden="true">✓</span>
+      <span class="cap"><b>Nothing waiting on you.</b><small>No open questions, no task on your desk.</small></span>`;
+    el.setAttribute("aria-label", "Nothing waiting on you");
+  } else {
+    el.className = "counter alert";
+    el.innerHTML = `<span class="glyph" aria-hidden="true">△</span>
+      <span class="big num">${n}</span>
+      <span class="cap">waiting on you
+        <small>${qs.length} ${plural(qs.length, "question", "questions")} ·
+               ${wt.length} ${plural(wt.length, "task", "tasks")}</small></span>`;
+    el.setAttribute("aria-label", n + " waiting on you");
+  }
+}
+
+function renderGlance() {
+  const b = S.board;
+  const g = $("glance");
+  if (!b) { g.innerHTML = ""; return; }
+  const p = b.project_progress || {};
+  const tasks = allTasks(b);
+  const tally = { done: 0, in_flight: 0, waiting: 0, pending: 0 };
+  for (const t of tasks) tally[bucketOf(t.status)]++;
+  const cards = [
+    `<div class="stat"><div class="v num">${p.stories_done || 0}<span class="of num">of ${p.stories || 0}</span></div>
+       <div class="k">stories finished</div></div>`,
+    `<div class="stat"><div class="v num">${tally.done}<span class="of num">of ${tasks.length}</span></div>
+       <div class="k"><span class="glyph" style="color:var(--done)">✓</span>tasks merged</div></div>`,
+  ];
+  for (const bk of ["in_flight", "waiting", "pending"]) {
+    const m = BUCKET_META[bk];
+    cards.push(`<div class="stat"><div class="v num">${tally[bk]}</div>
+      <div class="k"><span class="glyph" style="color:var(--${bk === "in_flight" ? "flight" : bk})">${m.glyph}</span>${esc(m.word)}</div></div>`);
+  }
+  g.innerHTML = cards.join("");
+}
+
+function bar(prog) {
+  const total = prog.tasks || 0;
+  if (!total) return `<div class="bar" aria-hidden="true"></div>`;
+  const seg = BAR_ORDER
+    .map((k) => {
+      const n = prog[k] || 0;
+      if (!n) return "";
+      return `<i class="${k}" style="width:${(n / total * 100).toFixed(3)}%"></i>`;
+    }).join("");
+  return `<div class="bar" aria-hidden="true">${seg}</div>`;
+}
+
+function bucketChips(prog) {
+  return BUCKET_ORDER.map((k) => {
+    const n = prog[k] || 0;
+    const m = BUCKET_META[k];
+    return `<span class="bchip ${k}${n ? "" : " zero"}" title="${esc(n + " " + m.word)}">
+      <span class="glyph" aria-hidden="true">${m.glyph}</span><span class="num">${n}</span>
+      <span>${esc(m.word)}</span></span>`;
+  }).join("");
+}
+
+function pill(t) {
+  const bk = bucketOf(t.status);
+  const m = BUCKET_META[bk];
+  const label = STATUS_LABEL[t.status] || t.status || "unknown";
+  const andon = String(t.andon || "") === "red" ? " andon-red" : "";
+  return `<span class="pill b-${bk}${andon}" title="${esc(t.status)} — ${esc(m.word)}">
+    <span class="glyph" aria-hidden="true">${m.glyph}</span><span class="txt">${esc(label)}</span></span>`;
+}
+
+function who(t) {
+  const a = String(t.assignee || "");
+  if (!a) return `<span class="who"><span class="av" aria-hidden="true">–</span>unassigned</span>`;
+  const human = a === "human";
+  const init = human ? "You" : a.slice(0, 2).toUpperCase();
+  return `<span class="who${human ? " human" : ""}">
+    <span class="av" aria-hidden="true">${esc(human ? "★" : init)}</span>
+    <span style="overflow:hidden;text-overflow:ellipsis">${esc(human ? "You" : a)}</span></span>`;
+}
+
+function renderBoard() {
+  const host = $("board");
+  if (S.error) {
+    host.innerHTML = `<div class="err">cannot read the board — ${esc(S.error)}</div>`;
+    return;
+  }
+  const b = S.board;
+  if (!b) { host.innerHTML = `<div class="empty"><b>Loading…</b></div>`; return; }
+
+  const rows = [];
+  for (const st of b.stories || []) rows.push(storyRow(st));
+  if ((b.orphan_tasks || []).length) {
+    rows.push(storyRow({
+      slug: "—", title: "Tasks with no story",
+      description: "These tasks name no story. They were split outside a story, or their story file is gone.",
+      progress: tally(b.orphan_tasks), requirements: [], tasks: b.orphan_tasks,
+    }, true));
+  }
+  if (!rows.length) {
+    host.innerHTML = `<div class="empty"><b>No stories in this project yet.</b>
+      A story starts as an ask. Once product has written requirements for it, it appears here —
+      with no tasks, until the tech lead splits it.</div>`;
+    return;
+  }
+  host.innerHTML = `<div class="stories">${rows.join("")}</div>`;
+}
+
+function tally(tasks) {
+  const c = { tasks: tasks.length, done: 0, in_flight: 0, waiting: 0, pending: 0 };
+  for (const t of tasks) c[bucketOf(t.status)]++;
+  c.percent = c.tasks ? Math.floor(c.done * 100 / c.tasks) : 0;
+  return c;
+}
+
+function storyRow(st, orphan) {
+  const prog = st.progress || tally(st.tasks || []);
+  const open = S.expanded.has(st.slug);
+  const nq = orphan ? (st.tasks || []).reduce((n, t) => n + qCountFor("task", t.id), 0)
+                    : storyQCount(st);
+  const sel = S.open && S.open.kind === "story" && S.open.key === st.slug;
+  const reqN = (st.requirements || []).length;
+
+  const head = `
+    <button class="story-row" type="button" data-story="${esc(st.slug)}"
+            aria-expanded="${open}">
+      <span class="caret" aria-hidden="true">▶</span>
+      <span style="min-width:0">
+        <span class="story-id">${esc(st.slug)}${reqN ? " · " + reqN + " " + plural(reqN, "requirement", "requirements") : ""}</span>
+        <span class="story-title">${esc(st.title || st.slug)}</span>
+        ${st.description ? `<span class="story-desc">${esc(st.description)}</span>` : ""}
+      </span>
+      <span class="prog">
+        ${bar(prog)}
+        <span class="cap num"><b>${prog.done || 0} of ${prog.tasks || 0}</b> done${prog.tasks ? "" : " — not split yet"}</span>
+      </span>
+      <span class="buckets">
+        ${nq ? `<span class="qbadge" title="open questions"><span aria-hidden="true">?</span><span class="num">${nq}</span> open ${plural(nq, "question", "questions")}</span>` : ""}
+        ${bucketChips(prog)}
+      </span>
+    </button>`;
+
+  let body = "";
+  if (open) {
+    const tasks = (st.tasks || []).slice().sort(taskOrder);
+    body = tasks.length
+      ? `<div class="tasks">${tasks.map(taskRow).join("")}</div>`
+      : `<div class="tasks" style="padding:14px 16px 16px 52px">
+           <div class="empty tight"><b>No tasks yet.</b>
+           ${reqN ? `${reqN} ${plural(reqN, "requirement", "requirements")} written; the tech lead has not split them into tasks.`
+                  : "No requirements written for this story yet."}</div></div>`;
+  }
+  return `<article class="story${open ? " open" : ""}${sel ? " sel" : ""}"
+           data-story-card="${esc(st.slug)}">${head}${body}</article>`;
+}
+
+/* Most urgent first: with you, then in flight, then not started, then done. */
+const BUCKET_RANK = { waiting: 0, in_flight: 1, pending: 2, done: 3 };
+function taskOrder(a, b) {
+  const d = BUCKET_RANK[bucketOf(a.status)] - BUCKET_RANK[bucketOf(b.status)];
+  return d || String(a.id).localeCompare(String(b.id));
+}
+
+function taskRow(t) {
+  const nq = qCountFor("task", t.id);
+  const sel = S.open && S.open.kind === "task" && S.open.key === t.id;
+  return `<button class="task${sel ? " sel" : ""}" type="button" data-task="${esc(t.id)}">
+    <span class="tid num">${esc(t.id)}</span>
+    <span class="trow">
+      <span class="ttitle">${esc(t.title || t.slug)}</span>
+      ${nq ? `<span class="qbadge"><span aria-hidden="true">?</span><span class="num">${nq}</span> open</span>` : ""}
+    </span>
+    <span class="pill-cell">${pill(t)}</span>
+    ${who(t)}
+    <span class="dept ${DEPT_CLASS(t.department)}">${esc(t.department || "—")}</span>
+  </button>`;
+}
+
+/* ------------------------------------------------------- assigned to me rail */
+function renderRail(qs, wt) {
+  $("me-n").textContent = String(qs.length + wt.length);
+  const host = $("me-body");
+  if (!qs.length && !wt.length) {
+    host.innerHTML = `<div class="empty"><b>Your desk is clear.</b>
+      Questions land here the moment an agent raises one, and tasks the moment
+      one is approved, blocked, or handed to you. Nothing is, right now.</div>`;
+    return;
+  }
+  const out = [];
+  if (qs.length) {
+    out.push(`<div class="rail-sub"><span class="glyph" aria-hidden="true">?</span>
+      Open ${plural(qs.length, "question", "questions")}<hr><span class="num">${qs.length}</span></div>`);
+    out.push(qs.map(questionCard).join(""));
+  }
+  if (wt.length) {
+    out.push(`<div class="rail-sub"><span class="glyph" aria-hidden="true">△</span>
+      ${plural(wt.length, "Task waiting", "Tasks waiting")} on you<hr><span class="num">${wt.length}</span></div>`);
+    out.push(wt.map((t) => `
+      <button class="wcard" type="button" data-task="${esc(t.id)}">
+        <span class="wtop"><span class="tid mono num" style="color:var(--faint)">${esc(t.id)}</span>${pill(t)}</span>
+        <span class="wtitle">${esc(t.title || t.slug)}</span>
+        <span class="wmeta">${esc(t.story || "no story")} · ${esc(t.department || "—")}${
+          String(t.assignee || "") === "human" ? " · on your desk" : ""}</span>
+      </button>`).join(""));
+  }
+  host.innerHTML = out.join("");
+  syncDrafts();
+}
+
+/* A reply box is found again by attribute selector, so its key must contain
+   nothing a selector would have to escape. A question raised before question
+   ids existed has no `id` at all — hash its text rather than splice the prose
+   into a selector. */
+function safeKey(s) {
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = (h * 16777619) >>> 0; }
+  return "h" + h.toString(36);
+}
+/* Stable across zones AND across refreshes: the rail and the drawer show the
+   same question, and a draft belongs to the question, not to a box. */
+function draftKey(q) {
+  return /^[A-Za-z0-9_-]+$/.test(q.qid || "") ? q.qid : safeKey(q.ask || q.kind);
+}
+
+function questionCard(q, zone) {
+  const dkey = draftKey(q);
+  const key = (zone || "rail") + "-" + dkey;
+  const note = S.notes.get(key);
+  const draft = S.drafts.get(dkey) || "";
+  return `<div class="qcard" data-qcard="${esc(key)}">
+    <div class="qtop">
+      <span class="qkind">${esc(q.kind)}</span>
+      ${q.qid ? `<span class="qid">${esc(q.qid)}</span>` : `<span class="qid" title="this question predates question ids">no id</span>`}
+      ${q.who ? `<span class="qwhere mono">${esc(q.who)}</span>` : ""}
+    </div>
+    <div class="qwhere">on
+      <button type="button" data-open-${q.where === "story" ? "story" : "task"}="${esc(q.card)}"
+        >${esc(q.label)}</button></div>
+    <div class="qask">${esc(q.ask)}</div>
+    ${q.detail ? `<details><summary>supporting detail</summary><pre>${esc(q.detail)}</pre></details>` : ""}
+    <textarea class="reply" data-reply-key="${esc(key)}" data-dkey="${esc(dkey)}"
+      data-qid="${esc(q.qid)}" data-card="${esc(q.card)}"
+      placeholder="Your answer. It is appended to answers/${esc(q.card)}.md and journalled against ${esc(q.qid || "this card")}."
+      aria-label="Answer ${esc(q.qid || q.kind)}">${esc(draft)}</textarea>
+    <div class="qact">
+      <button class="ctl primary" type="button" data-send="${esc(key)}">Send answer</button>
+      <span class="msg${note ? " " + note.cls : ""}">${note ? esc(note.text)
+        : (S.authed ? "" : "Sign in first — answering writes to the project.")}</span>
+    </div>
+  </div>`;
+}
+
+/* Every reply box is re-mounted on render; put the drafts back. */
+function syncDrafts() {
+  document.querySelectorAll("textarea.reply").forEach((ta) => {
+    const d = S.drafts.get(ta.dataset.dkey);
+    if (d != null && ta.value !== d) ta.value = d;
+  });
+}
+
+/* ------------------------------------------------------------------ drawer */
+function findStory(slug) {
+  return ((S.board && S.board.stories) || []).find((s) => s.slug === slug) || null;
+}
+function findTask(id) {
+  return allTasks(S.board).find((t) => String(t.id) === String(id)) || null;
+}
+
+function renderDrawer() {
+  const dw = $("drawer"), sc = $("scrim");
+  if (!S.open) { dw.classList.remove("on"); sc.classList.remove("on"); return; }
+  dw.classList.add("on"); sc.classList.add("on");
+
+  if (S.open.kind === "story") {
+    const st = findStory(S.open.key);
+    if (!st) { closeDrawer(); return; }
+    $("dw-kind").textContent = "Story";
+    $("dw-title").textContent = st.title || st.slug;
+    $("dw-id").textContent = st.slug;
+    $("dw-body").innerHTML = storyDetail(st);
+  } else {
+    const t = findTask(S.open.key);
+    if (!t) { closeDrawer(); return; }
+    $("dw-kind").textContent = "Task " + t.id;
+    $("dw-title").textContent = t.title || t.slug;
+    $("dw-id").textContent = t.path || t.slug || "";
+    $("dw-body").innerHTML = taskDetail(t);
+  }
+  syncDrafts();
+}
+
+function chips(list, empty) {
+  if (!list || !list.length) return `<span style="color:var(--faint);font-size:12.5px">${esc(empty)}</span>`;
+  return `<div class="chips">${list.map((x) => `<span class="chip">${esc(x)}</span>`).join("")}</div>`;
+}
+
+function storyDetail(st) {
+  const prog = st.progress || tally(st.tasks || []);
+  const qs = openQuestions(S.board).filter((q) => q.card === st.slug);
+  return [
+    `<div class="dblock">
+       <h4>Progress</h4>
+       ${bar(prog)}
+       <div class="prog" style="margin-top:7px"><span class="cap num"><b>${prog.done || 0} of ${prog.tasks || 0}</b> done · ${prog.percent || 0}%</span></div>
+       <div class="buckets" style="justify-content:flex-start;margin-top:9px">${bucketChips(prog)}</div>
+     </div>`,
+    st.description ? `<div class="dblock"><h4>Description</h4><div class="prose">${esc(st.description)}</div></div>` : "",
+    qs.length ? `<div class="dblock"><h4>Open questions — ${qs.length}</h4>
+       ${qs.map((q) => questionCard(q, "drawer")).join("")}</div>` : "",
+    `<div class="dblock"><h4>Requirements — ${(st.requirements || []).length}</h4>
+       ${(st.requirements || []).length
+         ? `<div class="reqlist">${st.requirements.map((r) => `
+             <div class="reqitem"><span class="rid">${esc(r.id)}</span>
+             <p>${esc(r.text)}</p></div>`).join("")}</div>`
+         : `<div class="empty tight">No requirements written yet. Product writes these before the split.</div>`}
+     </div>`,
+    `<div class="dblock"><h4>Thread</h4>${threadHTML("s:" + st.slug, "story")}</div>`,
+  ].join("");
+}
+
+function taskDetail(t) {
+  const bk = bucketOf(t.status);
+  const qs = openQuestions(S.board).filter((q) => q.card === t.id);
+  const st = findStory(t.story);
+  const maxCycles = (S.board && S.board.max_review_cycles) || null;
+  return [
+    `<div class="dblock"><h4>Where it stands</h4>
+       <div class="chips" style="margin-bottom:11px">${pill(t)}
+         <span class="chip">bucket: ${esc(BUCKET_META[bk].word)}</span></div>
+       <dl class="kv">
+         <dt>Assignee</dt><dd>${String(t.assignee || "") === "human"
+            ? "You — nobody else will move it" : esc(t.assignee || "unassigned")}</dd>
+         <dt>Department</dt><dd class="${DEPT_CLASS(t.department)}">${esc(t.department || "—")}</dd>
+         <dt>Story</dt><dd>${st
+            ? `<button class="linkish" style="padding:0" type="button" data-open-story="${esc(st.slug)}">${esc(st.title || st.slug)}</button>`
+            : esc(t.story || "none")}</dd>
+         <dt>Branch</dt><dd>${t.branch ? `<span class="chip">${esc(t.branch)}</span>`
+            : `<span style="color:var(--faint)">no branch — work has not started</span>`}</dd>
+         <dt>Review cycles</dt><dd class="num">${t.review_cycles || 0}${maxCycles ? " of " + maxCycles : ""}</dd>
+         <dt>Priority</dt><dd>${t.priority == null ? `<span style="color:var(--faint)">unset</span>` : esc(t.priority)}</dd>
+         <dt>Tier</dt><dd>${t.tier == null ? `<span style="color:var(--faint)">unset</span>` : esc(t.tier)}</dd>
+         <dt>Andon</dt><dd>${esc(t.andon || "off")}</dd>
+         <dt>Pressure</dt><dd class="num">${Number(t.pressure || 0).toFixed(2)}</dd>
+         <dt>Task file</dt><dd class="mono" style="font-size:12px">${esc(t.path || "—")}</dd>
+       </dl></div>`,
+    qs.length ? `<div class="dblock"><h4>Open questions — ${qs.length}</h4>
+       ${qs.map((q) => questionCard(q, "drawer")).join("")}</div>` : "",
+    `<div class="dblock"><h4>Claims</h4>${chips(t.claims, "No requirement claimed — that is a split bug, not a feature.")}</div>`,
+    `<div class="dblock"><h4>Depends on</h4>${chips(t.depends_on, "Nothing. It can start whenever a worker is free.")}</div>`,
+    `<div class="dblock"><h4>Files it may touch</h4>${chips(t.files, "No files named.")}</div>`,
+    `<div class="dblock"><h4>Thread</h4>${threadHTML("t:" + t.id, "task")}</div>`,
+  ].join("");
+}
+
+function threadHTML(key, what) {
+  const th = S.threads.get(key);
+  if (!th) return `<div class="empty tight">Loading the thread…</div>`;
+  if (th.error) return `<div class="err">thread unavailable — ${esc(th.error)}</div>`;
+  const es = th.entries || [];
+  if (!es.length) {
+    return `<div class="empty tight"><b>Nothing has happened yet.</b>
+      ${what === "task"
+        ? "No agent has picked this task up, so there are no hand-offs or verdicts to read."
+        : "No hand-off, question or verdict has been recorded against this story."}</div>`;
+  }
+  const hops = (th.hops || []).map((h) => `<span class="hop">${esc(h.label || h.who)}
+    ${h.cycle ? `<span class="o num">cycle ${esc(h.cycle)}</span>` : ""}
+    <span class="o">${esc(h.outcomeLabel || h.outcome || "")}</span></span>`).join("");
+
+  // Newest last: this is the order the journal was written in, which is the
+  // order it reads as a conversation.
+  const body = es.map((e) => {
+    const tone = ENTRY_TONE[e.kind] || "plain";
+    const text = e.ask || e.text || "";
+    const settled = QUESTION_KINDS.has(e.kind) && e.settled;
+    return `<div class="ent k-${tone}">
+      <div class="etop">
+        <span class="ekind">${esc(e.kind)}</span>
+        ${e.who ? `<span class="ewho">${esc(e.who)}</span>` : ""}
+        ${e.meta ? `<span class="ewho">${esc(e.meta)}</span>` : ""}
+        ${settled ? `<span class="settled"><span aria-hidden="true">✓</span>settled</span>` : ""}
+        ${QUESTION_KINDS.has(e.kind) && !e.settled ? `<span class="qbadge">needs you</span>` : ""}
+      </div>
+      ${text ? `<div class="etext">${esc(text)}</div>` : ""}
+      ${e.detail ? `<div class="edetail">${esc(e.detail)}</div>` : ""}
+    </div>`;
+  }).join("");
+  return (hops ? `<div class="hops">${hops}</div>` : "") + `<div class="thread">${body}</div>`;
+}
+
+function renderFoot(qs, wt) {
+  const b = S.board;
+  const n = allTasks(b).length;
+  $("foot").innerHTML =
+    `“Waiting on you” counts open <code>SCOPE/CLARIFY/ASK</code> questions plus tasks whose ` +
+    `<code>TASK_BUCKET</code> bucket is <code>waiting</code> (approved · blocked · landed) or whose ` +
+    `assignee is <code>human</code>. Right now: ${qs.length} + ${wt.length}. ` +
+    `A <code>draft</code> task is <code>pending</code> and is counted by nobody. ` +
+    `${n} ${plural(n, "task", "tasks")} read from <code>/api/board</code>; refreshes every 10s.`;
+}
+
+/* ------------------------------------------------------------------ actions */
+function openCard(kind, key) {
+  S.open = { kind, key };
+  if (kind === "task") {
+    const t = findTask(key);
+    if (t && t.story) S.expanded.add(t.story);
+  }
+  render(true);
+}
+function closeDrawer() { S.open = null; render(true); }
+
+document.addEventListener("click", (ev) => {
+  const t = ev.target;
+
+  const sendKey = t.closest && t.closest("[data-send]");
+  if (sendKey) { submitAnswer(sendKey.getAttribute("data-send")); return; }
+
+  const os = t.closest && t.closest("[data-open-story]");
+  if (os) { openCard("story", os.getAttribute("data-open-story")); return; }
+  const ot = t.closest && t.closest("[data-open-task]");
+  if (ot) { openCard("task", ot.getAttribute("data-open-task")); return; }
+
+  const taskBtn = t.closest && t.closest("[data-task]");
+  if (taskBtn) { openCard("task", taskBtn.getAttribute("data-task")); return; }
+
+  const row = t.closest && t.closest("[data-story]");
+  if (row) {
+    const slug = row.getAttribute("data-story");
+    // One click does both: it expands the row AND opens the story's detail.
+    // Two separate affordances for "show me this story" is one too many.
+    if (S.expanded.has(slug) && S.open && S.open.kind === "story" && S.open.key === slug) {
+      S.expanded.delete(slug); S.open = null;
+    } else {
+      S.expanded.add(slug); S.open = { kind: "story", key: slug };
+    }
+    render(true);
+    return;
+  }
+});
+
+$("dw-close").onclick = closeDrawer;
+$("scrim").onclick = closeDrawer;
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && S.open) closeDrawer(); });
+
+$("counter").onclick = () => {
+  const rail = document.querySelector("aside.me");
+  if (rail) rail.scrollIntoView({ behavior: "smooth", block: "start" });
+  const first = $("me-body") && $("me-body").querySelector("textarea.reply");
+  if (first) setTimeout(() => first.focus({ preventScroll: true }), 220);
+};
+
+$("expand-all").onclick = () => {
+  for (const st of (S.board && S.board.stories) || []) S.expanded.add(st.slug);
+  S.expanded.add("—");
+  render(true);
+};
+$("collapse-all").onclick = () => { S.expanded.clear(); render(true); };
+
+$("proj").onchange = async (e) => {
+  S.project = e.target.value;
+  S.open = null; S.expanded.clear(); S.threads = new Map(); S.board = null; S.error = "";
+  const u = new URL(location.href);
+  u.searchParams.set("project", S.project);
+  history.replaceState(null, "", u);
+  render(true);
+  await refresh();
+};
+
+/* Drafts live in S, not in the DOM, so a re-render cannot lose one. */
+document.addEventListener("input", (e) => {
+  const ta = e.target;
+  if (!ta.classList || !ta.classList.contains("reply")) return;
+  S.drafts.set(ta.dataset.dkey, ta.value);
+  // Mirror into the twin box (rail + drawer show the same question) without a
+  // full render, which would move the caret.
+  document.querySelectorAll('textarea.reply[data-dkey="' + ta.dataset.dkey + '"]')
+    .forEach((other) => { if (other !== ta) other.value = ta.value; });
+});
+
+async function submitAnswer(key) {
+  const ta = document.querySelector('[data-reply-key="' + key + '"]');
+  if (!ta) return;
+  const text = (S.drafts.get(ta.dataset.dkey) || ta.value || "").trim();
+  if (!text) { note(key, "An empty answer is not an answer.", "bad"); return; }
+  if (!S.authed) { note(key, "Sign in first.", "bad"); $("dlg-login").showModal(); return; }
+
+  note(key, "Sending…", "");
+  S.busy = true;
+  try {
+    /* POST /api/answer — the shape api.py reads, nothing more:
+         card     story slug, or the 4-digit task id
+         text     the answer prose
+         question the question id, so the answer belongs to the question
+                  and not merely to the card (write_answer's own words).  */
+    await postJSON("/api/answer", {
+      card: ta.dataset.card,
+      text,
+      question: ta.dataset.qid || "",
+    });
+    S.drafts.delete(ta.dataset.dkey);
+    S.notes.delete(key);
+    S.busy = false;
+    // Re-read, so the question leaves the list because the journal says it is
+    // settled — not because the page decided to hide it.
+    await refresh(true);
+  } catch (err) {
+    S.busy = false;
+    if (err.status === 401) {
+      S.authed = false;
+      note(key, "Session expired — sign in again.", "bad");
+      $("dlg-login").showModal();
+    } else {
+      note(key, err.message, "bad");
+    }
+  }
+}
+function note(key, text, cls) {
+  S.notes.set(key, { text, cls });
+  const box = document.querySelector('[data-qcard="' + key + '"] .msg');
+  if (box) { box.textContent = text; box.className = "msg" + (cls ? " " + cls : ""); }
+  else render(true);
+}
+
+$("signin").onclick = () => { $("login-err").textContent = ""; $("dlg-login").showModal(); };
+$("do-login").onclick = async (e) => {
+  e.preventDefault();
+  try {
+    await postJSON("/api/login", { password: $("pw").value });
+    $("pw").value = "";
+    $("dlg-login").close();
+    await loadSession();
+    render(true);
+  } catch (err) { $("login-err").textContent = err.message || "not authorised"; }
+};
+
+/* ------------------------------------------------------------------- loop */
+async function refresh(force) {
+  if (S.busy && !force) return;        // never re-render under a live POST
+  try {
+    await loadBoard();
+    S.error = "";
+    await Promise.all([loadThreads(), loadSession()]);
+  } catch (e) {
+    S.error = e.message || String(e);
+  }
+  render(force);
+}
+
+(async function start() {
+  try { await loadProjects(); } catch (e) { S.error = e.message; }
+  await loadSession();
+  await refresh(true);
+  setInterval(() => { refresh(); }, 10000);
+})();
+</script>
+</body>
+</html>
