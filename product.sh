@@ -297,7 +297,7 @@ Decide which of these it is, and say which in your reply:
     echo "$NUM: answered by product"; exit 0
   fi
   record "[ASSIGN] human cycle=0 :: product could not answer this one"
-  notify clarify "card $NUM needs you — product could not settle it"
+  notify waiting "card $NUM needs you — product could not settle it"
   echo "$NUM: escalated to the human"; exit 4
 fi
 
@@ -353,7 +353,7 @@ $FINDINGS — that is the QA lead's." \
   if [ -n "$ASKLINE" ]; then
     record "$ASKLINE"
     record "[ASSIGN] human cycle=0 :: product revised what it could; the rest needs you"
-    notify clarify "$STORY: $ASKLINE"
+    notify waiting "$STORY: $ASKLINE"
     echo "$STORY: revised, and some of it needs you"; exit 4
   fi
   record "[READY] $STORY revised"
@@ -459,7 +459,7 @@ fi
 if [ -n "$ASKLINE" ]; then
   record "$ASKLINE"
   record "[ASSIGN] human cycle=0 :: product needs a decision before this is ready"
-  notify clarify "$STORY: $ASKLINE"
+  notify waiting "$STORY: $ASKLINE"
   echo "$STORY: written, but product needs a decision"
   echo "$ASKLINE"
   exit 4
