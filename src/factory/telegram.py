@@ -1581,8 +1581,14 @@ class Bot:
         if roll["waiting_on_you"]:
             lines.append(f"⏳ {roll['waiting_on_you']} task(s) waiting on you")
         if waiting:
-            lines.append(f"❓ {waiting} question{'s' if waiting != 1 else ''} "
-                         "waiting on you — /questions")
+            # ABOVE the percentage, not below it. This line already existed but
+            # sat under the progress bar and the story counts, so a project
+            # reading "0% - 0 of 26 done" looked merely slow rather than
+            # blocked on a decision. The owner asked how they were supposed to
+            # know a question was waiting; it was on screen, in fourth place.
+            lines.insert(1, f"❓ <b>{waiting} question"
+                            f"{'s' if waiting != 1 else ''} waiting on you</b>"
+                            " — /questions")
 
         stories = data.get("stories") or []
         if stories:
