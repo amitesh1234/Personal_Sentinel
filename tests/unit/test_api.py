@@ -100,6 +100,26 @@ def test_two_orphan_asks_stay_two_questions(tmp_path: Path) -> None:
     assert rows[0]["id"] != rows[1]["id"], "and each has its own id"
 
 
+def test_an_ask_after_an_answer_is_a_new_question(tmp_path: Path) -> None:
+    """An ASK phrases a verdict that is still OPEN. Once a question has been
+    answered, a later ASK is a NEW question, not a restatement of the settled
+    one. Product's fresh escalation bound itself to a CLARIFY answered twelve
+    answers earlier and disappeared: the thread showed twelve settled questions
+    and the new one nowhere, while Telegram said "some of it needs you"."""
+    from factory.api import thread
+    (tmp_path / "review").mkdir()
+    (tmp_path / "review" / "product-a-story.md").write_text(
+        "[CLARIFY] product :: An old question?\n"
+        "[ANSWER] q=qold cycle=0 :: human answered; see a-story.md\n"
+        "[ASK] A brand new question nobody has answered?\n",
+        encoding="utf-8",
+    )
+    asks = [r for r in thread(tmp_path, "a-story") if r["kind"] == "ASK"]
+    assert len(asks) == 1, "the new ASK must not bind to the answered CLARIFY"
+    assert asks[0]["id"], "and must be answerable"
+    assert "brand new" in asks[0]["ask"]
+
+
 def test_qas_own_plain_question_beats_the_extraction(tmp_path: Path) -> None:
     """Extraction reads prose written for an engineer. When QA states the
     choice plainly itself, that is the question and nothing is inferred."""

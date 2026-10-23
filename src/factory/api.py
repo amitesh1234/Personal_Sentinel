@@ -1513,22 +1513,26 @@ def thread(repo: Path, card: str) -> list[dict[str, Any]]:
         # verdict above it rather than standing alone as an entry — on its own
         # it reads as a second, unexplained thing to answer.
         if kind == "ASK":
+            # An ASK phrases a verdict that is STILL OPEN. Scanning back:
+            # an ANSWER means everything before it is settled, so this is a
+            # NEW question; another ASK is never a target, or a second
+            # standalone question binds to the first and disappears.
+            #
+            # Written with an explicit target rather than for/else, because
+            # `break` SKIPS the else clause -- breaking on ANSWER skipped the
+            # orphan branch and discarded the question, which is the exact
+            # failure this block exists to prevent.
+            target = None
             for prev in reversed(entries):
-                # A verdict, never another ASK. With ASK in _DECIDES a second
-                # standalone question attached itself to the first and vanished
-                # from the list -- two questions were raised and one could be
-                # seen.
-                if prev["kind"] in _DECIDES and prev["kind"] != "ASK":
-                    prev["ask"] = said_text
+                if prev["kind"] == "ANSWER":
                     break
+                if prev["kind"] in _DECIDES and prev["kind"] != "ASK":
+                    target = prev
+                    break
+            if target is not None:
+                target["ask"] = said_text
             else:
-                # Nothing to attach to, so the [ASK] IS the question and must
-                # stand alone. QA always writes one after a verdict; product
-                # writes one with no verdict above it, when it has revised all
-                # it can and the remainder needs a decision. Falling through to
-                # `continue` discarded those entirely: the owner was told
-                # "product has questions for you" by Telegram and /questions
-                # answered "nothing waiting", with no way to see or answer them.
+                # Nothing open to phrase, so the ASK IS the question.
                 entries.append({
                     "kind": kind,
                     "meta": (m.group("meta") or "").strip(),
