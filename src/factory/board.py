@@ -307,16 +307,49 @@ def _write_rows(
             " VALUES (:slug, :title, :description, :requirements, :path)",
             story_rows,
         )
+        # A task number is documented as a GLOBAL counter, unique across the
+        # project. When product scoped three stories it numbered each from
+        # 0001, so ids collided and this INSERT raised IntegrityError out of
+        # board() -- /api/board 500, a blank web board, and the Telegram bot
+        # dying on /progress. A view must not be the thing that fails when the
+        # data it reads is malformed, and "UNIQUE constraint failed" does not
+        # name the files that collide.
+        #
+        # Keep the first row for an id, drop the rest, and record the collision
+        # so it is visible. Silently replacing would show a tidier project than
+        # exists, which is the failure this system is built to prevent.
+        seen: dict[str, str] = {}
+        unique_rows: list[dict[str, Any]] = []
+        collisions: list[str] = []
+        for row in task_rows:
+            tid = str(row.get("id"))
+            if tid in seen:
+                # REPORTED, never dropped -- the same rule this module already
+                # states for orphan tasks: "a board that silently omitted it
+                # would be the reason nobody noticed." Dropping the 14 colliding
+                # tasks showed 12 of 26 and looked like a smaller project, which
+                # is worse than the crash it replaced.
+                #
+                # The row keeps its real `slug`, `story` and `title`; only the
+                # primary key is disambiguated so every task survives and the
+                # duplicate number is visible in the id itself.
+                collisions.append(
+                    f"{tid}: {seen[tid]} and {row.get('story')}/{row.get('slug')}"
+                )
+                row = dict(row, id=f"{tid}#{row.get('story')}")
+            seen[tid] = f"{row.get('story')}/{row.get('slug')}"
+            unique_rows.append(row)
         conn.executemany(
             "INSERT INTO tasks (id, slug, story, title, claims, files, depends_on,"
             " tier, priority, status, assignee, review_cycles, branch, path)"
             " VALUES (:id, :slug, :story, :title, :claims, :files, :depends_on,"
             " :tier, :priority, :status, :assignee, :review_cycles, :branch, :path)",
-            task_rows,
+            unique_rows,
         )
         conn.executemany(
             "INSERT INTO meta (key, value) VALUES (?, ?)",
-            [("generated_at", _now()), ("repo", str(repo))],
+            [("generated_at", _now()), ("repo", str(repo))]
+            + ([("duplicate_task_ids", "; ".join(collisions))] if collisions else []),
         )
 
 
