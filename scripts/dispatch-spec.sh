@@ -50,6 +50,21 @@ busy() {
 # Something already tried and failed is not tried again until a human has
 # looked. The marker is a file, so it survives a restart and a human can clear
 # it by deleting it — which is also how they say "try again".
+#: Has this story been handed to a person who has not answered yet?
+#:
+#: The work lane has answered_since() for exactly this and the spec lane had
+#: nothing, so a story could be revised and escalated repeatedly while the
+#: owner's answer to the FIRST escalation was still outstanding -- two
+#: identical questions reached them for one unanswered decision.
+#:
+#: The journal is append-only, so the last of the two marks wins: an
+#: [ASSIGN] human after the last [ANSWER] means it is still theirs.
+waiting_on_owner() {                # waiting_on_owner <repo> <story-slug>
+  local j="$1/review/product-$2.md" last
+  [ -f "$j" ] || return 1
+  last="$(grep -oE '^\[(ANSWER|ASSIGN\] human)' "$j" 2>/dev/null | tail -1)"
+  [ "$last" = "[ASSIGN] human" ]
+}
 tried() {                           # tried <repo> <kind> <slug>
   local m="$1/spec/.tried-$2-$3"
   [ -f "$m" ] && return 0
@@ -260,6 +275,9 @@ sweep_one() {                       # sweep_one <repo> -> 0 if it ran something
     grep -qE '^[[:space:]]*\[(AMBIGUOUS|INCOMPLETE|UNREACHABLE)' "$f" 2>/dev/null || continue
     slug="$(basename "$f" .md)"; slug="${slug#design-}"
     tried "$repo" revise "$slug" && continue
+    # Already theirs. Revising again cannot change what only they can
+    # decide, and each round sends the same question a second time.
+    if waiting_on_owner "$repo" "$slug"; then continue; fi
     log "$slug: product is answering the QA lead"
     ( cd "$repo" && ./product.sh "$slug" --revise ) 2>&1 | sed "s/^/  [product $slug] /"
     # The verdict is stale the moment the requirement changes, so it goes —
