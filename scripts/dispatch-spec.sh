@@ -405,6 +405,24 @@ sweep_one() {                       # sweep_one <repo> -> 0 if it ran something
   return 1
 }
 
+# A marker for an in-progress step, found at startup, is left over from a run
+# that did not finish: nothing can be in flight when the lane has just begun.
+# It is written before the work and deleted after, so a kill between the two
+# freezes that story for good -- the lane swept for four and a half hours
+# dispatching nothing because four of these survived a restart.
+#
+# `harden` and the question markers are NOT cleared. Those record that the
+# owner was asked something, which stays true across a restart; clearing them
+# would ask again.
+for _repo in "$ROOT"/*/; do
+  [ -f "$_repo/factory.conf" ] || continue
+  for _m in "$_repo"/spec/.tried-revise-* "$_repo"/spec/.tried-design-*; do
+    [ -e "$_m" ] || continue
+    rm -f "$_m"
+    log "cleared stale $(basename "$_m") — a previous run did not finish"
+  done
+done
+
 log "spec dispatcher up — watching $ROOT every ${EVERY}s"
 while :; do
   if ! busy; then
