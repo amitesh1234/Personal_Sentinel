@@ -20,6 +20,37 @@
 # ============================================================================
 set -uo pipefail
 
+# ask_line — the whole [ASK], not the part before the first quote.
+#
+# The reply is JSON, so a quotation mark inside an [ASK] is written \" and a
+# character class stopping at " or backslash cuts the question there. The owner
+# was sent "The check needs to ask the receiver" and said, correctly, that they
+# could not understand a single line: the rest of the sentence was discarded
+# between the model and Telegram.
+#
+# The grep remains as a fallback for a reply that is not valid JSON, reading to
+# end of line now rather than to the first quote. A truncated question still
+# beats no question; it is simply no longer the usual path.
+ask_line() {                        # ask_line <<< "$out"
+  local raw ask
+  raw="$(cat)"
+  ask="$(printf '%s' "$raw" | python3 -c '
+import json, re, sys
+raw = sys.stdin.read()
+try:
+    text = json.loads(raw).get("result") or ""
+except Exception:
+    text = ""
+if not isinstance(text, str) or not text:
+    text = raw
+m = re.search(r"^\s*\[ASK\].*$", text, re.M)
+print(m.group(0).strip() if m else "")
+' 2>/dev/null)"
+  [ -n "$ask" ] || ask="$(printf '%s' "$raw" | grep -oE '\[ASK\].*' | head -1)"
+  printf '%s' "$ask"
+}
+
+
 STORY="${1:?usage: product.sh <story-slug> [--answer <card-num>]}"
 MODE="${2:-}"
 CARD="${3:-}"
@@ -349,7 +380,7 @@ $FINDINGS — that is the QA lead's." \
     notify failed "$STORY: product's revision fails check-intake"; exit 1
   fi
 
-  ASKLINE="$(printf '%s' "$out" | grep -oE '\[ASK\][^"\\]*' | head -1)"
+  ASKLINE="$(ask_line <<< "$out")"
   if [ -n "$ASKLINE" ]; then
     record "$ASKLINE"
     record "[ASSIGN] human cycle=0 :: product revised what it could; the rest needs you"
@@ -452,7 +483,7 @@ fi
 #
 # The agent's own reply is the source: it was told to end with [ASK] when the
 # ask is incomplete, so that is what is looked for.
-ASKLINE="$(printf '%s' "$out" | grep -oE '\[ASK\][^"\\]*' | head -1)"
+ASKLINE="$(ask_line <<< "$out")"
 if [ -z "$ASKLINE" ]; then
   ASKLINE="$(grep -hoE '^\[ASK\].*' "requirements/$STORY.md" 2>/dev/null | head -1)"
 fi
