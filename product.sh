@@ -43,8 +43,21 @@ except Exception:
     text = ""
 if not isinstance(text, str) or not text:
     text = raw
-m = re.search(r"^\s*\[ASK\].*$", text, re.M)
-print(m.group(0).strip() if m else "")
+# The question is a PARAGRAPH, not a line. It wraps, and taking only the
+# first line cut one at "It decides the" -- the newline, not the quote,
+# which is the second cause of the same symptom. Read from [ASK] until the
+# next tag line or a blank line, then fold it back into one line, because
+# the journal format is one entry per line.
+lines, out = text.splitlines(), []
+for i, ln in enumerate(lines):
+    if re.match(r"^\s*\[ASK\]", ln):
+        out.append(ln.strip())
+        for nxt in lines[i + 1:]:
+            if not nxt.strip() or re.match(r"^\s*\[[A-Z]", nxt):
+                break
+            out.append(nxt.strip())
+        break
+print(" ".join(out).strip())
 ' 2>/dev/null)"
   [ -n "$ask" ] || ask="$(printf '%s' "$raw" | grep -oE '\[ASK\].*' | head -1)"
   printf '%s' "$ask"
