@@ -1017,6 +1017,20 @@ class _Handler(BaseHTTPRequestHandler):
         # The app IS the office. It is built and passing; what it needed was
         # /api/state in its own vocabulary, which /api/floor now serves.
         if path in ("/", ""):
+            # board.html is the default because it is the one that tells the
+            # truth. office-app.html derives "needs you" from whether a status
+            # has a button a human COULD press, so 26 untouched drafts assigned
+            # to the worker read as 26 tasks on the owner's desk, and the three
+            # questions genuinely waiting on them appear nowhere.
+            #
+            # Shipping the honest board at a second URL and leaving the old one
+            # at the root meant the owner kept landing on the broken count and
+            # seeing nothing change. A fix nobody is routed to is not a fix.
+            rel = "board.html"
+        elif path in ("/office", "/office/"):
+            # The compiled app. It lost its address when board.html took the
+            # root, which left no way back to it from anywhere -- a one-way
+            # door is worse than either page on its own.
             rel = "office-app.html"
         elif path in ("/canvas", "/canvas/"):
             rel = "office.html"

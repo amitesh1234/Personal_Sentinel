@@ -364,6 +364,32 @@ sweep_one() {                       # sweep_one <repo> -> 0 if it ran something
     return 0
   done
 
+  # 7. a finished story that product is allowed to land
+  #
+  # merge-story.sh with MERGE_BY=product refuses any caller that is not
+  # product, and the work lane runs as delivery with no way to become product.
+  # This lane IS product, so the step belongs here. What product accepts is
+  # that the story it specified is complete; every task in it was approved by
+  # the tech lead, which is neither its author nor its specifier.
+  #
+  # No preconditions are re-implemented: merge-story.sh already refuses a story
+  # with an unfinished task, one not ahead of the trunk, and a caller without
+  # the right account. The marker is keyed to the story branch TIP so a refusal
+  # is recorded once per state, not once per sweep.
+  _by="$(sed -n 's/^MERGE_BY=//p' "$repo/factory.conf" 2>/dev/null | head -1 | tr -d "\"'")"
+  if [ "$_by" = product ]; then
+    for _r in "$repo"/requirements/*.md; do
+      [ -f "$_r" ] || continue
+      _slug="$(basename "$_r" .md)"
+      _tip="$(git -C "$repo" rev-parse --short "story/$_slug" 2>/dev/null)" || continue
+      [ -n "$_tip" ] || continue
+      tried "$repo" merge "$_slug-$_tip" && continue
+      log "$_slug: product is trying to land the story on the trunk"
+      ( cd "$repo" && ./merge-story.sh "$_slug" ) 2>&1 | sed "s/^/  [merge $_slug] /"
+      return 0
+    done
+  fi
+
   # 6. a story written but not yet judged answerable
   for f in "$repo"/requirements/*.md; do
     [ -f "$f" ] || continue

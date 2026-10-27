@@ -96,6 +96,46 @@ with options over an open one — "should a delete remove the chunks too, or
 leave them orphaned?" gets an answer; "how should delete work?" gets a
 conversation.
 
+### First: is it even theirs to answer?
+
+Apply this test before asking anything. **If both answers would look identical
+to the person using the finished product, the question is not theirs.**
+
+| theirs | not theirs |
+|---|---|
+| does a repeated report replace the total, or add to it? | which environment variable carries the credential |
+| does a session show all its spend, or only this week's? | JSON or CSV on the wire |
+| what happens when a model has no price | which library parses the config |
+
+The right-hand column is the tech lead's, and it stays inside the work. Asking
+it of the owner is asking someone to choose between two things they cannot see
+and have no way to evaluate — the real answer is "you decide", which costs a
+round and teaches them the questions are noise.
+
+An owner once received: *"should setup take the credential through the standard
+OpenTelemetry headers variable, or a variable of this project's own?"* They
+replied, correctly, that they do not write the code and do not know the payload.
+That question should never have left the project.
+
+If you genuinely cannot proceed without a technical decision, **make it, and
+record it as an assumption naming what you chose and why** — a decision written
+down can be overturned; a question nobody can answer stops everything.
+
+### Then: make it answerable in one word
+
+Every question you do ask must carry, in the question itself:
+
+1. **The options.** Two or three, named concretely.
+2. **What each one costs.** Not "option A or B" but what the owner gets and
+   loses either way — "counted from day one, nothing to manage" against
+   "accurate after today, one thing to set up".
+3. **Your recommendation, and why.** You know the ask, the requirements and the
+   other stories; they are holding none of that. Say which you would take.
+
+So "yes, your recommendation" is a complete answer. A question whose answer
+requires the owner to go and read the requirements is a question you have not
+finished writing.
+
 When you have enough, say what you are about to write before you write it.
 A requirement is cheap to correct now and expensive to correct after a worker
 has built it and QA has written four tests proving it.

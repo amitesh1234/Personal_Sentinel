@@ -419,14 +419,28 @@ merge_ready() {                     # merge_ready <project-dir> -> 0 if it ran o
   case "$by" in
     ''|human)  return 1 ;;          # the default, and what this loop did before
     techlead)  ;;
-    *) log "$repo: MERGE_BY is '$by', which is neither human nor techlead" \
+    # product is a delegated merge, but NOT from this lane. merge-story.sh
+    # checks `id -un` and refuses anyone but product, and this dispatcher runs
+    # as delivery with no sudo path to product -- that separation is the point,
+    # not an obstacle. The spec lane runs as product and owns this step.
+    #
+    # Silently, because this lane previously logged the unrecognised key once
+    # every fifteen seconds: 722 identical lines, which is how a real message
+    # here would be missed.
+    product)   return 1 ;;
+    *) log "$repo: MERGE_BY is '$by', which is not human, techlead or product" \
            "— reading it as human and merging nothing"
        return 1 ;;
   esac
 
   raw="$(conf_val "$repo" TRUNK)"
   trunk="${raw:-main}"
-  if [ "$trunk" = main ]; then
+  # ...for the TECH LEAD only. The hazard named below is delivery -- the account
+  # that wrote the code -- landing on main through a local update-ref that the
+  # remote's pre-receive hook never sees. Product runs as `product`, writes no
+  # code and reviews none, so the refusal does not apply to it; merge-story.sh
+  # makes the same distinction and enforces the account with `id -un`.
+  if [ "$trunk" = main ] && [ "$by" = techlead ]; then
     why="TRUNK=main"; [ -n "$raw" ] || why="no TRUNK set, which means main"
     log "$repo: REFUSING TO MERGE — MERGE_BY=techlead with $why." \
         "merge-story.sh lands the trunk with a local 'git update-ref', which the" \

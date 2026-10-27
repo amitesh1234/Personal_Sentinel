@@ -496,6 +496,13 @@ dialog::backdrop{background:rgba(5,7,10,.6)}
   .cols{grid-template-columns:repeat(2,minmax(0,1fr))}
   .cols.flat{--colh:40vh}
 }
+
+.topnav{display:inline-flex;gap:2px;margin-left:14px;vertical-align:middle}
+.topnav a{padding:4px 10px;border-radius:6px;font-size:12px;letter-spacing:.04em;
+  text-transform:uppercase;color:#9fb0c6;text-decoration:none;border:1px solid transparent}
+.topnav a:hover{background:#1b2533;color:#e6edf6}
+.topnav a.on{background:#1f2b3d;color:#e6edf6;border-color:#2d3c52}
+.topnav a:focus-visible{outline:2px solid #4d94ff;outline-offset:2px}
 </style>
 </head>
 <body>
@@ -505,6 +512,7 @@ dialog::backdrop{background:rgba(5,7,10,.6)}
     <h1>The Second Key</h1>
     <span class="tag">Board</span>
   </div>
+<nav class="topnav" aria-label="Views"><a href="/" class="on">Board</a><a href="/office">Office</a><a href="/canvas">Canvas</a><a href="/gaps">Gaps</a></nav>
   <select class="ctl" id="proj" aria-label="Project"></select>
   <span class="spring"></span>
   <span class="stamp" id="stamp"></span>
@@ -1223,7 +1231,7 @@ function laneHTML(st) {
 }
 
 /* The lane's identity for collapse state. An orphan lane has no slug. */
-const laneKey = (st) => (st.orphan ? " orphan" : String(st.slug || ""));
+const laneKey = (st) => (st.orphan ? "__ORPHAN__" : String(st.slug || ""));
 
 function bar(prog) {
   const total = prog.tasks || 0;
@@ -1623,7 +1631,7 @@ $("q-clear").onclick = () => { S.search = ""; $("q-search").value = ""; $("q-sea
 $("lanes-expand").onclick = () => { S.collapsed.clear(); persistLanes(); render(true); };
 $("lanes-collapse").onclick = () => {
   for (const st of (S.board && S.board.stories) || []) S.collapsed.add(String(st.slug || ""));
-  S.collapsed.add(" orphan");
+  S.collapsed.add("__ORPHAN__");
   persistLanes();
   render(true);
 };
