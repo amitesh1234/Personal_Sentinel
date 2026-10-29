@@ -1027,6 +1027,12 @@ class _Handler(BaseHTTPRequestHandler):
             # at the root meant the owner kept landing on the broken count and
             # seeing nothing change. A fix nobody is routed to is not a fix.
             rel = "board.html"
+        elif path in ("/floor", "/floor/"):
+            # The whole-factory view, grouped by agent rather than by project.
+            # Routed by name like every other page: links reading /floor.html
+            # advertise an implementation detail and break the moment the file
+            # is renamed.
+            rel = "floor.html"
         elif path in ("/office", "/office/"):
             # The compiled app. It lost its address when board.html took the
             # root, which left no way back to it from anywhere -- a one-way

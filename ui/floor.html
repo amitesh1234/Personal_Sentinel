@@ -1,0 +1,1163 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The Second Key — floor</title>
+<style>
+/* =====================================================================
+   The Second Key — floor. Per-agent, whole-factory.
+
+   Tokens, spacing, type scale, card/chip/lane/drawer styles are taken from
+   ui/board.html so the two pages read as one product. The one deliberate
+   addition is a light-scheme translation of the same palette: board.html
+   pins `color-scheme: dark`, this page is legible either way.
+   ===================================================================== */
+:root{
+  color-scheme: dark light;
+  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", Inter, system-ui, sans-serif;
+  --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+
+  --bg:        #0e1014;
+  --bg-sunk:   #0a0c0f;
+  --panel:     #15181e;
+  --panel-2:   #1b1f27;
+  --raise:     #212632;
+  --line:      rgba(255,255,255,.10);
+  --line-soft: rgba(255,255,255,.06);
+  --line-hard: rgba(255,255,255,.20);
+
+  --ink:       #e9edf4;
+  --ink-2:     #b6bfcd;
+  --muted:     #8b95a5;
+  --faint:     #6b7484;
+
+  --done:      #41d992;
+  --flight:    #64a8ff;
+  --waiting:   #ffbe4d;
+  --pending:   #8b95a5;
+  --accent:    #8ea9ff;
+  --danger:    #ff7b72;
+
+  --r-lg: 14px; --r: 10px; --r-sm: 7px;
+  --shadow: 0 18px 46px rgba(0,0,0,.55);
+
+  /* the chip's own colour, overridden inline per story / per project */
+  --c-fg: var(--muted);
+  --c-fg-l: var(--muted);
+  --c-bg: transparent;
+  --c-bd: var(--line);
+}
+/* The same design, translated. Every token keeps its job: -bg is the page,
+   -panel sits on it, -line divides, -ink reads, and the four bucket hues keep
+   their meaning while gaining enough depth to survive a white background. */
+@media (prefers-color-scheme: light){
+  :root{
+    --bg:        #f2f4f8;
+    --bg-sunk:   #e7eaf1;
+    --panel:     #ffffff;
+    --panel-2:   #f6f8fb;
+    --raise:     #e9edf4;
+    --line:      rgba(12,18,30,.14);
+    --line-soft: rgba(12,18,30,.08);
+    --line-hard: rgba(12,18,30,.28);
+
+    --ink:       #10141b;
+    --ink-2:     #3b4454;
+    --muted:     #5a6473;
+    --faint:     #5f6978;
+
+    --done:      #0d7a4a;
+    --flight:    #1a5fbf;
+    --waiting:   #8a5a00;
+    --pending:   #5a6473;
+    --accent:    #2b4fc4;
+    --danger:    #b3261e;
+
+    --shadow: 0 18px 46px rgba(12,18,30,.22);
+  }
+}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{
+  margin:0; background:var(--bg); color:var(--ink);
+  font-family:var(--font); font-size:14px; line-height:1.5;
+  -webkit-font-smoothing:antialiased;
+  /* The page never scrolls, in either direction. Every scroll on this screen
+     belongs to a named region, which is what keeps a 10s poll from moving
+     anything you were looking at. */
+  display:flex; flex-direction:column; overflow:hidden;
+}
+button,input,select,textarea{font:inherit;color:inherit}
+button{cursor:pointer}
+:focus-visible{outline:2px solid var(--accent); outline-offset:2px; border-radius:4px}
+.num{font-variant-numeric:tabular-nums; font-feature-settings:"tnum" 1}
+.mono{font-family:var(--mono)}
+.glyph{font-size:.95em;line-height:1}
+.vh{position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;
+    clip:rect(0 0 0 0);white-space:nowrap;border:0}
+
+/* ===================================================================== topbar */
+.topbar{
+  flex:0 0 auto; display:flex; align-items:center; gap:14px; flex-wrap:wrap;
+  padding:10px 18px; background:var(--bg-sunk);
+  border-bottom:1px solid var(--line); min-height:52px;
+}
+.brand{display:flex;align-items:baseline;gap:9px;min-width:0}
+.brand h1{margin:0;font-size:15px;font-weight:650;letter-spacing:.2px;white-space:nowrap}
+.brand .tag{
+  font-size:10.5px;text-transform:uppercase;letter-spacing:.12em;color:var(--faint);
+  border:1px solid var(--line);border-radius:999px;padding:2px 7px;
+}
+.spring{flex:1 1 auto}
+.stamp{font-size:11.5px;color:var(--faint);white-space:nowrap;font-variant-numeric:tabular-nums}
+
+.topnav{display:inline-flex;gap:2px;vertical-align:middle;flex-wrap:wrap}
+.topnav a{padding:4px 10px;border-radius:6px;font-size:12px;letter-spacing:.04em;
+  text-transform:uppercase;color:var(--muted);text-decoration:none;border:1px solid transparent}
+.topnav a:hover{background:var(--raise);color:var(--ink)}
+.topnav a.on{background:var(--raise);color:var(--ink);border-color:var(--line-hard)}
+.topnav a:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+
+/* ==================================================================== toolbar
+   No project selector, by design. This page is the whole factory; the project
+   is a tag on the task, not a mode of the page. */
+.toolbar{
+  flex:0 0 auto; display:flex; align-items:center; gap:14px; flex-wrap:wrap;
+  padding:9px 18px; background:var(--panel); border-bottom:1px solid var(--line-soft);
+}
+.totals{display:flex;align-items:center;gap:9px;flex-wrap:wrap;font-size:13px;color:var(--ink-2)}
+.totals b{color:var(--ink);font-weight:650}
+.totals .dot{color:var(--faint)}
+.legend{display:flex;align-items:center;gap:12px;flex-wrap:wrap;font-size:11.5px;color:var(--faint)}
+.legend .k{display:inline-flex;align-items:center;gap:5px;white-space:nowrap}
+.linkish{background:none;border:0;color:var(--accent);font-size:12.5px;padding:4px 6px;border-radius:5px}
+.linkish:hover{background:rgba(142,169,255,.14)}
+
+/* ====================================================================== body */
+.floorscroll{flex:1 1 auto;overflow-y:auto;overflow-x:hidden;padding:14px 18px 22px}
+
+/* ====================================================================== lane
+   One lane per agent, in the order the factory hands work along. Shut by
+   default for the quiet ones; the state is remembered per agent. */
+.lane{
+  background:var(--panel);border:1px solid var(--line-soft);border-radius:var(--r-lg);
+  margin-bottom:12px;overflow:hidden;
+}
+.lane.sel{border-color:rgba(142,169,255,.5)}
+.lane.idle{background:transparent;border-style:dashed;border-color:var(--line-soft)}
+.lane-head{
+  display:flex;align-items:center;gap:10px;padding:10px 12px;background:var(--bg-sunk);
+  border-bottom:1px solid var(--line-soft);flex-wrap:wrap;
+}
+.lane.idle .lane-head{background:transparent}
+.lane-caret{
+  background:none;border:1px solid var(--line);border-radius:5px;color:var(--muted);
+  width:22px;height:22px;display:inline-flex;align-items:center;justify-content:center;
+  font-size:9px;flex:0 0 auto;
+}
+.lane-caret .c{display:inline-block;transition:transform .12s ease}
+.lane.open .lane-caret .c{transform:rotate(90deg)}
+.lane-caret[disabled]{opacity:.35;cursor:default}
+.who{
+  background:none;border:0;padding:0;text-align:left;min-width:0;flex:0 1 auto;
+  display:flex;flex-direction:column;gap:2px;color:var(--ink);
+}
+.who .t{font-size:14px;font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:46vw}
+.who .s{font-size:11.5px;color:var(--muted)}
+.who .s code{font-family:var(--mono);font-size:10.5px}
+button.who:hover .t{text-decoration:underline;text-decoration-color:var(--line-hard)}
+.lane-meta{display:flex;align-items:center;gap:12px;margin-left:auto;flex-wrap:wrap}
+.lane-meta .n{
+  font-size:11.5px;font-weight:650;color:var(--ink);background:var(--raise);
+  border-radius:999px;padding:1px 9px;min-width:26px;text-align:center;
+}
+.lane-meta .n.zero{color:var(--faint);background:transparent;border:1px solid var(--line-soft)}
+.bar{
+  display:flex;width:130px;height:6px;border-radius:999px;overflow:hidden;
+  background:rgba(128,140,160,.22);flex:0 0 auto;
+}
+.bar i{display:block;height:100%}
+.bar i.done{background:var(--done)}
+.bar i.in_flight{background:var(--flight)}
+.bar i.waiting{background:var(--waiting)}
+.bar i.pending{background:var(--pending)}
+
+/* the status line: every bucket, counted, with its glyph and its word */
+.statusline{
+  padding:9px 12px 11px 46px;font-size:12px;color:var(--faint);
+  display:flex;gap:14px;flex-wrap:wrap;border-top:1px solid transparent;
+}
+.lane.open .statusline{border-top-color:var(--line-soft);background:var(--panel)}
+.statusline .k{display:inline-flex;align-items:center;gap:5px;white-space:nowrap}
+.statusline .k.on{color:var(--ink-2)}
+.statusline .glyph.pending{color:var(--pending)}
+.statusline .glyph.in_flight{color:var(--flight)}
+.statusline .glyph.waiting{color:var(--waiting)}
+.statusline .glyph.done{color:var(--done)}
+.statusline .quiet{color:var(--muted)}
+
+.lane-body{padding:10px 12px 12px}
+.lane:not(.open) .lane-body{display:none}
+.rows{display:flex;flex-direction:column;gap:7px}
+
+/* ====================================================================== row */
+.trow{
+  display:flex;align-items:center;gap:9px;flex-wrap:wrap;width:100%;text-align:left;
+  background:var(--panel-2);border:1px solid var(--line-soft);
+  border-left:3px solid var(--line-hard);border-radius:var(--r-sm);
+  padding:8px 10px;color:var(--ink);min-width:0;
+}
+.trow:hover{background:var(--raise);border-color:var(--line)}
+.trow.sel{border-color:var(--accent);background:var(--raise);box-shadow:0 0 0 1px var(--accent)}
+.trow .tid{
+  font-family:var(--mono);font-size:11.5px;color:var(--muted);white-space:nowrap;
+  font-variant-numeric:tabular-nums;flex:0 0 auto;
+}
+.trow .tt{
+  font-size:13px;line-height:1.38;overflow-wrap:anywhere;flex:1 1 240px;min-width:0;
+}
+.trow.andon-red{border-left-color:var(--danger)}
+
+/* one chip style, two uses: the project tag and the story chip. The colour is
+   handed in as a custom property so the light scheme can darken only the text. */
+.schip{
+  font-size:9.5px;font-weight:700;letter-spacing:.07em;text-transform:uppercase;
+  border-radius:3px;padding:2px 6px;max-width:150px;overflow:hidden;
+  text-overflow:ellipsis;white-space:nowrap;flex:0 0 auto;
+  background:var(--c-bg);color:var(--c-fg);border:1px solid var(--c-bd);
+}
+@media (prefers-color-scheme: light){ .schip{color:var(--c-fg-l)} }
+.schip.proj{border-radius:999px;display:inline-flex;align-items:center;gap:4px}
+.schip.proj .sq{width:7px;height:7px;border-radius:2px;background:currentColor;flex:0 0 auto}
+
+.pill{
+  display:inline-flex;align-items:center;gap:5px;font-size:11px;
+  border:1px solid var(--line);border-radius:999px;padding:2px 9px;
+  background:var(--panel);color:var(--ink-2);white-space:nowrap;flex:0 0 auto;
+}
+.pill.b-pending   .glyph{color:var(--pending)}
+.pill.b-in_flight .glyph{color:var(--flight)}
+.pill.b-waiting   .glyph{color:var(--waiting)}
+.pill.b-done      .glyph{color:var(--done)}
+.pill.b-in_flight{border-color:rgba(100,168,255,.42)}
+.pill.b-waiting{border-color:rgba(255,190,77,.42)}
+.pill.b-done{border-color:rgba(65,217,146,.42)}
+
+/* ================================================================== hollows */
+.hollow{
+  border:1px dashed var(--line);border-radius:var(--r);padding:22px 18px;
+  text-align:center;color:var(--muted);font-size:13px;line-height:1.6;
+}
+.hollow b{display:block;color:var(--ink);font-size:14px;margin-bottom:5px}
+.nowork{
+  padding:4px 0 2px 34px;font-size:12.5px;color:var(--faint);
+}
+.err{
+  border:1px solid rgba(255,123,114,.45);background:rgba(255,123,114,.10);
+  color:var(--danger);border-radius:var(--r);padding:12px 14px;font-size:13px;
+  margin-bottom:12px;
+}
+
+/* =================================================================== drawer */
+.scrim{
+  position:fixed;inset:0;background:rgba(5,7,10,.62);z-index:40;
+  opacity:0;pointer-events:none;transition:opacity .14s ease;
+}
+.scrim.on{opacity:1;pointer-events:auto}
+.drawer{
+  position:fixed;top:0;right:0;bottom:0;z-index:50;
+  width:min(1000px,100vw - 24px);background:var(--panel);
+  border-left:1px solid var(--line-hard);box-shadow:var(--shadow);
+  display:flex;flex-direction:column;
+  /* Hidden, not merely slid off-screen: a translated panel keeps its close
+     button in the tab order, so Tab from the last row walked into a drawer
+     nobody had opened. `visibility` is stepped at the end of the slide out and
+     at the start of the slide in, so the animation still plays. */
+  transform:translateX(102%);visibility:hidden;
+  transition:transform .16s ease, visibility 0s linear .16s;
+}
+.drawer.on{transform:none;visibility:visible;transition:transform .16s ease, visibility 0s}
+.drawer-head{
+  display:flex;align-items:flex-start;gap:12px;padding:14px 16px;
+  border-bottom:1px solid var(--line);background:var(--bg-sunk);flex:0 0 auto;
+}
+.drawer-head .kind{font-size:10.5px;letter-spacing:.11em;text-transform:uppercase;color:var(--faint)}
+.drawer-head h3{margin:3px 0 2px;font-size:17px;font-weight:650;line-height:1.3;overflow-wrap:anywhere}
+.drawer-head .idline{font-family:var(--mono);font-size:11.5px;color:var(--faint);overflow-wrap:anywhere}
+.xbtn{
+  background:var(--panel-2);border:1px solid var(--line);border-radius:var(--r-sm);
+  color:var(--muted);width:30px;height:30px;flex:0 0 auto;font-size:13px;
+}
+.xbtn:hover{background:var(--raise);color:var(--ink)}
+.drawer-cols{
+  flex:1 1 auto;display:grid;grid-template-columns:minmax(0,1fr) 304px;gap:0;overflow:hidden;
+}
+.dw-main{overflow-y:auto;overflow-x:hidden;padding:16px 18px 28px;min-width:0}
+.dw-side{
+  overflow-y:auto;overflow-x:hidden;padding:16px 16px 28px;
+  border-left:1px solid var(--line-soft);background:var(--bg-sunk);min-width:0;
+}
+@media (max-width:900px){
+  .drawer-cols{grid-template-columns:minmax(0,1fr);overflow-y:auto}
+  .dw-main,.dw-side{overflow:visible}
+  .dw-side{border-left:0;border-top:1px solid var(--line-soft)}
+}
+.dblock{margin-bottom:20px}
+.dblock h4{
+  margin:0 0 9px;font-size:10.5px;letter-spacing:.11em;text-transform:uppercase;
+  color:var(--muted);font-weight:700;
+}
+.prose{font-size:13.5px;color:var(--ink-2);white-space:pre-wrap;overflow-wrap:anywhere}
+.sfield{margin-bottom:14px}
+.sfield .k{font-size:10.5px;letter-spacing:.09em;text-transform:uppercase;color:var(--muted);margin-bottom:4px}
+.sfield .v{font-size:13px;color:var(--ink);overflow-wrap:anywhere}
+.whoLine{display:inline-flex;align-items:center;gap:7px;flex-wrap:wrap}
+.unset{color:var(--faint);font-style:italic}
+.chips{display:flex;flex-wrap:wrap;gap:5px}
+.chip{
+  font-size:11.5px;font-family:var(--mono);background:var(--panel-2);
+  border:1px solid var(--line);border-radius:999px;padding:2px 8px;color:var(--ink-2);
+  overflow-wrap:anywhere;
+}
+.reqitem{border-left:2px solid var(--line-hard);padding:0 0 0 10px;margin-bottom:11px}
+.reqitem .rid{font-family:var(--mono);font-size:11px;color:var(--accent)}
+.reqitem p{margin:2px 0 0;font-size:13px;color:var(--ink-2);overflow-wrap:anywhere}
+.hops{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px}
+.hop{
+  font-size:11.5px;color:var(--ink-2);background:var(--panel-2);
+  border:1px solid var(--line-soft);border-radius:999px;padding:3px 9px;
+}
+.hop .o{color:var(--faint)}
+.feed{display:flex;flex-direction:column;gap:0}
+.ent{position:relative;padding:0 0 14px 20px;border-left:1px solid var(--line);margin-left:4px}
+.ent:last-child{border-left-color:transparent;padding-bottom:0}
+.ent::before{
+  content:"";position:absolute;left:-4.5px;top:5px;width:8px;height:8px;
+  border-radius:50%;background:var(--line-hard);
+}
+.ent.k-question::before{background:var(--waiting)}
+.ent.k-answer::before{background:var(--accent)}
+.ent.k-good::before{background:var(--done)}
+.ent.k-verdict::before{background:var(--danger)}
+.etop{display:flex;align-items:center;gap:7px;flex-wrap:wrap;margin-bottom:3px}
+.ekind{
+  font-size:9.5px;letter-spacing:.1em;text-transform:uppercase;font-weight:700;
+  color:var(--muted);border:1px solid var(--line);border-radius:3px;padding:1px 5px;
+}
+.ewho{font-size:11.5px;color:var(--faint);font-family:var(--mono)}
+.etext{font-size:13px;color:var(--ink);overflow-wrap:anywhere}
+.edetail{
+  font-size:12px;color:var(--ink-2);background:var(--bg-sunk);white-space:pre-wrap;
+  border:1px solid var(--line-soft);border-radius:var(--r-sm);padding:8px;margin-top:6px;
+  overflow-wrap:anywhere;
+}
+.needsyou{font-size:10.5px;font-weight:700;color:#241a00;background:#ffbe4d;border-radius:999px;padding:1px 7px}
+.settled{
+  font-size:10.5px;color:var(--done);border:1px solid rgba(65,217,146,.35);
+  border-radius:999px;padding:1px 7px;display:inline-flex;align-items:center;gap:4px;
+}
+
+/* =================================================================== footer */
+footer{
+  flex:0 0 auto;padding:7px 18px;background:var(--bg-sunk);
+  border-top:1px solid var(--line);font-size:11.5px;color:var(--faint);
+}
+footer code{font-family:var(--mono);color:var(--muted)}
+
+@media (max-width:1100px){ .who .t{max-width:38vw} }
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">
+    <h1>The Second Key</h1>
+    <span class="tag">Floor</span>
+  </div>
+  <nav class="topnav" aria-label="Views">
+    <a href="/">Board</a>
+    <a href="/office">Office</a>
+    <a href="/floor.html" class="on" aria-current="page">Floor</a>
+    <a href="/gaps">Gaps</a>
+  </nav>
+  <span class="spring"></span>
+  <span class="stamp" id="stamp">reading…</span>
+</header>
+
+<div class="toolbar">
+  <div class="totals num" id="totals">Loading…</div>
+  <span class="spring"></span>
+  <button class="linkish" id="all-open" type="button">Expand all</button>
+  <button class="linkish" id="all-shut" type="button">Collapse all</button>
+  <div class="legend" aria-hidden="true">
+    <span class="k"><span class="glyph" style="color:var(--pending)">○</span>To do</span>
+    <span class="k"><span class="glyph" style="color:var(--flight)">◐</span>In progress</span>
+    <span class="k"><span class="glyph" style="color:var(--waiting)">△</span>In review</span>
+    <span class="k"><span class="glyph" style="color:var(--done)">✓</span>Done</span>
+  </div>
+</div>
+
+<div class="floorscroll" id="floorscroll" data-scroll-key="floor">
+  <div id="lanes">
+    <div class="hollow"><b>Reading every project…</b><code>/api/projects</code>, then <code>/api/board</code> once per project.</div>
+  </div>
+</div>
+
+<footer><span id="foot"></span></footer>
+
+<div class="scrim" id="scrim"></div>
+<section class="drawer" id="drawer" role="dialog" aria-modal="false" aria-label="Task detail" tabindex="-1">
+  <div class="drawer-head">
+    <div style="min-width:0;flex:1">
+      <div class="kind" id="dw-kind">—</div>
+      <h3 id="dw-title">—</h3>
+      <div class="idline" id="dw-id"></div>
+    </div>
+    <button class="xbtn" id="dw-close" type="button" aria-label="Close detail (Esc)">✕</button>
+  </div>
+  <div class="drawer-cols">
+    <div class="dw-main" id="dw-main" data-scroll-key="dw-main"></div>
+    <div class="dw-side" id="dw-side" data-scroll-key="dw-side"></div>
+  </div>
+</section>
+
+<script>
+"use strict";
+/* =====================================================================
+   The Second Key — floor: all work, every project, grouped by agent.
+
+   Why it aggregates client-side. `GET /api/floor` with no ?project= answers
+   for the factory's own repo, where every agent holds nothing — so the one
+   endpoint named "floor" is the one that cannot draw this page. The honest
+   shape is: list the projects, ask /api/board for each, and group the tasks
+   by assignee. Two round trips per project instead of one, and the counts
+   are real.
+
+   There is no project selector on purpose. The owner's question is "who is
+   holding what", which has no project in it; the project rides along as a
+   tag on the task.
+   ===================================================================== */
+
+/* ---- the server's own table, copied verbatim (api.py TASK_BUCKET) ------- */
+const TASK_BUCKET = {
+  draft: "pending",   queued: "pending",
+  working: "in_flight", defect: "in_flight", review: "in_flight",
+  approved: "waiting", blocked: "waiting", landed: "waiting",
+  merged: "done",
+};
+// Unknown status => pending, the same fallback _story_progress takes: it
+// under-reports progress rather than inventing an alarm.
+const bucketOf = (s) => TASK_BUCKET[String(s || "draft")] || "pending";
+
+const BUCKETS = [
+  { id: "pending",   name: "To do",       glyph: "○", word: "not started" },
+  { id: "in_flight", name: "In progress", glyph: "◐", word: "in flight" },
+  { id: "waiting",   name: "In review",   glyph: "△", word: "with you" },
+  { id: "done",      name: "Done",        glyph: "✓", word: "done" },
+];
+const BUCKET_GLYPH = { pending: "○", in_flight: "◐", waiting: "△", done: "✓" };
+const BUCKET_NAME = { pending: "To do", in_flight: "In progress", waiting: "In review", done: "Done" };
+
+const STATUS_LABEL = {
+  blocked:  "blocked — needs you",
+  approved: "approved, ready to merge",
+  landed:   "merged into its story",
+  review:   "with QA",
+  defect:   "sent back",
+  working:  "in progress",
+  queued:   "queued for a worker",
+  draft:    "not started",
+  merged:   "merged",
+};
+function statusSentence(status) {
+  const raw = String(status || "unknown");
+  const label = STATUS_LABEL[raw];
+  if (!label) return raw;
+  return label.indexOf(raw) === 0 ? label : raw + " — " + label;
+}
+
+/* ---- the crew, in the order the factory hands work along ----------------
+   Hard-coded order and a hard-coded fallback name/role, then overlaid with
+   whatever /api/floor's crew[] says. The counts there are factory-only and
+   are deliberately ignored; the names and roles are not per-project facts,
+   so they are the one thing that endpoint can still be trusted for. */
+const AGENTS = [
+  { id: "human",     name: "You",         role: "decides" },
+  { id: "spec",      name: "Product",     role: "writes requirements" },
+  { id: "techlead",  name: "Tech lead",   role: "splits into tasks" },
+  { id: "work",      name: "Tech worker", role: "implements" },
+  { id: "qa-design", name: "QA lead",     role: "judges the requirements" },
+  { id: "qa-exec",   name: "QA worker",   role: "verifies" },
+];
+const AGENT_IDS = new Set(AGENTS.map((a) => a.id));
+/* Anything assigned to a name this table does not know still has to appear,
+   or the page would quietly lose work. One extra lane, shown only when it has
+   something in it. */
+const ELSEWHERE = "__elsewhere__";
+
+/* ---- stable colours ---------------------------------------------------- */
+const PALETTE = [
+  "#4d94ff", "#a07bff", "#2bb3a3", "#e3a13a",
+  "#e8689b", "#46b96b", "#3fb0d8", "#e8744f",
+];
+function fnv(s) {
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = (h * 16777619) >>> 0; }
+  return h >>> 0;
+}
+/* Hash for the first choice, then probe forward over a SORTED key list for
+   the next free colour — so two keys on screen never share a colour, and the
+   assignment does not depend on the order the API happened to answer in.
+   board.html does exactly this; the only change here is that the keys are
+   namespaced by project, because two projects may slug a story the same way. */
+function colorMapper() {
+  let cache = { key: "", map: new Map() };
+  return function (keys) {
+    const ks = keys.slice().sort();
+    const ck = ks.join("|");
+    if (cache.key === ck) return cache.map;
+    const map = new Map();
+    const taken = new Set();
+    const N = PALETTE.length;
+    for (const k of ks) {
+      const base = fnv(k) % N;
+      let i = 0;
+      while (i < N && taken.has((base + i) % N)) i++;
+      const idx = (base + i) % N;   // more keys than colours: fall back to the hash
+      taken.add(idx);
+      map.set(k, PALETTE[idx]);
+    }
+    cache = { key: ck, map: map };
+    return map;
+  };
+}
+const _projMap = colorMapper();
+const _storyMap = colorMapper();
+function projColor(id) {
+  const m = _projMap(S.projects.map((p) => String(p.id)));
+  return m.get(String(id)) || PALETTE[fnv(String(id)) % PALETTE.length];
+}
+function storyColor(key) {
+  if (!key) return "#6b7484";   // no story is not a colour, it is an absence
+  const m = _storyMap(Array.from(S.storyKeys).sort());
+  return m.get(key) || PALETTE[fnv(key) % PALETTE.length];
+}
+/* rgb() parts of a #rrggbb, for the alpha fills the chip needs. */
+function rgb(hex) {
+  const h = String(hex).replace("#", "");
+  return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)];
+}
+/* A darker cut of the same hue, for the light scheme. The chip's fill is a
+   13% wash either way; what changes is the text, which needs to be dark
+   enough to read on white. Computed here rather than with color-mix() so the
+   page does not depend on a CSS feature to stay legible. */
+function shade(hex, f) {
+  const c = rgb(hex).map((v) => Math.max(0, Math.min(255, Math.round(v * f))));
+  return "#" + c.map((v) => v.toString(16).padStart(2, "0")).join("");
+}
+function chipVars(hex) {
+  const c = rgb(hex);
+  const a = (al) => "rgba(" + c[0] + "," + c[1] + "," + c[2] + "," + al + ")";
+  return "--c-fg:" + hex + ";--c-fg-l:" + shade(hex, 0.58) +
+         ";--c-bg:" + a(".13") + ";--c-bd:" + a(".38");
+}
+/* A short label for a chip: the longest real word in the slug, which is the
+   part a person recognises. `claude-code-telemetry-setup` is TELEMETRY. */
+function shortLabel(slug, fallback) {
+  if (!slug) return fallback;
+  const words = String(slug).split(/[-_\s.]+/).filter(Boolean);
+  if (!words.length) return fallback;
+  let best = words[0];
+  for (const w of words) if (w.length > best.length) best = w;
+  return best.slice(0, 13).toUpperCase();
+}
+
+/* ------------------------------------------------------------------ storage */
+const LS_COLLAPSED = "tsk.floor.collapsed";
+function lsGet(k, fallback) {
+  try {
+    const v = localStorage.getItem(k);
+    return v === null ? fallback : JSON.parse(v);
+  } catch (e) { return fallback; }
+}
+function lsSet(k, v) {
+  try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* private mode */ }
+}
+
+/* -------------------------------------------------------------------- state */
+const S = {
+  projects: [],            // [{id, name, key, ...}] from /api/projects
+  boards: new Map(),       // project id -> /api/board payload
+  tasks: [],               // every task, every project, flattened and enriched
+  stories: new Map(),      // "proj::slug" -> story object (+ .project)
+  storyKeys: new Set(),    // every "proj::slug" on screen, for the colour map
+  crew: new Map(),         // agent id -> {name, role} from /api/floor
+  collapsed: new Set(lsGet(LS_COLLAPSED, []) || []),
+  open: null,              // the open task's key, "proj::id"
+  threads: new Map(),      // "proj::id" -> {entries, hops} | {error}
+  errors: [],              // per-project load failures, shown not swallowed
+  stamp: "",
+  booted: false,
+  sig: "",
+  lastFocus: null,
+};
+
+const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) =>
+  ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const $ = (id) => document.getElementById(id);
+const plural = (n, one, many) => (n === 1 ? one : many);
+const tkey = (projId, taskId) => String(projId) + "::" + String(taskId);
+
+async function getJSON(url) {
+  const r = await fetch(url, { cache: "no-store" });
+  const j = await r.json().catch(() => ({ error: "unreadable response" }));
+  if (!r.ok) throw new Error(j.error || ("HTTP " + r.status));
+  if (j && j.error) throw new Error(j.error);
+  return j;
+}
+
+/* ====================================================================== load */
+
+/* The crew's names and roles. One call, at boot, and a failure is survivable:
+   AGENTS already carries the same six names. */
+async function loadCrew() {
+  try {
+    const j = await getJSON("/api/floor");
+    for (const c of j.crew || []) {
+      if (!c || !c.id) continue;
+      S.crew.set(String(c.id), {
+        name: String(c.name || c.label || ""),
+        role: String(c.role || ""),
+      });
+    }
+  } catch (e) { /* the fallback table stands */ }
+}
+
+async function loadAll() {
+  const pj = await getJSON("/api/projects");
+  S.projects = (pj.projects || []).slice();
+
+  const errs = [];
+  const boards = new Map();
+  /* Match on `id`. The server's _project() compares id, so ?project=<key>
+     silently answers for the default project instead — which is how a
+     per-agent total ends up wrong in a way nothing on screen admits to. */
+  await Promise.all(S.projects.map(async (p) => {
+    const id = String(p.id);
+    try {
+      boards.set(id, await getJSON("/api/board?project=" + encodeURIComponent(id)));
+    } catch (e) {
+      // Keep the last good board for this project rather than dropping its
+      // tasks out of every agent's count. A stale lane beats a lane that lies.
+      const was = S.boards.get(id);
+      if (was) boards.set(id, was);
+      errs.push(String(p.name || id) + " — " + e.message);
+    }
+  }));
+  S.boards = boards;
+  S.errors = errs;
+  S.stamp = new Date().toLocaleTimeString();
+  flatten();
+}
+
+/* Every task in the factory, in one list, each one told which project it came
+   from. This is the whole point of the page. */
+function flatten() {
+  const out = [];
+  const stories = new Map();
+  const keys = new Set();
+  for (const p of S.projects) {
+    const id = String(p.id);
+    const b = S.boards.get(id);
+    if (!b) continue;
+    const pname = String(p.name || id);
+    const take = (t, storySlug) => {
+      if (!t) return;
+      const sk = storySlug ? id + "::" + storySlug : "";
+      out.push({
+        t: t,
+        proj: id,
+        projName: pname,
+        projKey: String(p.key || ""),
+        storyKey: sk,
+        key: tkey(id, t.id),
+        bucket: bucketOf(t.status),
+        assignee: String(t.assignee || ""),
+      });
+    };
+    for (const st of b.stories || []) {
+      const slug = String(st.slug || "");
+      const sk = id + "::" + slug;
+      stories.set(sk, { st: st, proj: id, projName: pname, slug: slug });
+      keys.add(sk);
+      for (const t of st.tasks || []) take(t, slug);
+    }
+    for (const t of b.orphan_tasks || []) take(t, "");
+  }
+  out.sort((a, c) => String(a.t.id).localeCompare(String(c.t.id)) ||
+                     a.proj.localeCompare(c.proj));
+  S.tasks = out;
+  S.stories = stories;
+  S.storyKeys = keys;
+}
+
+/* The thread is fetched when a task is opened, not for all 26 on every poll —
+   that would be 26 requests every 10 seconds to render one panel nobody has
+   asked for yet. The open one is refreshed by the poll. */
+async function loadThread(key, projId, taskId) {
+  try {
+    const j = await getJSON("/api/thread?project=" + encodeURIComponent(projId) +
+                            "&card=" + encodeURIComponent(taskId));
+    S.threads.set(key, { entries: j.entries || [], hops: j.hops || [] });
+  } catch (e) {
+    // Keep whatever we had; a stale thread beats a panel that errors out.
+    S.threads.set(key, S.threads.get(key) || { entries: [], hops: [], error: e.message });
+  }
+}
+
+/* ======================================================= derived quantities */
+function tally(list) {
+  const c = { tasks: list.length, pending: 0, in_flight: 0, waiting: 0, done: 0 };
+  for (const r of list) c[r.bucket]++;
+  return c;
+}
+function laneFor(agentId) {
+  if (agentId === ELSEWHERE) return S.tasks.filter((r) => !AGENT_IDS.has(r.assignee));
+  return S.tasks.filter((r) => r.assignee === agentId);
+}
+function agentMeta(a) {
+  const live = S.crew.get(a.id);
+  return {
+    name: (live && live.name) || a.name,
+    role: (live && live.role) || a.role,
+  };
+}
+function findRow(key) {
+  return S.tasks.find((r) => r.key === key) || null;
+}
+
+/* ========================================================================= UI
+   Exactly what a 10s poll must not destroy: every region's scroll offset, the
+   caret, and the drawer. */
+function captureUI() {
+  const scrolls = {};
+  document.querySelectorAll("[data-scroll-key]").forEach((el) => {
+    scrolls[el.getAttribute("data-scroll-key")] = el.scrollTop;
+  });
+  return { scrolls: scrolls };
+}
+function restoreUI(snap) {
+  document.querySelectorAll("[data-scroll-key]").forEach((el) => {
+    const v = snap.scrolls[el.getAttribute("data-scroll-key")];
+    if (v != null) el.scrollTop = v;
+  });
+}
+
+/** A signature of everything the DOM depends on, so an unchanged poll is a
+    no-op and cannot move anything you were reading. */
+function signature() {
+  const parts = [
+    S.booted ? "1" : "0",
+    S.open || "",
+    Array.from(S.collapsed).sort().join(","),
+    S.errors.join("|"),
+    S.projects.map((p) => p.id + "/" + p.name).join("|"),
+  ];
+  for (const r of S.tasks) {
+    parts.push(r.key + ":" + r.t.status + ":" + r.assignee + ":" + (r.t.title || "") +
+               ":" + (r.t.andon || "") + ":" + (r.t.review_cycles || 0));
+  }
+  for (const id of Array.from(S.crew.keys()).sort()) {
+    const c = S.crew.get(id);
+    parts.push("c" + id + c.name + c.role);
+  }
+  if (S.open) {
+    const th = S.threads.get(S.open);
+    parts.push("th" + (th
+      ? (th.error || "") + (th.entries || []).map((e) => e.kind + (e.id || "") + (e.settled ? "1" : "0")).join(",")
+      : "pending"));
+  }
+  return parts.join("§");
+}
+
+function render(force) {
+  const sig = signature();
+  if (!force && sig === S.sig) return;   // nothing changed: do not touch the DOM
+  S.sig = sig;
+  const snap = captureUI();
+  renderHead();
+  renderLanes();
+  renderDrawer();
+  renderFoot();
+  restoreUI(snap);
+}
+
+function renderHead() {
+  $("stamp").textContent = S.stamp ? "read " + S.stamp + " · polls every 10s" : "reading…";
+  const n = S.tasks.length;
+  const np = S.projects.length;
+  // "working" is holding at least one task. With 26 drafts on one worker that
+  // is 1 of 6, which is the true shape of the factory right now.
+  const busy = AGENTS.filter((a) => laneFor(a.id).length > 0).length;
+  $("totals").innerHTML =
+    "<b>" + n + "</b> " + plural(n, "task", "tasks") +
+    ' <span class="dot">·</span> <b>' + np + "</b> " + plural(np, "project", "projects") +
+    ' <span class="dot">·</span> <b>' + busy + "</b> " +
+    plural(busy, "agent", "agents") + " working";
+}
+
+function projChip(r) {
+  const colour = projColor(r.proj);
+  return '<span class="schip proj" style="' + chipVars(colour) + '" title="project: ' +
+    esc(r.projName) + " (" + esc(r.proj) + ')">' +
+    '<span class="sq" aria-hidden="true"></span>' +
+    esc(r.projKey || shortLabel(r.proj, "PROJECT")) + "</span>";
+}
+function storyChip(r) {
+  const colour = storyColor(r.storyKey);
+  const slug = String(r.t.story || "");
+  return '<span class="schip" style="' + chipVars(colour) + '" title="story: ' +
+    esc(slug || "none") + '">' + esc(shortLabel(slug, "NO STORY")) + "</span>";
+}
+function statusPill(r) {
+  return '<span class="pill b-' + r.bucket + '" title="' + esc(statusSentence(r.t.status)) +
+    " · " + esc(BUCKET_NAME[r.bucket]) + '">' +
+    '<span class="glyph" aria-hidden="true">' + BUCKET_GLYPH[r.bucket] + "</span>" +
+    esc(String(r.t.status || "unknown")) + "</span>";
+}
+
+function rowHTML(r) {
+  const sel = S.open === r.key;
+  const colour = r.storyKey ? storyColor(r.storyKey) : "#6b7484";
+  const red = String(r.t.andon || "") === "red";
+  return '<button class="trow' + (sel ? " sel" : "") + (red ? " andon-red" : "") +
+    '" type="button" data-task="' + esc(r.key) + '"' +
+    (red ? "" : ' style="border-left-color:' + colour + '"') + ">" +
+    '<span class="tid">' + esc(String(r.t.id)) + "</span>" +
+    '<span class="tt">' + esc(r.t.title || r.t.slug || "(untitled)") + "</span>" +
+    projChip(r) + storyChip(r) + statusPill(r) +
+  "</button>";
+}
+
+function bar(c) {
+  if (!c.tasks) return '<div class="bar" aria-hidden="true"></div>';
+  const seg = ["done", "in_flight", "waiting", "pending"].map((k) => {
+    const n = c[k] || 0;
+    return n ? '<i class="' + k + '" style="width:' + ((n / c.tasks) * 100).toFixed(3) + '%"></i>' : "";
+  }).join("");
+  return '<div class="bar" aria-hidden="true">' + seg + "</div>";
+}
+
+function laneHTML(agentId, meta, list) {
+  const c = tally(list);
+  const open = c.tasks > 0 && !S.collapsed.has(agentId);
+  const sel = S.open && list.some((r) => r.key === S.open);
+  const idle = c.tasks === 0;
+
+  /* An agent with nothing is a fact about the factory, not a failure of the
+     page: every bucket reads 0 and the lane says so in words. */
+  const statusline = idle
+    ? '<span class="quiet">Nothing assigned — no task anywhere in the factory names this agent.</span>'
+    : BUCKETS.map((b) => {
+        const n = c[b.id] || 0;
+        return '<span class="k' + (n ? " on" : "") + '">' +
+          '<span class="glyph ' + b.id + '" aria-hidden="true">' + b.glyph + "</span>" +
+          '<span class="num">' + n + "</span> " + esc(b.word) + "</span>";
+      }).join("");
+
+  const head =
+    '<div class="lane-head">' +
+      '<button class="lane-caret" type="button" data-lane="' + esc(agentId) + '"' +
+        (idle ? " disabled" : "") +
+        ' aria-expanded="' + (open ? "true" : "false") + '" aria-label="' +
+        (open ? "Collapse " : "Expand ") + esc(meta.name) + '">' +
+        '<span class="c" aria-hidden="true">▶</span></button>' +
+      (idle
+        ? '<span class="who"><span class="t">' + esc(meta.name) + "</span>" +
+          '<span class="s">' + esc(meta.role) + " · <code>" + esc(agentId) + "</code></span></span>"
+        : '<button class="who" type="button" data-lane="' + esc(agentId) + '">' +
+          '<span class="t">' + esc(meta.name) + "</span>" +
+          '<span class="s">' + esc(meta.role) + " · <code>" + esc(agentId) + "</code></span></button>") +
+      '<span class="lane-meta">' +
+        bar(c) +
+        '<span class="n num' + (c.tasks ? "" : " zero") + '" title="' + c.tasks + " " +
+          plural(c.tasks, "task", "tasks") + '">' + c.tasks + "</span>" +
+      "</span>" +
+    "</div>";
+
+  const body = '<div class="lane-body"><div class="rows">' +
+    list.map(rowHTML).join("") + "</div></div>";
+
+  return '<article class="lane' + (open ? " open" : "") + (sel ? " sel" : "") +
+    (idle ? " idle" : "") + '">' +
+    head + '<div class="statusline">' + statusline + "</div>" + (idle ? "" : body) +
+    "</article>";
+}
+
+function renderLanes() {
+  const out = [];
+  if (S.errors.length) {
+    out.push('<div class="err"><b>Some projects would not load.</b> ' +
+      S.errors.map(esc).join(" · ") +
+      " — the lanes below are missing their tasks.</div>");
+  }
+  if (!S.booted) {
+    out.push('<div class="hollow"><b>Reading every project…</b><code>/api/projects</code>, then ' +
+      "<code>/api/board</code> once per project.</div>");
+    $("lanes").innerHTML = out.join("");
+    return;
+  }
+  if (!S.projects.length) {
+    out.push('<div class="hollow"><b>No projects.</b>' +
+      "<code>/api/projects</code> returned an empty list, so there is nothing to group.</div>");
+    $("lanes").innerHTML = out.join("");
+    return;
+  }
+  for (const a of AGENTS) out.push(laneHTML(a.id, agentMeta(a), laneFor(a.id)));
+  const rest = laneFor(ELSEWHERE);
+  if (rest.length) {
+    out.push(laneHTML(ELSEWHERE,
+      { name: "Elsewhere", role: "assigned to a name the crew table does not know" }, rest));
+  }
+  $("lanes").innerHTML = out.join("");
+}
+
+/* ===================================================================== drawer */
+function field(k, v) {
+  return '<div class="sfield"><div class="k">' + esc(k) + '</div><div class="v">' + v + "</div></div>";
+}
+const unset = (why) => '<span class="unset">' + esc(why || "unset") + "</span>";
+function chipList(list, empty) {
+  const xs = (list || []).filter((x) => x != null && x !== "");
+  if (!xs.length) return unset(empty);
+  return '<div class="chips">' + xs.map((x) => '<span class="chip">' + esc(x) + "</span>").join("") + "</div>";
+}
+
+function renderDrawer() {
+  const dw = $("drawer"), sc = $("scrim");
+  const r = S.open ? findRow(S.open) : null;
+  if (!r) {
+    dw.classList.remove("on"); sc.classList.remove("on");
+    dw.setAttribute("aria-hidden", "true");
+    $("dw-main").innerHTML = ""; $("dw-side").innerHTML = "";
+    $("dw-kind").textContent = "—"; $("dw-title").textContent = "—"; $("dw-id").textContent = "";
+    return;
+  }
+  dw.classList.add("on"); sc.classList.add("on");
+  dw.removeAttribute("aria-hidden");
+
+  const t = r.t;
+  $("dw-kind").textContent = "Task · " + r.projName;
+  $("dw-title").textContent = t.title || t.slug || "(untitled)";
+  $("dw-id").textContent = String(t.id) + " · " + r.proj + " · " + (t.path || "no path");
+
+  const story = S.stories.get(r.storyKey);
+  const reqs = ((story && story.st.requirements) || []).filter(
+    (q) => (t.claims || []).indexOf(q.id) !== -1);
+  const desc = (story && story.st.description) || "";
+
+  $("dw-main").innerHTML = [
+    '<div class="dblock"><h4>Description</h4>' +
+      (desc
+        ? '<div class="prose">' + esc(desc) + "</div>"
+        : '<div class="prose">' + unset("no description — /api/board carries no prose for a task") + "</div>") +
+      '<div style="margin-top:9px;font-size:12.5px;color:var(--faint)">The task file is ' +
+      '<span class="chip">' + esc(t.path || "unknown") + "</span> in <span class=\"chip\">" +
+      esc(r.proj) + "</span>.</div></div>",
+    reqs.length
+      ? '<div class="dblock"><h4>What it claims — ' + reqs.length + "</h4>" +
+        reqs.map((q) => '<div class="reqitem"><span class="rid">' + esc(q.id) + "</span><p>" +
+          esc(q.text) + "</p></div>").join("") + "</div>"
+      : "",
+    '<div class="dblock"><h4>Activity</h4>' + feedHTML(r) + "</div>",
+  ].join("");
+
+  const maxCycles = (S.boards.get(r.proj) || {}).max_review_cycles || null;
+  const a = r.assignee;
+  $("dw-side").innerHTML = [
+    field("Status", statusPill(r) +
+      '<div style="margin-top:6px;font-size:12px;color:var(--faint)">' +
+      "bucket: " + esc(BUCKET_NAME[r.bucket]) + " · reads as: " +
+      esc(statusSentence(t.status)) + "</div>"),
+    field("Project", '<span class="whoLine">' + projChip(r) + " " + esc(r.projName) + "</span>"),
+    field("Assignee", a
+      ? (a === "human" ? "You — nobody else will move it" : esc(a))
+      : unset("unassigned")),
+    field("Story", story
+      ? storyChip(r) + " " + esc(story.st.title || story.slug)
+      : (t.story ? esc(t.story) : unset("no story"))),
+    field("Department", t.department ? esc(t.department) : unset()),
+    field("Claims", chipList(t.claims, "no requirement claimed")),
+    field("Depends on", chipList(t.depends_on, "nothing — it can start whenever a worker is free")),
+    field("Branch", t.branch ? '<span class="chip">' + esc(t.branch) + "</span>"
+      : unset("no branch — work has not started")),
+    field("Files it may touch", chipList(t.files, "no files named")),
+    field("Priority", t.priority == null || t.priority === "" ? unset() : esc(t.priority)),
+    field("Tier", t.tier == null || t.tier === "" ? unset() : esc(t.tier)),
+    field("Review cycles", '<span class="num">' + (t.review_cycles == null ? 0 : t.review_cycles) +
+      (maxCycles ? " of " + maxCycles : "") + "</span>"),
+    field("Andon", t.andon ? esc(t.andon) : unset()),
+  ].join("");
+}
+
+const QUESTION_KINDS = new Set(["SCOPE", "CLARIFY", "ASK"]);  // api.py _DECIDES
+const ENTRY_TONE = {
+  SCOPE: "question", CLARIFY: "question", ASK: "question",
+  DEFECT: "verdict", BLOCKED: "verdict", INCOMPLETE: "verdict", REWORK: "verdict",
+  WEAK_TEST: "verdict", "SPLIT-WRONG": "verdict", "WEAK-TEST": "verdict",
+  READY: "good", PASS: "good", APPROVED: "good", APPROVE: "good",
+  MERGED: "good", LANDED: "good", PREFERENCE: "good",
+  ANSWER: "answer", ASSIGN: "plain", TEXT: "plain",
+};
+
+/* The thread as an activity feed, oldest first. The entries carry no
+   timestamps, so none are shown: an invented one is worse than none. */
+function feedHTML(r) {
+  const th = S.threads.get(r.key);
+  if (!th) return '<div class="hollow">Loading the thread…</div>';
+  if (th.error) return '<div class="err">thread unavailable — ' + esc(th.error) + "</div>";
+  const es = th.entries || [];
+  if (!es.length) {
+    return '<div class="hollow"><b>Nothing has happened yet.</b>' +
+      "No agent has picked this task up, so there are no hand-offs or verdicts to read." +
+      "</div>";
+  }
+  const hops = (th.hops || []).map((h) =>
+    '<span class="hop">' + esc(h.label || h.who || "unassigned") +
+    (h.cycle ? ' <span class="o num">cycle ' + esc(h.cycle) + "</span>" : "") +
+    ' <span class="o">' + esc(h.outcomeLabel || h.outcome || "") + "</span></span>").join("");
+  const body = es.map((e) => {
+    const tone = ENTRY_TONE[e.kind] || "plain";
+    const isQ = QUESTION_KINDS.has(e.kind);
+    const text = isQ ? (e.ask || e.text || "") : (e.text || "");
+    const who = String(e.who || "");
+    const showWho = who && who !== text && who.length < 60;
+    return '<div class="ent k-' + tone + '">' +
+      '<div class="etop">' +
+        '<span class="ekind">' + esc(e.kind) + "</span>" +
+        (showWho ? '<span class="ewho">' + esc(who) + "</span>" : "") +
+        (e.meta ? '<span class="ewho">' + esc(e.meta) + "</span>" : "") +
+        (isQ && e.settled ? '<span class="settled"><span aria-hidden="true">✓</span>settled</span>' : "") +
+        (isQ && !e.settled ? '<span class="needsyou">needs you</span>' : "") +
+      "</div>" +
+      (text ? '<div class="etext">' + esc(text) + "</div>" : "") +
+      (e.detail ? '<div class="edetail">' + esc(e.detail) + "</div>" : "") +
+    "</div>";
+  }).join("");
+  return (hops ? '<div class="hops">' + hops + "</div>" : "") + '<div class="feed">' + body + "</div>";
+}
+
+function renderFoot() {
+  const per = S.projects.map((p) => {
+    const n = S.tasks.filter((r) => r.proj === String(p.id)).length;
+    return esc(String(p.id)) + " <b class=\"num\">" + n + "</b>";
+  }).join(" · ");
+  $("foot").innerHTML =
+    "Every task from every project, grouped by <code>assignee</code>. Buckets are " +
+    "<code>TASK_BUCKET</code>'s four, from <code>src/factory/api.py</code>: " +
+    "<code>draft·queued</code> → To do, <code>working·defect·review</code> → In progress, " +
+    "<code>approved·blocked·landed</code> → In review, <code>merged</code> → Done. " +
+    "Aggregated client-side from <code>/api/board?project=&lt;id&gt;</code> because " +
+    "<code>/api/floor</code> with no project answers for the factory's own repo only. " +
+    "Contributing: " + (per || "nothing") + ".";
+}
+
+/* ==================================================================== actions */
+function openTask(key, fromEl) {
+  // A selector, not the node: the node does not survive the next render.
+  S.lastFocus = null;
+  if (fromEl && fromEl.getAttribute) {
+    const v = fromEl.getAttribute("data-task");
+    if (v) S.lastFocus = '[data-task="' + v.replace(/"/g, '\\"') + '"]';
+  }
+  const r = findRow(key);
+  if (!r) return;
+  S.open = key;
+  S.collapsed.delete(r.assignee);          // never open a drawer onto a shut lane
+  if (!AGENT_IDS.has(r.assignee)) S.collapsed.delete(ELSEWHERE);
+  persist();
+  render(true);
+  const dw = $("drawer");
+  if (dw) dw.focus({ preventScroll: true });
+  if (!S.threads.has(key)) loadThread(key, r.proj, r.t.id).then(() => render(false));
+}
+function closeDrawer() {
+  if (!S.open) return;
+  // Focus out of the drawer BEFORE it is hidden — focus parked inside a hidden
+  // panel is a screen reader dead end.
+  const sel = S.lastFocus;
+  S.open = null; S.lastFocus = null;
+  if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+  render(true);
+  if (sel) {
+    const el = document.querySelector(sel);
+    if (el) { try { el.focus({ preventScroll: true }); } catch (e) { /* ignore */ } }
+  }
+}
+function persist() { lsSet(LS_COLLAPSED, Array.from(S.collapsed)); }
+function toggleLane(id) {
+  if (S.collapsed.has(id)) S.collapsed.delete(id); else S.collapsed.add(id);
+  persist();
+  render(true);
+}
+
+document.addEventListener("click", (ev) => {
+  const el = ev.target;
+  if (!el || !el.closest) return;
+  const row = el.closest("[data-task]");
+  if (row) { openTask(row.getAttribute("data-task"), row); return; }
+  const lane = el.closest("[data-lane]");
+  if (lane && !lane.disabled) { toggleLane(lane.getAttribute("data-lane")); return; }
+  if (el.closest("#scrim")) { closeDrawer(); return; }
+  if (el.closest("#dw-close")) { closeDrawer(); return; }
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && S.open) { e.preventDefault(); closeDrawer(); }
+});
+
+$("all-open").onclick = () => { S.collapsed.clear(); persist(); render(true); };
+$("all-shut").onclick = () => {
+  for (const a of AGENTS) S.collapsed.add(a.id);
+  S.collapsed.add(ELSEWHERE);
+  persist(); render(true);
+};
+
+/* A scheme flip is a re-render, not a reload: the chips carry a light and a
+   dark text colour and CSS picks, but the legend's inline colours do not. */
+if (window.matchMedia) {
+  const mq = window.matchMedia("(prefers-color-scheme: light)");
+  const onFlip = () => render(true);
+  if (mq.addEventListener) mq.addEventListener("change", onFlip);
+  else if (mq.addListener) mq.addListener(onFlip);
+}
+
+/* ====================================================================== loop */
+let polling = false;
+async function refresh() {
+  if (polling) return;
+  polling = true;
+  try {
+    await loadAll();
+  } catch (e) {
+    S.errors = ["/api/projects — " + e.message];
+  } finally {
+    polling = false;
+  }
+  S.booted = true;
+  if (S.open && S.threads.has(S.open)) {
+    const r = findRow(S.open);
+    if (r) await loadThread(S.open, r.proj, r.t.id);
+  }
+  render(false);
+}
+
+(async function start() {
+  await loadCrew();
+  await refresh();
+  render(true);
+  setInterval(refresh, 10000);
+})();
+</script>
+</body>
+</html>

@@ -2183,3 +2183,62 @@ Error generating stack: `+s.message+`
     <div id="root"></div>
   </body>
 </html>
+
+<!-- =====================================================================
+     Appended nav overlay — not part of the app bundle, and not touching it.
+
+     Why: the only outbound link anywhere in this 332 KB bundle is `/new`.
+     The row of Office / Board / Requirements in the topbar is the app's own
+     `role="tablist"` of <button>s, so it moves this page's view and goes
+     nowhere else — which made the floor a one-way door once board.html took
+     the root. Three links fix that.
+
+     Why it is safe to append. It is appended AFTER </html>, so not one
+     existing byte moves; the parser reparents both elements into <body>,
+     where they become siblings of #root. React owns #root and nothing
+     outside it, so a re-render cannot remove them and this cannot appear in
+     the app's tree. Every selector is prefixed `tsk-nav`; there is no
+     element, `*`, `:root` or descendant-of-nothing rule, so nothing here can
+     reach the app's own DOM. No script, no font, no image, no network.
+
+     Why bottom-right, 52px up. The app already owns the corners: .fx-panel
+     is fixed top-right (z 70), .fx-auth is fixed right/bottom-14 (z 60,
+     ~28px tall), .fx-side is the full-height left rail. 52px clears .fx-auth
+     with a 10px gap. The pixel art is .pixel-scene, `margin:0 auto` and
+     sized from the viewport height — so it is centred with gutters, and this
+     sits in the gutter, over no part of it. z-index 80 is above the app's
+     highest because a way out that a panel can cover is the bug again.
+     ===================================================================== */ -->
+<style>
+.tsk-nav{
+  position:fixed; right:14px; bottom:52px; z-index:80;
+  display:flex; align-items:center; gap:2px;
+  padding:4px 5px; border-radius:999px;
+  background:#131316cc; border:1px solid #ffffff1f;
+  -webkit-backdrop-filter:blur(8px); backdrop-filter:blur(8px);
+  box-shadow:0 6px 18px rgba(0,0,0,.35);
+  font:11.5px/1 -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;
+  /* Quiet until you look for it. Opacity, not visibility: it must still be
+     findable by eye, and it must still be in the tab order. */
+  opacity:.42; transition:opacity .16s ease;
+}
+.tsk-nav:hover,.tsk-nav:focus-within{opacity:1}
+.tsk-nav-lbl{
+  padding:0 6px 0 4px; color:#8a8a92;
+  font-size:9.5px; letter-spacing:.11em; text-transform:uppercase;
+}
+.tsk-nav-a{
+  display:inline-block; padding:5px 10px; border-radius:999px;
+  color:#d8d8de; text-decoration:none; border:1px solid transparent;
+  white-space:nowrap;
+}
+.tsk-nav-a:hover{background:#2a2a2e; color:#f5f5f7; border-color:#ffffff24}
+.tsk-nav-a:focus-visible{outline:2px solid #ffce80; outline-offset:2px}
+@media (prefers-reduced-motion: reduce){ .tsk-nav{transition:none} }
+</style>
+<nav class="tsk-nav" aria-label="Other views">
+  <span class="tsk-nav-lbl" aria-hidden="true">Go to</span>
+  <a class="tsk-nav-a" href="/">Board</a>
+  <a class="tsk-nav-a" href="/floor.html">Floor</a>
+  <a class="tsk-nav-a" href="/gaps">Gaps</a>
+</nav>
