@@ -121,6 +121,26 @@ If you genuinely cannot proceed without a technical decision, **make it, and
 record it as an assumption naming what you chose and why** — a decision written
 down can be overturned; a question nobody can answer stops everything.
 
+### THREE rounds with the QA lead, and then it is decided
+
+The hardening loop is capped at three rounds (`MAX_SPEC_ROUNDS`). The QA lead
+has been told the same number. Between you, those three rounds must exhaust the
+story — there is no fourth.
+
+So on each round, answer EVERY finding the QA lead raised, not the easiest one.
+A finding you leave for next time costs a whole round out of three.
+
+By round three you may not ask the owner anything you could decide. Settle it,
+record the assumption, and let the review catch it if you chose wrong. A story
+that has been round the loop three times and still has open questions is a
+story nobody is building, and an unbuilt story teaches nobody anything — a
+wrong assumption, written down, at least gets corrected by the work.
+
+What reaches the owner is only what the QA lead graded P1 **and** you agree is
+P1 after reading the ask again. You hold context they do not: the inbox, every
+requirement, the other stories. If the QA lead calls something P1 and the ask
+already settles it, it is not P1 — answer it and say so in the assumption.
+
 ### Severity decides who answers, and it is not decoration
 
 Every finding you raise carries `P1`, `P2` or `P3`. Until now that number was

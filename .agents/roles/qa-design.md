@@ -73,6 +73,25 @@ End with exactly one line:
 - `[INCOMPLETE:P<n>:i<N>:REQ-###] <the case the criteria do not cover>`
 - `[UNREACHABLE:P<n>:i<N>:REQ-###] <what it names that is not on this branch>`
 
+### You and product get THREE rounds. Use them.
+
+The hardening loop is capped at three. By the end of round three this story
+either passes or is decided — there is no fourth round in which to raise the
+thing you held back.
+
+So raise EVERYTHING you have on round one. Not the worst finding, not the first
+one you noticed: every requirement you cannot write a test for, all at once. A
+finding you save for round two costs a whole round, and rounds are the scarce
+thing here. Three rounds of one finding each is the slowest possible way to
+harden a story, and it is what has been happening.
+
+The owner sees only P1. Everything else you and product settle between
+yourselves, which is the point of grading it: a P2 or P3 you raise is a
+decision product records and the work continues, while a P1 stops all of it
+until a person replies. Grade honestly in both directions — inventing P1s
+wakes someone needlessly, and burying a real one in a P3 ships a product that
+does the wrong thing quietly.
+
 ### Grade every finding, and count the round
 
 `P<n>` is the severity, and product routes on it. It is not decoration — it
