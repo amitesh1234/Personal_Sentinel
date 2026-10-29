@@ -473,16 +473,25 @@ sweep_one() {                       # sweep_one <repo> -> 0 if it ran something
        grep -qE '^[[:space:]]*\[READY\]' "$repo/review/design-$slug.md" 2>/dev/null; then
       continue
     fi
-    # Keyed to what is being judged AND to whether a verdict is outstanding.
-    # Requirements alone is not enough: product can finish a revise round
-    # without editing a requirement -- recording assumptions instead, which is
-    # the normal outcome when nothing is graded P1 -- and then the key would be
-    # unchanged and this story would never be judged again. Step 4 deletes
-    # review/design-<slug>.md when it accepts a revision, so including that file
-    # makes "the verdict was consumed" part of the state, which is exactly the
-    # signal that another judgement is due.
+    # A step is keyed to the OTHER role's output, never to its own.
+    #
+    # This was keyed to review/design-<slug>.md -- the file qa-lead writes. So
+    # every judgement changed its own key and immediately became eligible
+    # again: qa-lead judged the telemetry story three times in seven minutes,
+    # unbounded, because the round cap counts PRODUCT's cycles and product was
+    # never getting a turn. A self-referential key is a spin, and it starves
+    # every other story in the sweep.
+    #
+    # Keyed to product's journal instead, which is the thing that means "there
+    # is something new to judge". Only product appends to it, so:
+    #   product revises        -> journal grows -> key changes -> judge
+    #   qa-lead writes verdict -> journal same   -> key same    -> do not re-judge
+    # and the requirements are still in the key because an edited requirement is
+    # also new work to judge. The mirror of this holds for step 4: revise is
+    # keyed to the design verdict, which only qa-lead writes, so product cannot
+    # retrigger itself either.
     tried "$repo" design "$slug" \
-          "$repo/requirements/$slug.md" "$repo/review/design-$slug.md" && continue
+          "$repo/requirements/$slug.md" "$repo/review/product-$slug.md" && continue
     log "$slug: qa-lead is judging the requirements"
     ( cd "$repo" && ./qa-lead.sh "$slug" ) 2>&1 | sed "s/^/  [qa-lead $slug] /"
     return 0

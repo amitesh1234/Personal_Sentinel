@@ -117,22 +117,45 @@ tried "$R" harden s3 >/dev/null; eq "S36.7c untried also clears an unkeyed marke
 stale=$(grep -n 'rm -f .*spec/\.tried-' "$DS" | grep -v 'tried-\$2-\$3' | grep -vc 'tried-harden')
 eq "S36.7d no caller deletes a keyed marker by bare name" 0 "$stale"
 
-# --- S36.8  design is keyed to the verdict as well -----------------------
-# Requirements alone is not enough. Product can finish a revise round without
-# editing any requirement -- recording assumptions instead, which is the normal
-# outcome when nothing is graded P1 -- leaving the key unchanged and the story
-# never judged again.
-contains "S36.8 design keyed to requirements AND the verdict" \
-         '"$repo/requirements/$slug.md" "$repo/review/design-$slug.md"' "$(cat "$DS")"
+# --- S36.8  no step is keyed to its OWN output ---------------------------
+# design was keyed to review/design-<slug>.md -- the file qa-lead writes. Every
+# judgement therefore changed its own key and became eligible again at once:
+# qa-lead judged the telemetry story three times in seven minutes, unbounded,
+# because the round cap counts PRODUCT's cycles and product never got a turn. A
+# self-referential key is a spin, and it starves every other story in the sweep.
+#
+# The rule is that a step is keyed to the OTHER role's output. Product appends
+# to review/product-<slug>.md; qa-lead appends to review/design-<slug>.md.
+DSC="$(cat "$DS")"
+contains "S36.8a design is keyed to product's journal" \
+         '"$repo/requirements/$slug.md" "$repo/review/product-$slug.md"' "$DSC"
+lacks    "S36.8b design is NOT keyed to its own verdict" \
+         'design "$slug" \
+          "$repo/requirements/$slug.md" "$repo/review/design-$slug.md"' "$DSC"
+contains "S36.8c revise is keyed to qa-lead's verdict" \
+         'tried "$repo" revise "$slug" "$repo/review/design-$slug.md"' "$DSC"
 
-# And the property that matters: consuming the verdict is a state change.
-RQ="$R/requirements/s4.md"; DV="$R/review/design-s4.md"
+# The property, driven rather than asserted: writing the file a step is keyed
+# AGAINST must make it eligible; writing its own output must not.
+RQ="$R/requirements/s4.md"; PJ="$R/review/product-s4.md"; DV="$R/review/design-s4.md"
 mkdir -p "$R/requirements"
-printf 'reqs\n' > "$RQ"; printf 'verdict\n' > "$DV"
-tried "$R" design s4 "$RQ" "$DV" >/dev/null; eq "S36.8a first judgement runs" 1 "$?"
-tried "$R" design s4 "$RQ" "$DV" >/dev/null; eq "S36.8b unchanged skips"     0 "$?"
-rm -f "$DV"   # what step 4 does when it accepts a revision
-tried "$R" design s4 "$RQ" "$DV" >/dev/null
-eq "S36.8c a consumed verdict earns another judgement, with reqs untouched" 1 "$?"
+printf 'reqs\n' > "$RQ"; printf 'journal\n' > "$PJ"; printf 'verdict\n' > "$DV"
+
+tried "$R" design s4 "$RQ" "$PJ" >/dev/null; eq "S36.8d first judgement runs" 1 "$?"
+printf 'verdict round 2\n' >> "$DV"          # qa-lead writing its OWN output
+tried "$R" design s4 "$RQ" "$PJ" >/dev/null
+eq "S36.8e qa-lead's own verdict does not retrigger judging" 0 "$?"
+printf 'spec cycle=2\n' >> "$PJ"             # product taking a turn
+tried "$R" design s4 "$RQ" "$PJ" >/dev/null
+eq "S36.8f a product round earns another judgement" 1 "$?"
+printf 'reqs edited\n' >> "$RQ"              # an edited requirement is new work too
+tried "$R" design s4 "$RQ" "$PJ" >/dev/null
+eq "S36.8g an edited requirement earns another judgement" 1 "$?"
+
+# And the mirror: product cannot retrigger itself either.
+tried "$R" revise s5 "$DV" >/dev/null; eq "S36.8h first revise runs" 1 "$?"
+printf 'spec cycle=3\n' >> "$PJ"             # product writing its OWN output
+tried "$R" revise s5 "$DV" >/dev/null
+eq "S36.8i product's own journal does not retrigger revising" 0 "$?"
 
 summary
