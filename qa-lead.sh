@@ -185,10 +185,18 @@ _CYCLE=$(awk '/^\[ANSWER/{n=0} /^\[ASSIGN\] spec cycle=/{n++} END{print n+0}' \
 _MAXR="${MAX_SPEC_ROUNDS:-3}"
 _ROUND=$(( _CYCLE + 1 )); [ "$_ROUND" -gt "$_MAXR" ] && _ROUND="$_MAXR"
 if [ "$_ROUND" -ge "$_MAXR" ]; then
-  _ROUND_NOTE="This is round $_ROUND of $_MAXR — the LAST round. Anything you refuse now is
-decided by product or handed to a person; there is no round $((_MAXR + 1)) in which to
-raise something you held back. Raise everything you have, and lower any grade
-you can now justify lowering."
+  _ROUND_NOTE="This is round $_ROUND of $_MAXR — the LAST round. There is no round
+$((_MAXR + 1)) in which to raise something you held back, so raise everything you have
+now and lower any grade you can justify lowering.
+
+On this round only a P1 can refuse the story. If you end with findings but none
+of them P1, the story PASSES and your findings are recorded as notes the build
+will read — that is not an override of your judgement, it is your own grading
+applied: you will have said that nothing here needs a person to decide it.
+
+So be exact about P1. A finding is P1 only if two readings produce different
+observable behaviour or a different number, and a person has to pick. If
+something genuinely is that, grade it P1 now and it will hold the story."
 else
   _ROUND_NOTE="This is round $_ROUND of $_MAXR. Raise EVERYTHING now — a finding saved for
 round $((_ROUND + 1)) costs a whole round out of $_MAXR."
@@ -250,6 +258,39 @@ case "$verdict" in
     record "[STOP] qa-lead ended with no verdict line"
     notify failed "$STORY: qa-lead gave no verdict"; exit 1 ;;
   *)
+    # Only a P1 blocks a story, and on the last round that is enforced.
+    #
+    # The round cap stopped the loop spinning and the P1 gate stopped product
+    # escalating what nobody could answer, and the story STILL ended on a
+    # person's desk: at the cap, product escalates whatever is left regardless
+    # of grade. The receiver story reached round two with eighteen findings and
+    # not one P1 -- eighteen things product could decide -- and was on course to
+    # reach the owner carrying none of them answerable.
+    #
+    # So the grades are read for what they mean. P1 is "only a person may
+    # choose". P2 is "the ask already implies it and nobody wrote it down". P3
+    # is "both readings are indistinguishable from outside the product".
+    # A P2 or P3 is an improvement worth recording; it is not a reason a story
+    # may never be built. On the final round, refusing with no P1 open is
+    # refusing over notes.
+    #
+    # This does not weaken invariant 2. qa-lead is still the role that accepts
+    # -- product does not accept its own story here, and nothing product wrote
+    # decides this. What the machine enforces is the meaning of qa-lead's OWN
+    # grades: having judged that nothing here needs a person, it does not also
+    # get to hold the story until a person arrives. The findings are kept in the
+    # verdict, so the next round of work can see every one of them.
+    _p1=$(grep -cE '^[[:space:]]*\[(AMBIGUOUS|INCOMPLETE|UNREACHABLE):P1:' "$DRAFT" 2>/dev/null)
+    _p1="${_p1:-0}"
+    _n=$(grep -cE '^[[:space:]]*\[(AMBIGUOUS|INCOMPLETE|UNREACHABLE):' "$DRAFT" 2>/dev/null)
+    if [ "$_ROUND" -ge "$_MAXR" ] && [ "$_p1" -eq 0 ]; then
+      record "[NOTE] round $_ROUND of $_MAXR reached with ${_n:-0} finding(s) open and none graded P1 — passing the story; every finding stays in this verdict for the build to read"
+      write_criteria || exit $?
+      record "[READY] qa-lead :: no P1 open at the round cap, criteria written over ${_n:-0} recorded note(s)"
+      notify pr "$STORY: passed at the round cap — ${_n:-0} note(s) recorded, nothing needed a person"
+      echo "$STORY: [READY] at the round cap + criteria"; exit 0
+    fi
+
     # Not a failure. A requirement that cannot be tested is the single most
     # expensive thing this factory can let through, and catching it here costs
     # one review instead of a worker, a QA pass and two human decisions.

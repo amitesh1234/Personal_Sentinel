@@ -107,10 +107,18 @@ done
 # --- S35.6  the cap escalates instead of looping -------------------------
 # Reaching the cap must put the story on a person's desk. Exiting 0, or
 # recording without notifying, is how a bounded loop becomes a silent stall.
-blk=$(awk -v s="$rev_line" 'NR>s' "$PS" | grep -A6 'CYCLE" -ge "\$MAX_ROUNDS')
-contains "S35.6a cap records an [ASK]"      '[ASK]'          "$blk"
-contains "S35.6b cap notifies the owner"    'notify waiting' "$blk"
-contains "S35.6c cap exits non-zero"        'exit 4'         "$blk"
+# The cap block, to its closing `fi`. It escalates only when a P1 is open:
+# spending three rounds does not turn a P3 into a decision somebody else can
+# make, and the cap used to escalate whatever was left regardless of grade --
+# which is how a story could reach the owner carrying eighteen findings and not
+# one of them answerable by a person.
+blk=$(awk -v s="$rev_line" 'NR>s' "$PS" |
+      awk '/CYCLE" -ge "\$MAX_ROUNDS/{inb=1} inb{print} inb && /^  fi$/{exit}')
+contains "S35.6a cap records an [ASK] when a P1 is open" '[ASK]'          "$blk"
+contains "S35.6b cap notifies the owner"                 'notify waiting' "$blk"
+contains "S35.6c cap exits non-zero"                     'exit 4'         "$blk"
+contains "S35.6d cap reads the P1 count"                 '_p1'            "$blk"
+contains "S35.6e cap with no P1 proceeds instead"        'exit 0'         "$blk"
 
 # --- S35.7  both role prompts state the bound ----------------------------
 # "tell it to both agents" was explicit. A cap the agents do not know about is
@@ -172,5 +180,41 @@ else
   bad "S35.10e the prompt tells product when nothing is escalatable" \
       "no P1_NOW branch shaping ROUND_NOTE -- product burns a round on a refused [ASK]"
 fi
+
+# --- S35.11  only a P1 blocks a story at the cap -------------------------
+# The round cap stopped the loop spinning; the P1 gate stopped product
+# escalating what nobody could answer; and the story still ended on a person's
+# desk, because at the cap BOTH halves escalated whatever was left regardless of
+# grade. The receiver story reached round two with eighteen findings and not one
+# P1, on course to reach the owner carrying nothing they could decide.
+#
+# P1 means "only a person may choose". P2 means "the ask implies it and nobody
+# wrote it down". P3 means "indistinguishable from outside the product". A P2 or
+# P3 is worth recording; it is not a reason a story may never be built.
+QLF="$ROOT/qa-lead.sh"
+qlblk=$(awk '/_ROUND" -ge "\$_MAXR/{inb=1} inb{print} inb && /^    fi$/{exit}' "$QLF")
+if [ -n "$qlblk" ]; then
+  ok "S35.11a qa-lead has a round-cap branch"
+  contains "S35.11b it is conditional on no P1 open" '_p1' "$qlblk"
+  contains "S35.11c it writes the criteria"  'write_criteria' "$qlblk"
+  contains "S35.11d it records a [READY]"    '[READY]'        "$qlblk"
+  lacks    "S35.11e it does not notify waiting" 'notify waiting' "$qlblk"
+else
+  bad "S35.11a qa-lead has a round-cap branch" \
+      "no branch gating on _ROUND >= _MAXR -- a refusal over notes can still hold a story forever"
+fi
+
+# qa-lead must still be the role that ACCEPTS. Invariant 2 is not negotiable:
+# if product gained a path to pass its own story this check fails.
+if grep -qE 'write_criteria' "$PS"; then
+  bad "S35.11f product cannot write criteria" \
+      "product.sh references write_criteria -- product would be accepting its own story"
+else
+  ok "S35.11f product cannot write criteria; qa-lead still accepts"
+fi
+
+# The final round must be TOLD the rule, or it spends its last round writing a
+# refusal the machine is about to override.
+contains "S35.11g the last round is told only a P1 can refuse" 'only a P1 can refuse' "$(cat "$QLF")"
 
 summary

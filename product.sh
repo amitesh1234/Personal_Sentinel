@@ -379,9 +379,26 @@ if [ "$MODE" = "--revise" ]; then
   # round three.
   if [ "$CYCLE" -ge "$MAX_ROUNDS" ]; then
     _open=$(grep -cE '^\[(AMBIGUOUS|INCOMPLETE|UNREACHABLE)' "$FINDINGS" 2>/dev/null)
-    record "[ASK] product and the QA lead spent $CYCLE rounds on $STORY and it is still refused (${_open:-?} findings open) — this needs you"
-    notify waiting "$STORY: $MAX_ROUNDS rounds between product and QA lead, still refused — needs you"
-    echo "$STORY: spec round cap ($MAX_ROUNDS) reached"; exit 4
+    _p1=$(grep -cE '^\[(AMBIGUOUS|INCOMPLETE|UNREACHABLE):P1:' "$FINDINGS" 2>/dev/null)
+    _p1="${_p1:-0}"
+    # The same rule the escalation gate below applies, applied here too. The cap
+    # used to escalate whatever was left regardless of grade, which is how a
+    # story could reach the owner carrying eighteen findings and not one of them
+    # answerable by a person. Spending the rounds does not turn a P3 into a
+    # decision somebody else can make.
+    #
+    # qa-lead passes a story at the cap when nothing is P1, so reaching here
+    # with no P1 means the two halves disagree. Record what is open and hand it
+    # back; the next judgement is the one that resolves it.
+    if [ "$_p1" -eq 0 ]; then
+      record "[NOTE] $STORY :: $CYCLE rounds spent and ${_open:-0} finding(s) open, none graded P1 — not escalating; nothing here is a person's to decide"
+      record "[READY] $STORY :: round cap reached with no P1 open"
+      notify pr "$STORY: round cap reached, nothing graded P1 — decided rather than escalated"
+      echo "$STORY: round cap reached, no P1 open"; exit 0
+    fi
+    record "[ASK] product and the QA lead spent $CYCLE rounds on $STORY and $_p1 finding(s) are graded P1 — these need you (${_open:-?} open in total)"
+    notify waiting "$STORY: $MAX_ROUNDS rounds between product and QA lead, $_p1 P1 finding(s) still open — needs you"
+    echo "$STORY: spec round cap ($MAX_ROUNDS) reached with $_p1 P1 open"; exit 4
   fi
 
   ROUND_NO=$((CYCLE + 1))
