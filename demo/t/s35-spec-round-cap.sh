@@ -22,6 +22,8 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 . "$ROOT/demo/t/_assert.sh"
 
 echo "S35 · spec round cap"
+TMP_S35="$(mktemp -d)"
+trap 'rm -rf "$TMP_S35"' EXIT
 
 PS="$ROOT/product.sh"
 QL="$ROOT/qa-lead.sh"
@@ -216,5 +218,35 @@ fi
 # The final round must be TOLD the rule, or it spends its last round writing a
 # refusal the machine is about to override.
 contains "S35.11g the last round is told only a P1 can refuse" 'only a P1 can refuse' "$(cat "$QLF")"
+
+# --- S35.12  the round number is stamped, not trusted --------------------
+# qa-design.md asked the model to carry i<N> forward and it drifted: the
+# telemetry story was on round 3 by the count the cap is measured against and
+# its findings came back labelled i1. No bound was affected -- they all read the
+# journal -- but the tag is what a person reads to judge whether a conversation
+# is converging, and one saying i1 on round 3 says the opposite of the truth.
+QLF2="$ROOT/qa-lead.sh"
+if grep -q 'sed -i -E .*i\$_ROUND' "$QLF2"; then
+  ok "S35.12a qa-lead stamps the round into its findings"
+else
+  bad "S35.12a qa-lead stamps the round into its findings" \
+      "no in-place restamp of :i<N>: -- the tag is whatever the model guessed"
+fi
+contains "S35.12b the prompt says the number is stamped" 'stamped for you' \
+         "$(cat "$ROOT/.agents/roles/qa-design.md")"
+
+# Drive the substitution: the grade and REQ-ID must survive, [READY] and
+# non-verdict lines must not be touched.
+SAMP="$TMP_S35/sample.md"; mkdir -p "$TMP_S35"
+printf '%s\n' \
+  '[INCOMPLETE:P3:i1:REQ-201] a thing' \
+  '  [AMBIGUOUS:P1:i2:REQ-207] indented, as qa-lead has really written them' \
+  '[READY]' \
+  'prose mentioning :i1: and REQ-999 in passing' > "$SAMP"
+out=$(_ROUND=3 bash -c 'sed -E "s/^([[:space:]]*\[(AMBIGUOUS|INCOMPLETE|UNREACHABLE):P[0-9]+):i[0-9]+:(REQ-[0-9]+\])/\1:i$_ROUND:\3/" "$1"' _ "$SAMP")
+contains "S35.12c restamps a verdict line, keeping grade and REQ" '[INCOMPLETE:P3:i3:REQ-201]' "$out"
+contains "S35.12d restamps an indented line"                      '[AMBIGUOUS:P1:i3:REQ-207]'  "$out"
+contains "S35.12e leaves [READY] alone"                           '[READY]'                    "$out"
+contains "S35.12f leaves prose alone"                             'prose mentioning :i1:'      "$out"
 
 summary

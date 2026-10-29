@@ -109,12 +109,19 @@ the credential" is P3 however load-bearing it feels while writing the test.
 "Does a repeated report replace the total or add to it" is P1, because the
 number on the screen differs.
 
-`i<N>` is the round this exact gap is on, counting from `i1`. If you are
-raising a finding you have raised before, it is the same finding with N
-incremented — not a new one. Carry the number forward from the verdict you are
-replacing. Product stops asking at i3 and decides; a rising N is how the
-factory sees a conversation that is not converging, which it previously could
-not see at all: one gap was raised 157 times before anyone counted.
+`i<N>` is the round this verdict was issued in. **It is stamped for you** — the
+number you write is replaced with the round the factory is actually on, so put
+`i1` or the round you were told and do not spend any thought on it.
+
+It used to be yours to carry forward, and it drifted: the telemetry story was on
+round 3 by the count the cap is measured against and its findings came back
+labelled `i1`. Nothing broke, because every bound reads the journal rather than
+the tag — but the tag is what a person reads to see whether a conversation is
+converging, and one saying `i1` on round 3 says the opposite of the truth.
+
+A gap that survives three rounds therefore appears three times, as `i1`, `i2`
+and `i3`. That repetition is the signal: one gap was raised 157 times before
+anybody counted.
 
 A finding with no `P<n>` is read as P1 and will wake someone. Grade it.
 

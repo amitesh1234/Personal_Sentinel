@@ -236,6 +236,22 @@ if [ ! -s "$DRAFT" ]; then
   notify failed "$STORY: qa-lead wrote nothing"; exit 1
 fi
 
+# Stamp the round number instead of trusting the model to carry it.
+#
+# qa-design.md asks for i<N> and the model supplies it from its own sense of
+# the conversation, which disagrees with the journal: the telemetry story was on
+# round 3 by the count the cap is measured against, and its findings came back
+# labelled i1. Nothing was broken -- every enforcement reads $_ROUND, not the
+# tag -- but the tag is what a person reads to see whether a conversation is
+# converging, and a tag that says i1 on round 3 says the opposite of the truth.
+#
+# So i<N> means "the round this verdict was issued in", stamped here. A gap that
+# survives three rounds appears three times, as i1, i2 and i3, which is the
+# thing worth seeing. Only the round segment is touched; the kind, the grade and
+# the REQ-ID are the model's and stay untouched.
+sed -i -E "s/^([[:space:]]*\[(AMBIGUOUS|INCOMPLETE|UNREACHABLE):P[0-9]+):i[0-9]+:(REQ-[0-9]+\])/\1:i$_ROUND:\3/" \
+  "$DRAFT" 2>/dev/null || true
+
 { printf '\n'; cat "$DRAFT"; } >> "$VERDICT"
 chmod 0666 "$VERDICT" 2>/dev/null || true
 echo "  folded qa-lead's findings into $VERDICT"
