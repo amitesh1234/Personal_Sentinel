@@ -388,6 +388,14 @@ if [ "$MODE" = "--revise" ]; then
   LAST_ROUND=no
   [ "$ROUND_NO" -ge "$MAX_ROUNDS" ] && LAST_ROUND=yes
 
+  # Counted BEFORE the model runs, to shape the prompt, and again after it
+  # replies, to gate the escalation. Two reads of the same file rather than one
+  # carried in a variable: the model may not edit $FINDINGS (the deny list stops
+  # it) but qa-lead can rewrite it between the two points, and the gate must
+  # judge what is open when it fires.
+  P1_NOW=$(grep -cE '^\[(AMBIGUOUS|INCOMPLETE|UNREACHABLE):P1:' "$FINDINGS" 2>/dev/null)
+  P1_NOW="${P1_NOW:-0}"
+
   # What the round is told about its own position. On the last round the
   # instruction changes from "answer what you can" to "settle it or name it":
   # a finding carried forward unsettled on round three becomes the owner's, and
@@ -408,6 +416,18 @@ Do not save one for later; there is no later."
 reply — the ones you fix and the ones you decide. A finding you neither fix nor
 decide comes straight back next round, and you will have one fewer round to
 spend on it."
+  fi
+
+  # Say the mechanical rule out loud. The gate below enforces it either way,
+  # but a round spent writing an escalation that is then refused is a round
+  # gone, and rounds are the scarce thing.
+  if [ "$P1_NOW" -eq 0 ]; then
+    ROUND_NOTE="$ROUND_NOTE
+
+The QA lead raised NO P1 finding on this story. P1 is the only grade that means
+a person has to decide, and it assigns the grades. So there is nothing here to
+escalate: every finding below is yours to settle, and an [ASK] in your reply
+will be refused and recorded as a decision you failed to make. Decide them."
   fi
 
   record "[ASSIGN] spec cycle=$ROUND_NO :: product is answering the QA lead (round $ROUND_NO/$MAX_ROUNDS)"
@@ -456,6 +476,35 @@ $FINDINGS — that is the QA lead's." \
   fi
 
   ASKLINE="$(ask_line <<< "$out")"
+
+  # An escalation needs a P1 finding to escalate.
+  #
+  # This is the middle ground. Grading alone did not stop the loop ending on a
+  # person's desk: the receiver story carried NINETEEN requirements, ZERO P1
+  # findings, and still parked on [ASSIGN] human — its own [ASK] text saying the
+  # question "was already settled by your own answer". Forty-four of this
+  # project's fifty requirements had no human-grade question and all fifty were
+  # waiting. A bound that ends in "ask the owner" is still a loop that only the
+  # owner can end.
+  #
+  # The grades are what make this safe rather than a shortcut past invariant 4.
+  # P2 means the ask already implies the answer and it merely is not written
+  # down; P3 means both readings are indistinguishable from outside the product.
+  # Neither is a requirement question a person must settle — that is what P1
+  # MEANS, and qa-lead assigns it. So if qa-lead raised no P1, there is nothing
+  # here for a person, and product deciding it and recording an assumption is
+  # the job rather than an evasion of it. The owner overturns any assumption on
+  # the board; an unrecorded guess is what invariant 4 exists to prevent, and
+  # an [ASSUME] line is the opposite of unrecorded.
+  P1_OPEN=$(grep -cE '^\[(AMBIGUOUS|INCOMPLETE|UNREACHABLE):P1:' "$FINDINGS" 2>/dev/null)
+  P1_OPEN="${P1_OPEN:-0}"
+  if [ -n "$ASKLINE" ] && [ "$P1_OPEN" -eq 0 ]; then
+    record "[ASSUME:P2:$STORY] product tried to escalate with no P1 finding open — decided instead: $ASKLINE"
+    record "[READY] $STORY revised (escalation refused: nothing here is P1)"
+    notify pr "$STORY: product decided it rather than asking — no P1 was open"
+    echo "$STORY: revised; escalation refused, no P1 open"; exit 0
+  fi
+
   if [ -n "$ASKLINE" ]; then
     record "$ASKLINE"
     record "[ASSIGN] human cycle=0 :: product revised what it could; the rest needs you"

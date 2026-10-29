@@ -143,4 +143,34 @@ else
       "answers/\$STORY.md is not read in the --revise branch -- answers stay invisible"
 fi
 
+# --- S35.10  an escalation needs a P1 to escalate ------------------------
+# The bound alone did not stop the loop ending on a person's desk. The receiver
+# story carried nineteen requirements, ZERO P1 findings, and still parked on
+# [ASSIGN] human -- its own [ASK] text saying the question "was already settled
+# by your own answer". Forty-four of fifty requirements had no human-grade
+# question and all fifty were waiting.
+#
+# P1 is the only grade that means a person must decide, and qa-lead assigns it.
+# No P1 open therefore means nothing here is a person's, so an [ASK] must be
+# refused and recorded as a decision product failed to make.
+# The window stops at the block's own `fi`. A -A10 window ran past it into the
+# NEXT branch -- the real escalation, which notifies correctly -- and failed on
+# correct code. Twice now a probe here has been wrong in the same direction as
+# the bug it was written to catch.
+blk2=$(awk -v s="$rev_line" 'NR>s' "$PS" |
+       awk '/P1_OPEN/{inb=1} inb{print} inb && /^  fi$/{exit}')
+contains "S35.10a escalation is gated on an open P1" 'P1_OPEN'   "$blk2"
+contains "S35.10b a refused escalation records an assumption" '[ASSUME' "$blk2"
+contains "S35.10c a refused escalation proceeds, not stalls"  'exit 0' "$blk2"
+lacks    "S35.10d a refused escalation does not notify waiting" 'notify waiting' "$blk2"
+
+# The prompt must say so too, or product spends a whole round writing an
+# escalation that is then refused -- and rounds are the scarce thing.
+if awk -v s="$rev_line" 'NR>s' "$PS" | grep -q 'P1_NOW" -eq 0'; then
+  ok "S35.10e the prompt tells product when nothing is escalatable"
+else
+  bad "S35.10e the prompt tells product when nothing is escalatable" \
+      "no P1_NOW branch shaping ROUND_NOTE -- product burns a round on a refused [ASK]"
+fi
+
 summary
