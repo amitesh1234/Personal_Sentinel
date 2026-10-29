@@ -27,7 +27,7 @@ trap 'rm -rf "$TMP"' EXIT
 
 # Source ONLY the two functions. dispatch-spec.sh runs its sweep loop at the
 # bottom, so sourcing the file would start a dispatcher inside the test suite.
-sed -n '/^state_key()/,/^}/p;/^tried()/,/^}/p' "$DS" > "$TMP/fns.sh"
+sed -n '/^state_key()/,/^}/p;/^untried()/,/^}/p;/^tried()/,/^}/p' "$DS" > "$TMP/fns.sh"
 if ! grep -q '^tried()' "$TMP/fns.sh"; then
   bad "S36.0 functions extractable" "could not find tried() in $DS"
   summary; exit 1
@@ -77,7 +77,13 @@ tried "$R" harden s; eq "S36.4b unkeyed second skips"     0 "$?"
 # These are the two steps that must re-run: revise when qa-lead writes new
 # findings, design when product rewrites the requirements.
 contains "S36.5a revise is keyed to the findings" 'tried "$repo" revise "$slug" "$repo/review/design-$slug.md"' "$(cat "$DS")"
-contains "S36.5b design is keyed to the requirements" 'tried "$repo" design "$slug" "$repo/requirements/$slug.md"' "$(cat "$DS")"
+# The design call wraps across two lines, so match the call and let S36.8
+# assert what it is keyed to. A one-line literal here failed the moment the
+# second state file was added -- a check coupled to formatting, not behaviour.
+# Match the call itself, with no line-continuation character in the needle --
+# escaping one through two layers of quoting produced a doubled backslash that
+# matched nothing. S36.8 asserts what the call is keyed to.
+contains "S36.5b design passes state" 'tried "$repo" design "$slug"' "$(cat "$DS")"
 
 # --- S36.6  a failed run still does not retry --------------------------
 # The guard this replaced existed to stop a failing step hammering. A failure
@@ -91,5 +97,42 @@ if [ "$r1" -eq 1 ] && [ "$r2" -eq 0 ]; then
 else
   bad "S36.6 an unchanged input does not retry" "first=$r1 second=$r2 (want 1 then 0)"
 fi
+
+# --- S36.7  untried() clears a marker whatever state it is keyed to ------
+# Three places delete a marker deliberately, to mean "this step may run again".
+# They did it by filename, and the filename gained a state hash -- so after the
+# keying change they deleted nothing, silently, and the step stayed retired.
+# A re-enable that matches no file is the original stall one level down.
+printf 'some state\n' > "$F"
+tried "$R" revise s3 "$F" >/dev/null
+tried "$R" revise s3 "$F" >/dev/null; eq "S36.7a keyed marker blocks" 0 "$?"
+untried "$R" revise s3
+tried "$R" revise s3 "$F" >/dev/null; eq "S36.7b untried re-enables a keyed step" 1 "$?"
+tried "$R" harden s3 >/dev/null
+untried "$R" harden s3
+tried "$R" harden s3 >/dev/null; eq "S36.7c untried also clears an unkeyed marker" 1 "$?"
+
+# No caller may still delete a marker by its bare name, except for the steps
+# that are genuinely unkeyed (harden) and untried()'s own implementation.
+stale=$(grep -n 'rm -f .*spec/\.tried-' "$DS" | grep -v 'tried-\$2-\$3' | grep -vc 'tried-harden')
+eq "S36.7d no caller deletes a keyed marker by bare name" 0 "$stale"
+
+# --- S36.8  design is keyed to the verdict as well -----------------------
+# Requirements alone is not enough. Product can finish a revise round without
+# editing any requirement -- recording assumptions instead, which is the normal
+# outcome when nothing is graded P1 -- leaving the key unchanged and the story
+# never judged again.
+contains "S36.8 design keyed to requirements AND the verdict" \
+         '"$repo/requirements/$slug.md" "$repo/review/design-$slug.md"' "$(cat "$DS")"
+
+# And the property that matters: consuming the verdict is a state change.
+RQ="$R/requirements/s4.md"; DV="$R/review/design-s4.md"
+mkdir -p "$R/requirements"
+printf 'reqs\n' > "$RQ"; printf 'verdict\n' > "$DV"
+tried "$R" design s4 "$RQ" "$DV" >/dev/null; eq "S36.8a first judgement runs" 1 "$?"
+tried "$R" design s4 "$RQ" "$DV" >/dev/null; eq "S36.8b unchanged skips"     0 "$?"
+rm -f "$DV"   # what step 4 does when it accepts a revision
+tried "$R" design s4 "$RQ" "$DV" >/dev/null
+eq "S36.8c a consumed verdict earns another judgement, with reqs untouched" 1 "$?"
 
 summary

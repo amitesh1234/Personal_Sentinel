@@ -499,7 +499,26 @@ $FINDINGS — that is the QA lead's." \
   P1_OPEN=$(grep -cE '^\[(AMBIGUOUS|INCOMPLETE|UNREACHABLE):P1:' "$FINDINGS" 2>/dev/null)
   P1_OPEN="${P1_OPEN:-0}"
   if [ -n "$ASKLINE" ] && [ "$P1_OPEN" -eq 0 ]; then
-    record "[ASSUME:P2:$STORY] product tried to escalate with no P1 finding open — decided instead: $ASKLINE"
+    # One tagged assumption per REQUIREMENT, not one per story. The REQ-ID is
+    # the whole point of the tag: check-handover's H13 refuses an untagged
+    # assumption because it "cannot be tracked as a merge blocker", and an
+    # assumption keyed to a story slug is untrackable in exactly that way —
+    # nothing can later ask which requirement this decision was about.
+    #
+    # The grade is carried over from qa-lead's own finding rather than assumed
+    # to be P2. qa-lead graded it; product recording a different number would
+    # be re-grading its own work, which is what invariant 2 is about.
+    grep -oE '^\[(AMBIGUOUS|INCOMPLETE|UNREACHABLE):P[0-9]+:i[0-9]+:REQ-[0-9]+\]' "$FINDINGS" 2>/dev/null |
+      sed -E 's/^\[[A-Z]+:(P[0-9]+):i[0-9]+:(REQ-[0-9]+)\]/\1 \2/' | sort -u |
+      while read -r _p _req; do
+        [ -n "${_req:-}" ] || continue
+        record "[ASSUME:$_p:$_req] product decided this rather than asking — the QA lead graded it $_p, which is not a question for a person"
+      done
+    # Keep the refused question itself. It is product's reasoning, and if the
+    # owner later disagrees with an assumption this is the text that explains
+    # what product thought it needed. Recorded as a NOTE, which is not a kind
+    # that waits for anybody.
+    record "[NOTE] $STORY :: escalation refused, no P1 open. Product had written: $ASKLINE"
     record "[READY] $STORY revised (escalation refused: nothing here is P1)"
     notify pr "$STORY: product decided it rather than asking — no P1 was open"
     echo "$STORY: revised; escalation refused, no P1 open"; exit 0

@@ -94,6 +94,15 @@ state_key() {                       # state_key <file>... -> short hash
       printf '\0'
     done; } | sha1sum | cut -c1-12
 }
+#: Clearing a marker by name stopped working when the name gained a state hash.
+#: Three places delete a marker deliberately, to say "this step may run again" --
+#: and after the keying change they were deleting a filename that no longer
+#: exists, silently. A step re-enabled by a delete that matches nothing is not
+#: re-enabled; it is the stall this change was made to fix, one level down.
+untried() {                         # untried <repo> <kind> <slug>
+  rm -f "$1/spec/.tried-$2-$3" 2>/dev/null
+  find "$1/spec" -maxdepth 1 -name ".tried-$2-$3-*" -delete 2>/dev/null
+}
 tried() {                           # tried <repo> <kind> <slug> [state-file...]
   local repo="$1" kind="$2" slug="$3"; shift 3
   local key="" m
@@ -333,7 +342,8 @@ sweep_one() {                       # sweep_one <repo> -> 0 if it ran something
     # the line below just deleted it, so nothing runs until qa-lead writes a
     # new one. The bound is product's own — it escalates to a human at
     # MAX_SPEC_ROUNDS rather than arguing with the QA lead forever.
-    rm -f "$f" "$repo/spec/.tried-design-$slug" "$repo/spec/.tried-revise-$slug"
+    rm -f "$f"
+    untried "$repo" design "$slug"; untried "$repo" revise "$slug"
     return 0
   done
 
@@ -372,8 +382,8 @@ sweep_one() {                       # sweep_one <repo> -> 0 if it ran something
       why="$(grep -hoE '\[BLOCKED\].*|FAIL .*' "$repo/review/techlead-$slug.md" 2>/dev/null | tail -1)"
       if [ "$n" -le "${SPLIT_RETRIES:-2}" ]; then
         log "$slug: the split was refused — back to the QA lead (attempt $n)"
-        rm -f "$repo/review/design-$slug.md" \
-              "$repo/spec/.tried-design-$slug" "$repo/spec/.tried-split-$slug"
+        rm -f "$repo/review/design-$slug.md"
+        untried "$repo" design "$slug"; untried "$repo" split "$slug"
       elif [ "$n" -eq $(( ${SPLIT_RETRIES:-2} + 1 )) ]; then
         # Product owns the requirements and can rule on which one a disputed
         # criterion belongs to — the question the QA lead keeps answering the
@@ -386,7 +396,7 @@ sweep_one() {                       # sweep_one <repo> -> 0 if it ran something
           printf 'Decide which requirement each disputed criterion belongs to and say so in\n'
           printf 'the requirement itself, so the QA lead can write criteria from that.\n'
         } > "$repo/review/design-$slug.md"
-        rm -f "$repo/spec/.tried-revise-$slug" "$repo/spec/.tried-split-$slug"
+        untried "$repo" revise "$slug"; untried "$repo" split "$slug"
       else
         log "$slug: nobody could clear the split — it needs you"
         {
@@ -463,9 +473,16 @@ sweep_one() {                       # sweep_one <repo> -> 0 if it ran something
        grep -qE '^[[:space:]]*\[READY\]' "$repo/review/design-$slug.md" 2>/dev/null; then
       continue
     fi
-    # Keyed to what is being judged. Product rewriting the requirements or
-    # the task briefs is a new state and earns another judgement.
-    tried "$repo" design "$slug" "$repo/requirements/$slug.md" && continue
+    # Keyed to what is being judged AND to whether a verdict is outstanding.
+    # Requirements alone is not enough: product can finish a revise round
+    # without editing a requirement -- recording assumptions instead, which is
+    # the normal outcome when nothing is graded P1 -- and then the key would be
+    # unchanged and this story would never be judged again. Step 4 deletes
+    # review/design-<slug>.md when it accepts a revision, so including that file
+    # makes "the verdict was consumed" part of the state, which is exactly the
+    # signal that another judgement is due.
+    tried "$repo" design "$slug" \
+          "$repo/requirements/$slug.md" "$repo/review/design-$slug.md" && continue
     log "$slug: qa-lead is judging the requirements"
     ( cd "$repo" && ./qa-lead.sh "$slug" ) 2>&1 | sed "s/^/  [qa-lead $slug] /"
     return 0
