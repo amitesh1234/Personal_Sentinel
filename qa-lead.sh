@@ -165,12 +165,45 @@ if [ "$MODE" = "--criteria" ]; then
 fi
 
 
+# The round number, from the journal rather than from the model's memory of it.
+# qa-design.md asks for `i<N>` on every finding and the model was supplying it
+# from its own count of the conversation, which nothing checked and nothing
+# agreed with: findings read i1 and i2 while the enforced counter sat at zero
+# because the only thing writing it was the unrelated interrogate path. Hand it
+# the number the cap is actually measured against, so `i3` and "last round"
+# mean the same thing to both agents.
+#
+# The markers are in PRODUCT's journal, not this role's. qa-lead's `record`
+# appends to review/design-<story>.md; the `spec cycle=` stamps are written by
+# product.sh into review/product-<story>.md. Reading $JOURNAL here would have
+# read an unset variable, awk would have failed on the empty filename, 2>/dev/null
+# would have swallowed it and every round would have called itself round one —
+# the same defect, one commit later.
+_PJ="review/product-$STORY.md"
+_CYCLE=$(awk '/^\[ANSWER/{n=0} /^\[ASSIGN\] spec cycle=/{n++} END{print n+0}' \
+         "$_PJ" 2>/dev/null); _CYCLE="${_CYCLE:-0}"
+_MAXR="${MAX_SPEC_ROUNDS:-3}"
+_ROUND=$(( _CYCLE + 1 )); [ "$_ROUND" -gt "$_MAXR" ] && _ROUND="$_MAXR"
+if [ "$_ROUND" -ge "$_MAXR" ]; then
+  _ROUND_NOTE="This is round $_ROUND of $_MAXR — the LAST round. Anything you refuse now is
+decided by product or handed to a person; there is no round $((_MAXR + 1)) in which to
+raise something you held back. Raise everything you have, and lower any grade
+you can now justify lowering."
+else
+  _ROUND_NOTE="This is round $_ROUND of $_MAXR. Raise EVERYTHING now — a finding saved for
+round $((_ROUND + 1)) costs a whole round out of $_MAXR."
+fi
+
 out=$(timeout "${MAX_SECONDS:-3600}" claude -p "${MODEL_ARGS[@]}" --settings "$SETTINGS" \
   "$(cat .agents/roles/qa-design.md)
 
 Story: $STORY
 Requirements: $REQFILE
 Branch the work will run on: $(git rev-parse --abbrev-ref HEAD)
+
+$_ROUND_NOTE
+Tag findings with i$_ROUND unless you are carrying one forward, in which case keep
+its original number and do not raise its P grade.
 
 $(cat "$REQFILE")
 

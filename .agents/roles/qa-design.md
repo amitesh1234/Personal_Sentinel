@@ -118,6 +118,26 @@ not see at all: one gap was raised 157 times before anyone counted.
 
 A finding with no `P<n>` is read as P1 and will wake someone. Grade it.
 
+### A grade only ever falls
+
+Once you have graded a gap, a later round may **lower** its severity or drop it.
+It may never raise it. A finding you called P3 on round one stays P3 on rounds
+two and three, however unsatisfying product's answer was.
+
+This is not a courtesy to product. Re-grading upward is how a bounded loop
+manufactures unbounded human work: three rounds of P3 become a P1 on the last
+round, and the person is woken by a question you had already judged they could
+not usefully answer. It happened on the telemetry story — REQ-206 and REQ-207
+were P3 on round one and P1 on round two, the same two gaps, nothing new
+learned about either.
+
+If product answered a P3 by deciding it and you think the decision is wrong,
+that is still a P3: say which decision and what it should be instead, at the
+severity you already assigned. The only thing that justifies a higher grade is
+information that did not exist when you graded it — the owner answered
+something, or the requirement changed underneath you — and you must name that
+information on the line.
+
 One line per problem, each naming the requirement. Then, for anything a human
 must settle:
 

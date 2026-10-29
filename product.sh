@@ -356,10 +356,66 @@ fi
 if [ "$MODE" = "--revise" ]; then
   FINDINGS="review/design-$STORY.md"
   [ -f "$FINDINGS" ] || { echo "FAIL: no $FINDINGS to revise against" >&2; exit 1; }
-  record "[ASSIGN] spec cycle=1 :: product is answering the QA lead"
+
+  # The round cap the owner asked for lives HERE, not only in --interrogate.
+  # This is the loop that actually spins: qa-lead refuses, product revises,
+  # qa-lead refuses again. The cap above bounds the opening conversation with
+  # the owner; it reads a marker that only the interrogate path writes, so it
+  # never saw this loop at all. The stamp here was the constant `cycle=1`, so
+  # there was nothing to count even if something had looked. Two stories reached
+  # sixteen verdicts without the bound once firing.
+  #
+  # Counted SINCE the last [ANSWER], because that is the bound that was asked
+  # for: exhaust it between yourselves within three rounds, then come to me.
+  # An answer from the owner is new information and earns a fresh three —
+  # otherwise the first answer would arrive into an already-spent budget and be
+  # re-escalated unread.
+  CYCLE=$(awk '/^\[ANSWER/{n=0} /^\[ASSIGN\] spec cycle=/{n++} END{print n+0}' \
+          "$JOURNAL" 2>/dev/null); CYCLE="${CYCLE:-0}"
+  MAX_ROUNDS="${MAX_SPEC_ROUNDS:-3}"
+
+  # Already spent, and qa-lead is still refusing. Escalate without spawning a
+  # model: a fourth round has nothing new to work from and would only restate
+  # round three.
+  if [ "$CYCLE" -ge "$MAX_ROUNDS" ]; then
+    _open=$(grep -cE '^\[(AMBIGUOUS|INCOMPLETE|UNREACHABLE)' "$FINDINGS" 2>/dev/null)
+    record "[ASK] product and the QA lead spent $CYCLE rounds on $STORY and it is still refused (${_open:-?} findings open) — this needs you"
+    notify waiting "$STORY: $MAX_ROUNDS rounds between product and QA lead, still refused — needs you"
+    echo "$STORY: spec round cap ($MAX_ROUNDS) reached"; exit 4
+  fi
+
+  ROUND_NO=$((CYCLE + 1))
+  LAST_ROUND=no
+  [ "$ROUND_NO" -ge "$MAX_ROUNDS" ] && LAST_ROUND=yes
+
+  # What the round is told about its own position. On the last round the
+  # instruction changes from "answer what you can" to "settle it or name it":
+  # a finding carried forward unsettled on round three becomes the owner's, and
+  # everything else must be decided and recorded as an assumption.
+  if [ "$LAST_ROUND" = yes ]; then
+    ROUND_NOTE="This is round $ROUND_NO of $MAX_ROUNDS — the LAST one. There is no round
+$((ROUND_NO + 1)). Every finding still open after this reply either became a recorded
+assumption or goes to the person, and anything you leave vague goes to the
+person by default.
+
+So: settle every P2 and P3 finding yourself, as an assumption, tagged
+[ASSUME:P<n>:REQ-###] in STATUS.md. Carry forward as [ASK] ONLY the findings a
+person genuinely has to answer — the ones where two different answers would
+look different to whoever uses this product. Put all of them in this one reply.
+Do not save one for later; there is no later."
+  else
+    ROUND_NOTE="This is round $ROUND_NO of $MAX_ROUNDS. Answer EVERY finding below in this
+reply — the ones you fix and the ones you decide. A finding you neither fix nor
+decide comes straight back next round, and you will have one fewer round to
+spend on it."
+  fi
+
+  record "[ASSIGN] spec cycle=$ROUND_NO :: product is answering the QA lead (round $ROUND_NO/$MAX_ROUNDS)"
 
   out=$(timeout "${MAX_SECONDS:-3600}" claude -p "${MODEL_ARGS[@]}" --settings "$SETTINGS" \
     "$(cat .agents/roles/product.md)
+
+$ROUND_NOTE
 
 The QA lead judged requirements/$STORY.md and refused it. Its findings:
 
@@ -368,6 +424,12 @@ $(grep -E '^\[(AMBIGUOUS|INCOMPLETE|UNREACHABLE|ASK)' "$FINDINGS")
 What the person actually asked for, in their own words:
 
 $(cat "inbox/$STORY.md" 2>/dev/null || echo '(no inbox file — this story was written by hand)')
+
+$(if [ -s "answers/$STORY.md" ]; then printf '%s\n\n%s\n' \
+    'The person has ALREADY answered these. They are settled — treat them as part
+of the ask, do not ask any of them again, and if a finding below is answered
+here then say so and fix the requirement to match:' \
+    "$(cat "answers/$STORY.md")"; fi)
 
 Fix ONLY what the ask already settles. A criterion the ask implies and the
 requirement forgot — say, the breakdown surviving a reopen when the totals
