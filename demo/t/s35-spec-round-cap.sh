@@ -146,7 +146,24 @@ contains "S35.8 qa-design forbids raising a grade" 'never raise' \
 # It could not. --interrogate built a PRIOR block from answers/<story>.md and
 # --revise ignored the file entirely, so every answer the owner gave was
 # invisible to the loop that kept re-asking the same gaps.
-if awk -v s="$rev_line" 'NR>s && NR<s+120' "$PS" | grep -q 'answers/\$STORY.md'; then
+# No upper window bound, and grep -c rather than grep -q.
+#
+# The window is the CONFIRMED cause: it was NR<s+120, and the line it looks for
+# moved to s+131 when readcap() and the CURFIND block were added to product.sh.
+# A check that fails because the file grew, not because the behaviour changed,
+# is a check coupled to formatting. Removing the upper bound fixes it.
+#
+# The sibling check below (S35.10e) failed in the same run and I could NOT
+# reproduce it afterwards: the committed line is byte-identical to one that now
+# matches, against a product.sh I have not edited since. I guessed SIGPIPE --
+# grep -q exits early, awk dies, pipefail reports the pipeline as failed -- and
+# then could not make that happen at 100, 5000 or 200000 lines. So the cause is
+# UNKNOWN, and saying so is the point: a guessed cause written into a comment
+# reads as evidence to whoever finds it next.
+#
+# Both are converted to grep -c anyway. It reads to the end, so there is nothing
+# to race whether or not that was ever the problem, and it costs nothing here.
+if [ "$(awk -v s="$rev_line" 'NR>s' "$PS" | grep -c 'answers/\$STORY.md')" -gt 0 ]; then
   ok "S35.9 the revise prompt carries the owner's answers"
 else
   bad "S35.9 the revise prompt carries the owner's answers" \
@@ -176,7 +193,7 @@ lacks    "S35.10d a refused escalation does not notify waiting" 'notify waiting'
 
 # The prompt must say so too, or product spends a whole round writing an
 # escalation that is then refused -- and rounds are the scarce thing.
-if awk -v s="$rev_line" 'NR>s' "$PS" | grep -q 'P1_NOW" -eq 0'; then
+if [ "$(awk -v s="$rev_line" 'NR>s' "$PS" | grep -c 'P1_NOW" -eq 0')" -gt 0 ]; then
   ok "S35.10e the prompt tells product when nothing is escalatable"
 else
   bad "S35.10e the prompt tells product when nothing is escalatable" \
