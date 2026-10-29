@@ -41,7 +41,10 @@ SHA_RE='(^|[^0-9a-fA-F])[0-9a-fA-F]{7,40}([^0-9a-fA-F]|$)'
 # wasn't clean" would pair its own apostrophes and pass as a quoted string.
 ANCHOR_RE="\`[^\`]+\`|\"[^\"]+\"|[[:alnum:]_./-]+:[0-9]+"
 
-ASSUME_RE='\[ASSUME:P[0-9]+:REQ-[0-9]+\]'
+# The iteration segment is OPTIONAL, so a tag written before it existed
+# still passes. P<n> stays required: an ungraded assumption is the one
+# nobody can route.
+ASSUME_RE='\[ASSUME:P[0-9]+(:i[0-9]+)?:REQ-[0-9]+\]'
 
 ERRS=0
 err() { ERRS=$((ERRS + 1)); echo "  status-lint: $*" >&2; }

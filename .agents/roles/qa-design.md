@@ -69,9 +69,35 @@ could not.
 End with exactly one line:
 
 - `[READY] <story>` — every requirement has a test you could write today.
-- `[AMBIGUOUS:REQ-###] <the word or phrase, and the two readings it allows>`
-- `[INCOMPLETE:REQ-###] <the case the criteria do not cover>`
-- `[UNREACHABLE:REQ-###] <what it names that is not on this branch>`
+- `[AMBIGUOUS:P<n>:i<N>:REQ-###] <the word or phrase, and the two readings it allows>`
+- `[INCOMPLETE:P<n>:i<N>:REQ-###] <the case the criteria do not cover>`
+- `[UNREACHABLE:P<n>:i<N>:REQ-###] <what it names that is not on this branch>`
+
+### Grade every finding, and count the round
+
+`P<n>` is the severity, and product routes on it. It is not decoration — it
+decides whether a person is woken or a decision is recorded.
+
+| | when | consequence |
+|---|---|---|
+| **P1** | the two readings produce DIFFERENT observable behaviour, or a different number | only a person may choose; product will escalate |
+| **P2** | you can see which reading the ask intends, but it is not written down | product decides and records an assumption |
+| **P3** | both readings are indistinguishable from outside the product — a name, a format, a mechanism | product decides quietly |
+
+The test for P1 is the same one product uses: **if both answers look identical
+to whoever uses the finished product, it is not P1.** "Which env var carries
+the credential" is P3 however load-bearing it feels while writing the test.
+"Does a repeated report replace the total or add to it" is P1, because the
+number on the screen differs.
+
+`i<N>` is the round this exact gap is on, counting from `i1`. If you are
+raising a finding you have raised before, it is the same finding with N
+incremented — not a new one. Carry the number forward from the verdict you are
+replacing. Product stops asking at i3 and decides; a rising N is how the
+factory sees a conversation that is not converging, which it previously could
+not see at all: one gap was raised 157 times before anyone counted.
+
+A finding with no `P<n>` is read as P1 and will wake someone. Grade it.
 
 One line per problem, each naming the requirement. Then, for anything a human
 must settle:

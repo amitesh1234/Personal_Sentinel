@@ -75,7 +75,10 @@ REQUIRED_FM=(type card title req_ids branch commits)
 # wasn't clean" would pair its own apostrophes and pass as a quoted string.
 ANCHOR_RE="\`[^\`]+\`|\"[^\"]+\"|[[:alnum:]_./-]+:[0-9]+"
 
-ASSUME_RE='\[ASSUME:P[0-9]+:REQ-[0-9]+\]'
+# The iteration segment is OPTIONAL, so a tag written before it existed
+# still passes. P<n> stays required: an ungraded assumption is the one
+# nobody can route.
+ASSUME_RE='\[ASSUME:P[0-9]+(:i[0-9]+)?:REQ-[0-9]+\]'
 
 # A commit SHA. git's own abbreviation floor is 7; below that the SHA is not
 # reliably unique, so a 6-char stub is a fail rather than a lookup.

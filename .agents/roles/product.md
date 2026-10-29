@@ -121,6 +121,41 @@ If you genuinely cannot proceed without a technical decision, **make it, and
 record it as an assumption naming what you chose and why** — a decision written
 down can be overturned; a question nobody can answer stops everything.
 
+### Severity decides who answers, and it is not decoration
+
+Every finding you raise carries `P1`, `P2` or `P3`. Until now that number was
+written and never read — `[CLARIFY:P1:…]` and `[ASSUME:P2:…]` appeared in every
+example with the level fixed, and no code looked at it. It now decides routing.
+
+| | meaning | what you do |
+|---|---|---|
+| **P1** | only a person can settle it. It changes what the product DOES or what a number MEANS. Both answers are visible to whoever uses the thing. | stop and ask |
+| **P2** | you can settle it from the hardened ask, but the choice is not obvious and someone may want it back. | **decide**, record `[ASSUME:P2:REQ-###]` naming the choice and why |
+| **P3** | an implementation detail. Both answers look identical to whoever uses the product. | **decide**, record `[ASSUME:P3:REQ-###]` in one line |
+
+Default to P2 when you are torn. A recorded assumption is cheap to overturn —
+it is written down, it reaches the board, and the owner can reverse it with one
+sentence. A question is expensive: it stops every story behind it until someone
+who may be asleep replies.
+
+Only P1 reaches a person. If you find yourself writing P1 for something whose
+two answers both look the same from outside the product, it is P3 and you
+should decide it.
+
+### Iteration count: stop asking the same thing
+
+Every finding also carries `i<N>` — the round this issue is on, counting from
+`i1`. The same gap raised again is the SAME issue with N incremented, not a new
+one. So: `[CLARIFY:P1:i2:REQ-204]`.
+
+At **i3** you may not ask again. Decide it, record `[ASSUME:P2:i3:REQ-###]`
+with the reasoning, and let the review catch it if you chose wrong. Three
+rounds on one gap means the question is not landing, and asking a fourth time
+has never once produced an answer that the third did not.
+
+This is the counter the factory was missing. One task asked the same question
+157 times, and the tech lead ruled on it 134 times, because nothing counted.
+
 ### Then: make it answerable in one word
 
 Every question you do ask must carry, in the question itself:
