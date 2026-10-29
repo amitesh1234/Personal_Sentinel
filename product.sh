@@ -64,6 +64,36 @@ print(" ".join(out).strip())
 }
 
 
+# readcap — inline a file into a prompt, bounded, and SAY SO when it truncates.
+#
+# MAX_ARG_STRLEN caps a single argv string at 128 KiB however large ARG_MAX is,
+# and every prompt here is one argv string. Four sites inline answers/<story>.md
+# and the requirements file reached 112 KB on llm-cost-tracker, which is what
+# killed the tech lead's split: exit 126, "Argument list too long", reported to
+# the owner as twelve requirements "claimed by no task".
+#
+# The files that do this are the ones agents append to -- requirements, reviews,
+# journals, answers. They have no natural size, so a prompt that inlines one has
+# no natural size either, and the failure arrives late and disguised.
+#
+# Truncating rather than failing, because the alternative is a role that stops
+# working once a story gets long. But never silently: the marker goes into the
+# prompt so the model knows to read the rest from disk, and a line goes to
+# stderr so it lands in the log. A silent truncation would be worse than the
+# crash it replaces -- the model would reason confidently from half a file.
+PROMPT_FILE_CAP="${PROMPT_FILE_CAP:-40000}"
+readcap() {                         # readcap <file>
+  local f="$1" n
+  [ -f "$f" ] || return 0
+  n=$(wc -c < "$f" 2>/dev/null); n="${n:-0}"
+  if [ "$n" -le "$PROMPT_FILE_CAP" ]; then cat "$f"; return 0; fi
+  head -c "$PROMPT_FILE_CAP" "$f"
+  printf '\n\n[TRUNCATED HERE. %s is %s bytes and the prompt cap is %s. The WHOLE file\n' \
+    "$f" "$n" "$PROMPT_FILE_CAP"
+  printf 'is on disk at that path — read it before you rely on anything below the cut.]\n'
+  printf 'warn: %s truncated into a prompt at %s of %s bytes\n' "$f" "$PROMPT_FILE_CAP" "$n" >&2
+}
+
 STORY="${1:?usage: product.sh <story-slug> [--answer <card-num>]}"
 MODE="${2:-}"
 CARD="${3:-}"
@@ -149,7 +179,7 @@ if [ "$MODE" = "--interrogate" ]; then
 one of these answers opened it, and you must say which. Do not re-ask what is
 settled here.
 
-$(cat "answers/$STORY.md")"
+$(readcap "answers/$STORY.md")"
   fi
 
   # A narrower grant than the drafting round: it may read anything and write
@@ -288,7 +318,7 @@ if [ "$MODE" = "--answer" ]; then
   _story="$(sed -n 's/^story: *//p' "$_brief" 2>/dev/null | head -1)"
   HARDENING="(this story was never hardened — no answers were recorded)"
   if [ -n "$_story" ] && [ -f "answers/$_story.md" ]; then
-    HARDENING="$(cat "answers/$_story.md")"
+    HARDENING="$(readcap "answers/$_story.md")"
   elif [ -n "$_story" ] && [ -f "review/product-$_story.md" ]; then
     # Raised and unanswered. Say so rather than showing nothing: "nobody
     # answered these" is itself information about whether escalating is fair.
@@ -357,6 +387,28 @@ if [ "$MODE" = "--revise" ]; then
   FINDINGS="review/design-$STORY.md"
   [ -f "$FINDINGS" ] || { echo "FAIL: no $FINDINGS to revise against" >&2; exit 1; }
 
+  # Answer THIS round's findings, not every round's.
+  #
+  # review/design-<story>.md is a journal: qa-lead appends its whole draft each
+  # round and never rewrites. Reading all of it meant product was handed every
+  # finding ever raised on the story, including the ones it had already settled,
+  # and it spent rounds re-answering them. On the telemetry story that was 229
+  # findings and 65 KB of prompt, which is most of the reason the loop felt like
+  # it was going in circles.
+  #
+  # Worse, the P1 gate counted the same history. Telemetry's CURRENT round has 9
+  # P1 findings; the accumulated file has 50, because a P1 that qa-lead later
+  # lowered to P3 is still sitting there as a P1 line. So "a grade only ever
+  # falls" was being undone at the point of reading: the lowered grades were
+  # invisible and product escalated against the original ones.
+  #
+  # spec/design-<story>.md is the draft qa-lead truncates at the start of every
+  # run, so between runs it holds exactly the latest round. That is the right
+  # input for both the prompt and the counts. The accumulated journal stays on
+  # disk and is still what a person reads for the history.
+  CURFIND="spec/design-$STORY.md"
+  if [ ! -s "$CURFIND" ]; then CURFIND="$FINDINGS"; fi
+
   # The round cap the owner asked for lives HERE, not only in --interrogate.
   # This is the loop that actually spins: qa-lead refuses, product revises,
   # qa-lead refuses again. The cap above bounds the opening conversation with
@@ -378,8 +430,8 @@ if [ "$MODE" = "--revise" ]; then
   # model: a fourth round has nothing new to work from and would only restate
   # round three.
   if [ "$CYCLE" -ge "$MAX_ROUNDS" ]; then
-    _open=$(grep -cE '^\[(AMBIGUOUS|INCOMPLETE|UNREACHABLE)' "$FINDINGS" 2>/dev/null)
-    _p1=$(grep -cE '^\[(AMBIGUOUS|INCOMPLETE|UNREACHABLE):P1:' "$FINDINGS" 2>/dev/null)
+    _open=$(grep -cE '^[[:space:]]*\[(AMBIGUOUS|INCOMPLETE|UNREACHABLE)' "$CURFIND" 2>/dev/null)
+    _p1=$(grep -cE '^[[:space:]]*\[(AMBIGUOUS|INCOMPLETE|UNREACHABLE):P1:' "$CURFIND" 2>/dev/null)
     _p1="${_p1:-0}"
     # The same rule the escalation gate below applies, applied here too. The cap
     # used to escalate whatever was left regardless of grade, which is how a
@@ -410,7 +462,7 @@ if [ "$MODE" = "--revise" ]; then
   # carried in a variable: the model may not edit $FINDINGS (the deny list stops
   # it) but qa-lead can rewrite it between the two points, and the gate must
   # judge what is open when it fires.
-  P1_NOW=$(grep -cE '^\[(AMBIGUOUS|INCOMPLETE|UNREACHABLE):P1:' "$FINDINGS" 2>/dev/null)
+  P1_NOW=$(grep -cE '^[[:space:]]*\[(AMBIGUOUS|INCOMPLETE|UNREACHABLE):P1:' "$CURFIND" 2>/dev/null)
   P1_NOW="${P1_NOW:-0}"
 
   # What the round is told about its own position. On the last round the
@@ -456,7 +508,7 @@ $ROUND_NOTE
 
 The QA lead judged requirements/$STORY.md and refused it. Its findings:
 
-$(grep -E '^\[(AMBIGUOUS|INCOMPLETE|UNREACHABLE|ASK)' "$FINDINGS")
+$(grep -E '^[[:space:]]*\[(AMBIGUOUS|INCOMPLETE|UNREACHABLE|ASK)' "$CURFIND" | sed 's/^[[:space:]]*//')
 
 What the person actually asked for, in their own words:
 
@@ -466,7 +518,7 @@ $(if [ -s "answers/$STORY.md" ]; then printf '%s\n\n%s\n' \
     'The person has ALREADY answered these. They are settled — treat them as part
 of the ask, do not ask any of them again, and if a finding below is answered
 here then say so and fix the requirement to match:' \
-    "$(cat "answers/$STORY.md")"; fi)
+    "$(readcap "answers/$STORY.md")"; fi)
 
 Fix ONLY what the ask already settles. A criterion the ask implies and the
 requirement forgot — say, the breakdown surviving a reopen when the totals
@@ -513,7 +565,7 @@ $FINDINGS — that is the QA lead's." \
   # the job rather than an evasion of it. The owner overturns any assumption on
   # the board; an unrecorded guess is what invariant 4 exists to prevent, and
   # an [ASSUME] line is the opposite of unrecorded.
-  P1_OPEN=$(grep -cE '^\[(AMBIGUOUS|INCOMPLETE|UNREACHABLE):P1:' "$FINDINGS" 2>/dev/null)
+  P1_OPEN=$(grep -cE '^[[:space:]]*\[(AMBIGUOUS|INCOMPLETE|UNREACHABLE):P1:' "$CURFIND" 2>/dev/null)
   P1_OPEN="${P1_OPEN:-0}"
   if [ -n "$ASKLINE" ] && [ "$P1_OPEN" -eq 0 ]; then
     # One tagged assumption per REQUIREMENT, not one per story. The REQ-ID is
@@ -525,7 +577,7 @@ $FINDINGS — that is the QA lead's." \
     # The grade is carried over from qa-lead's own finding rather than assumed
     # to be P2. qa-lead graded it; product recording a different number would
     # be re-grading its own work, which is what invariant 2 is about.
-    grep -oE '^\[(AMBIGUOUS|INCOMPLETE|UNREACHABLE):P[0-9]+:i[0-9]+:REQ-[0-9]+\]' "$FINDINGS" 2>/dev/null |
+    grep -oE '\[(AMBIGUOUS|INCOMPLETE|UNREACHABLE):P[0-9]+:i[0-9]+:REQ-[0-9]+\]' "$CURFIND" 2>/dev/null |
       sed -E 's/^\[[A-Z]+:(P[0-9]+):i[0-9]+:(REQ-[0-9]+)\]/\1 \2/' | sort -u |
       while read -r _p _req; do
         [ -n "${_req:-}" ] || continue
@@ -576,7 +628,7 @@ fi
 # What the person decided, so the draft is built on answers and not on the
 # guesses the questions existed to prevent.
 ANSWERS="(no questions were raised)"
-[ -f "answers/$STORY.md" ] && ANSWERS="$(cat "answers/$STORY.md")"
+[ -f "answers/$STORY.md" ] && ANSWERS="$(readcap "answers/$STORY.md")"
 
 record "[ASSIGN] spec cycle=0 :: writing the story"
 out=$(timeout "${MAX_SECONDS:-3600}" claude -p "${MODEL_ARGS[@]}" --settings "$SETTINGS" \

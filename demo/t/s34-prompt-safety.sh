@@ -113,4 +113,78 @@ else
   ok "S34.3c kernel accepted 300k argv on this platform — bound still required elsewhere"
 fi
 
+# --- S34.4  a growing file is never inlined into an argv unguarded -------
+# The fourth instance of this class, and the first to cost a decomposition.
+# techlead.sh's split prompt inlined the whole requirements file. After three
+# hardening rounds that file reached 112 KB, the prompt passed 151 KB, and
+# execve refused it -- MAX_ARG_STRLEN caps ONE argv string at 128 KiB however
+# large ARG_MAX is. techlead exited 126.
+#
+# What made it expensive was the masking. The spec lane deletes
+# tasks/<story>/*.md before splitting, so the sequence was: delete twelve task
+# briefs, fail to spawn, then report twelve failures reading "REQ-001 is claimed
+# by no task". Every one described the dispatcher's own delete. The real cause
+# was one line in an unread log.
+#
+# So: any role script that inlines a file which grows without bound must carry a
+# size assertion before it spawns. The files that grow are the ones agents append
+# to -- requirements, reviews, journals, answers, STATUS.
+# A file an agent APPENDS to has no natural size, so a prompt inlining it has
+# none either. Those are the requirements, the reviews, the journals, the
+# answers. Each must be read through a bound -- readcap() in product.sh, or an
+# explicit head/tail -- never a bare `cat` into an argv string.
+#
+# This is checked PER SITE, not per file. The first version of this check asked
+# only whether the file mentioned `wc -c` anywhere, which one assertion
+# anywhere would satisfy while three other sites stayed unguarded: a test that
+# reports coverage it does not have, which is the thing this suite exists to
+# stop.
+for f in $ROLES; do
+  [ -f "$ROOT/$f" ] || continue
+  bare=$(grep -nE 'cat "(requirements/|review/|answers/|STATUS)' "$ROOT/$f" 2>/dev/null)
+  if [ -z "$bare" ]; then
+    ok "S34.4 $f inlines no growing file unbounded"
+  else
+    bad "S34.4 $f inlines a growing file with a bare cat" \
+        "$(printf '%s' "$bare" | head -3 | tr '\n' ' ') — an appended-to file will pass MAX_ARG_STRLEN (131072) and the spawn dies as exit 126; use readcap or a head/tail bound"
+  fi
+done
+
+# And the bound must actually be reachable: readcap has to exist where it is used.
+for f in $ROLES; do
+  [ -f "$ROOT/$f" ] || continue
+  uses=$(grep -c 'readcap "' "$ROOT/$f" 2>/dev/null); uses="${uses:-0}"
+  [ "$uses" -eq 0 ] && continue
+  if grep -q '^readcap() {' "$ROOT/$f"; then
+    ok "S34.4b $f defines the readcap it calls ($uses call(s))"
+  else
+    bad "S34.4b $f calls readcap without defining it" \
+        "$uses call(s) to an undefined function — the inline silently yields nothing"
+  fi
+done
+
+# A truncation must announce itself. A silent one is worse than the crash it
+# replaces: the model reasons confidently from half a file.
+if grep -q 'readcap() {' "$ROOT/product.sh"; then
+  rc_body=$(awk '/^readcap\(\) \{/{inb=1} inb{print} inb && /^}/{exit}' "$ROOT/product.sh")
+  contains "S34.4c truncation is marked in the prompt" 'TRUNCATED' "$rc_body"
+  contains "S34.4d truncation is logged to stderr"     '>&2'       "$rc_body"
+  contains "S34.4e it names the path to read instead"  'on disk'   "$rc_body"
+fi
+
+# The tech lead asserts its own prompt rather than discovering execve's refusal.
+contains "S34.4f the split asserts its prompt size" 'MAX_PROMPT_BYTES' "$(cat "$ROOT/techlead.sh")"
+
+# --- S34.5  the split's delete is reversible -----------------------------
+# A destructive step placed before a fallible one must be reversible, or the
+# fallible step's failure is reported as the destruction's consequence.
+DSP="$ROOT/scripts/dispatch-spec.sh"
+if [ -f "$DSP" ]; then
+  dspc="$(cat "$DSP")"
+  lacks    "S34.5a the split does not delete briefs outright" \
+           'rm -f "$repo/tasks/$slug"/*.md' "$dspc"
+  contains "S34.5b it stashes them instead"  '.split-stash-' "$dspc"
+  contains "S34.5c and restores them on failure" 'restored' "$dspc"
+fi
+
 summary

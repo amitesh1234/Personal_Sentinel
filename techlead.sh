@@ -565,13 +565,44 @@ JSON
 CAP="${MAX_CRITERIA_PER_TASK:-4}"
 record "[ASSIGN] techlead cycle=0 :: splitting $STORY"
 
-out=$(timeout "${MAX_SECONDS:-3600}" claude -p "${MODEL_ARGS[@]}" --settings "$SETTINGS" \
-  "$(cat .agents/roles/techlead.md)
+# The requirements go by REFERENCE, not inlined.
+#
+# This prompt was one argv string containing the whole requirements file. After
+# three hardening rounds that file reached 112 KB, the prompt passed 151 KB, and
+# the kernel refused it: MAX_ARG_STRLEN caps a SINGLE argv string at 128 KiB
+# however large ARG_MAX is. techlead exited 126 with "Argument list too long" on
+# the line below.
+#
+# What made that expensive is how it surfaced. Step 5 of the spec lane deletes
+# tasks/<story>/*.md before splitting, because a split REPLACES a decomposition
+# and the tech lead has no delete permission by design. So the sequence was:
+# delete twelve task briefs, fail to spawn, and report twelve failures reading
+# "REQ-001 is claimed by no task — it would ship with no acceptance test". Every
+# one of those describes the dispatcher's own delete. The actual cause -- a
+# prompt too long to hand to execve -- appeared only in a log nobody was reading.
+#
+# This is the fourth site in this class. I fixed three in qa.sh and techlead.sh
+# and wrote at the time that fixing an instance is not fixing a class; the class
+# is still open at five sites that inline a growing file, and the structural fix
+# is to pipe prompts on stdin, which `claude -p` supports. Until that lands,
+# every such site needs a bound and an assertion.
+#
+# The criteria stay inline: they are the contract being dealt out, the arithmetic
+# must balance over all of them, and a truncated list would silently drop work.
+# The requirements are reference material the tech lead can Read -- it is granted
+# Read, Glob and Grep -- so it gets the head of the file for immediate context
+# and the path for the rest.
+REQ_HEAD_LINES="${REQ_HEAD_LINES:-120}"
+
+PROMPT="$(cat .agents/roles/techlead.md)
 
 Story: $STORY
 Requirements: requirements/$STORY.md
 
-$(cat "requirements/$STORY.md")
+$( { printf 'The first %s lines are below. THE FILE IS LONGER THAN THIS -- read\n' "$REQ_HEAD_LINES"
+     printf 'requirements/%s.md from disk before you split anything, or you will deal out\n' "$STORY"
+     printf 'criteria against requirements you have not seen.\n\n'
+     head -n "$REQ_HEAD_LINES" "requirements/$STORY.md"; } )
 
 The criteria the QA lead wrote. These are the contract — deal them out, add
 nothing, drop nothing. Each is shown with the id you must claim it by:
@@ -586,8 +617,26 @@ No task may claim more than $CAP criteria.
 Write the task files, then run:
   python3 scripts/check-decomp.py $STORY $CAP
 and fix what it refuses. It is arithmetic — if it refuses, you dropped,
-duplicated or invented something, and it will say which." \
-  --output-format json < /dev/null 2>>"$LOG")
+duplicated or invented something, and it will say which."
+
+# Assert the bound rather than discovering it as exit 126. MAX_ARG_STRLEN is
+# 128 KiB; 100 KB leaves room for the settings path and the model arguments that
+# share the same argv. A prompt over the bound is a defect in whatever this
+# inlines, and saying so here costs one clear line in the journal instead of a
+# deleted decomposition and twelve misleading failures.
+PBYTES=$(printf '%s' "$PROMPT" | wc -c)
+if [ "$PBYTES" -gt "${MAX_PROMPT_BYTES:-100000}" ]; then
+  { printf '\n--- techlead split prompt is %s bytes, over the %s byte bound ---\n' \
+      "$PBYTES" "${MAX_PROMPT_BYTES:-100000}"
+    printf 'MAX_ARG_STRLEN caps one argv string at 131072 bytes regardless of ARG_MAX.\n'
+    printf 'Something this prompt inlines has grown. Pass it by reference instead.\n'; } >> "$LOG"
+  record "[STOP] techlead cannot split $STORY — the prompt is $PBYTES bytes, over the ${MAX_PROMPT_BYTES:-100000} byte argv bound (see $LOG)"
+  notify failed "$STORY: the split prompt is $PBYTES bytes and cannot be spawned — a file it inlines has grown"
+  exit 1
+fi
+
+out=$(timeout "${MAX_SECONDS:-3600}" claude -p "${MODEL_ARGS[@]}" --settings "$SETTINGS" \
+  "$PROMPT" --output-format json < /dev/null 2>>"$LOG")
 rc=$?
 if [ "$rc" -ne 0 ]; then
   { printf '\n--- techlead exited %s ---\n' "$rc"; printf '%s\n' "$out" | head -c 2000; } >> "$LOG"

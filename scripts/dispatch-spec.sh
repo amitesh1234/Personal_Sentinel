@@ -367,10 +367,46 @@ sweep_one() {                       # sweep_one <repo> -> 0 if it ran something
     # on tasks/ and no way to delete, by design, so it could only add to the
     # pile it was being refused for. The same is true on a re-split, where the
     # stale files are its own earlier attempt.
-    rm -f "$repo/tasks/$slug"/*.md 2>/dev/null
+    # Set the old briefs ASIDE, do not delete them.
+    #
+    # The delete is necessary -- a split replaces a decomposition and the tech
+    # lead has no delete permission, as the comment above explains -- but doing
+    # it before the split succeeds means a failed split destroys the story's
+    # decomposition. That happened: the tech lead could not even spawn (its
+    # prompt exceeded MAX_ARG_STRLEN), and the twelve briefs were already gone.
+    # The gate then reported twelve failures, "REQ-001 is claimed by no task --
+    # it would ship with no acceptance test" and eleven more, every one of them
+    # describing this delete rather than the actual fault. The real cause sat in
+    # a log, one line, unread.
+    #
+    # A destructive step before a fallible one is a step that must be reversible.
+    # They go to a stash, the stash is dropped only once the split is accepted,
+    # and a failure puts them back exactly as they were -- so a refusal costs a
+    # round and nothing else.
+    _stash="$repo/spec/.split-stash-$slug"
+    rm -rf "$_stash" 2>/dev/null; mkdir -p "$_stash" 2>/dev/null
+    for _b in "$repo/tasks/$slug"/*.md; do
+      [ -e "$_b" ] || continue
+      mv -f "$_b" "$_stash/" 2>/dev/null
+    done
+    _stashed=$(find "$_stash" -maxdepth 1 -name '*.md' 2>/dev/null | wc -l)
+    [ "${_stashed:-0}" -gt 0 ] && log "$slug: set $_stashed task brief(s) aside while the split runs"
+
     log "$slug: the tech lead is splitting the story"
     ( cd "$repo" && ./techlead.sh "$slug" ) 2>&1 | sed "s/^/  [techlead $slug] /"
     rc=${PIPESTATUS[0]}
+
+    # Put them back on any failure, before anything reads tasks/ and concludes
+    # the story has no decomposition.
+    if [ "$rc" -ne 0 ]; then
+      _back=0
+      for _b in "$_stash"/*.md; do
+        [ -e "$_b" ] || continue
+        mv -f "$_b" "$repo/tasks/$slug/" 2>/dev/null && _back=$((_back + 1))
+      done
+      [ "$_back" -gt 0 ] && log "$slug: the split failed — restored $_back task brief(s)"
+    fi
+    rm -rf "$_stash" 2>/dev/null
     # A refused split is a question, and it climbs the same ladder everything
     # else does: the agent who can fix it, then the one with more context, then
     # a person. It must not jump straight to a person, and when it does reach
