@@ -65,10 +65,48 @@ waiting_on_owner() {                # waiting_on_owner <repo> <story-slug>
   last="$(grep -oE '^\[(ANSWER|ASSIGN\] human)' "$j" 2>/dev/null | tail -1)"
   [ "$last" = "[ASSIGN] human" ]
 }
-tried() {                           # tried <repo> <kind> <slug>
-  local m="$1/spec/.tried-$2-$3"
+#: The marker must carry the STATE it was tried against, not just the step and
+#: the story. Keyed on kind+slug alone it says "this step has happened once,
+#: ever" -- so the first revise retires the story from revising and the first
+#: judgement retires it from being judged. All three stories on llm-cost-tracker
+#: carried both markers and the spec lane had quietly finished with every one of
+#: them: it swept every twenty seconds for two hours and did nothing, because
+#: there was nothing left it considered eligible. Nothing was broken and nothing
+#: was logged, which is why it went unnoticed.
+#:
+#: Hashing the inputs makes the marker mean what the comment above always
+#: claimed: do not repeat a step against state that has not changed. A failure
+#: still does not retry -- a failed run leaves its inputs untouched, so the hash
+#: matches and the marker holds. But when qa-lead writes new findings, revising
+#: becomes eligible again; when product rewrites the requirements, judging does.
+#: That is a loop that advances on its own, bounded by MAX_SPEC_ROUNDS, instead
+#: of one that stops dead and waits to be noticed.
+#:
+#: The work lane's merge marker is keyed to the branch tip for exactly this
+#: reason. This one was left stateless.
+state_key() {                       # state_key <file>... -> short hash
+  # A missing file hashes as its absence, which is itself a state worth keying
+  # on: a story with no findings yet is not the same state as one whose findings
+  # have just been rewritten.
+  local f
+  { for f in "$@"; do
+      if [ -f "$f" ]; then cat "$f"; else printf 'ABSENT:%s' "$f"; fi
+      printf '\0'
+    done; } | sha1sum | cut -c1-12
+}
+tried() {                           # tried <repo> <kind> <slug> [state-file...]
+  local repo="$1" kind="$2" slug="$3"; shift 3
+  local key="" m
+  [ "$#" -gt 0 ] && key="-$(state_key "$@")"
+  m="$repo/spec/.tried-$kind-$slug$key"
   [ -f "$m" ] && return 0
-  mkdir -p "$1/spec" 2>/dev/null
+  mkdir -p "$repo/spec" 2>/dev/null
+  # Drop this step's markers for OTHER states. Without this the directory grows
+  # one file per round forever, and a step oscillating between two states would
+  # find both already marked and stall exactly as before.
+  if [ -n "$key" ]; then
+    find "$repo/spec" -maxdepth 1 -name ".tried-$kind-$slug-*" -delete 2>/dev/null
+  fi
   : > "$m"
   return 1
 }
@@ -274,7 +312,9 @@ sweep_one() {                       # sweep_one <repo> -> 0 if it ran something
     grep -qE '^[[:space:]]*\[READY\]' "$f" 2>/dev/null && continue
     grep -qE '^[[:space:]]*\[(AMBIGUOUS|INCOMPLETE|UNREACHABLE)' "$f" 2>/dev/null || continue
     slug="$(basename "$f" .md)"; slug="${slug#design-}"
-    tried "$repo" revise "$slug" && continue
+    # Keyed to the findings being revised against: new findings from qa-lead
+    # are a new state and earn another revise, within the round cap.
+    tried "$repo" revise "$slug" "$repo/review/design-$slug.md" && continue
     # Already theirs. Revising again cannot change what only they can
     # decide, and each round sends the same question a second time.
     if waiting_on_owner "$repo" "$slug"; then continue; fi
@@ -423,7 +463,9 @@ sweep_one() {                       # sweep_one <repo> -> 0 if it ran something
        grep -qE '^[[:space:]]*\[READY\]' "$repo/review/design-$slug.md" 2>/dev/null; then
       continue
     fi
-    tried "$repo" design "$slug" && continue
+    # Keyed to what is being judged. Product rewriting the requirements or
+    # the task briefs is a new state and earns another judgement.
+    tried "$repo" design "$slug" "$repo/requirements/$slug.md" && continue
     log "$slug: qa-lead is judging the requirements"
     ( cd "$repo" && ./qa-lead.sh "$slug" ) 2>&1 | sed "s/^/  [qa-lead $slug] /"
     return 0
