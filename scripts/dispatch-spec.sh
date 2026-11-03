@@ -476,6 +476,68 @@ sweep_one() {                       # sweep_one <repo> -> 0 if it ran something
     done
   fi
 
+  # 8. keep the task queue draining, without a person pressing Start
+  #
+  # A task only runs once its journal carries the board's start note, so sixty
+  # accepted task briefs sat still: the split was done, the criteria were
+  # written, and the next move was a human clicking sixty times. The owner asked
+  # for a concurrency limit with automatic pick-up of whatever is still pending.
+  #
+  # It lives in THIS lane because review/<num>.md is product-owned and the work
+  # lane runs as delivery, which cannot create a file there. Same reason the
+  # product merge is here rather than in the work lane -- and the same reason
+  # that one sat broken for 722 log lines: a step placed in a lane whose account
+  # cannot perform it.
+  #
+  # IN FLIGHT means started and not yet merged, read from disk: a journal with
+  # the start note whose task log does not record `status: merged`. No separate
+  # counter, so nothing to drift.
+  #
+  # Only stories that PASSED the QA lead are eligible -- criteria on disk is the
+  # proof -- so this cannot start work on a story still being hardened.
+  # Dependency order is not re-implemented here: dispatch.sh already refuses a
+  # task whose dependencies have not landed, and duplicating that would give two
+  # answers to one question.
+  if [ "${AUTOSTART:-0}" = 1 ]; then
+    _limit="${MAX_CONCURRENT_TASKS:-1}"
+    _inflight=0
+    for _j in "$repo"/review/[0-9][0-9][0-9][0-9].md; do
+      [ -f "$_j" ] || continue
+      [ "$(grep -c 'start requested' "$_j")" -gt 0 ] || continue
+      _n="$(basename "$_j" .md)"
+      _done=0
+      for _lg in "$repo"/logs/tasks/"$_n"-*.md; do
+        [ -f "$_lg" ] || continue
+        [ "$(grep -cE '^status: merged' "$_lg")" -gt 0 ] && _done=1
+      done
+      [ "$_done" -eq 1 ] && continue
+      _inflight=$((_inflight + 1))
+    done
+
+    if [ "$_inflight" -lt "$_limit" ]; then
+      for _tb in "$repo"/tasks/*/[0-9][0-9][0-9][0-9]-*.md; do
+        [ -f "$_tb" ] || continue
+        _story="$(basename "$(dirname "$_tb")")"
+        # The story must have cleared the QA lead.
+        [ -f "$repo/review/criteria-$_story.md" ] || continue
+        _num="$(basename "$_tb")"; _num="${_num%%-*}"
+        _jr="$repo/review/$_num.md"
+        [ -f "$_jr" ] && [ "$(grep -c 'start requested' "$_jr")" -gt 0 ] && continue
+        # The literal below is duplicated from api.request_start, because
+        # importing factory across a PYTHONPATH from a shell loop is a
+        # dependency this lane does not otherwise have. S36.9 asserts the two
+        # strings stay identical; if they ever drift, the work lane stops seeing
+        # autostarted tasks and nothing says so.
+        mkdir -p "$repo/review" 2>/dev/null
+        printf '%s\n' "[ASSIGN] work cycle=0 :: start requested from the board" >> "$_jr"
+        printf '%s\n' "[NOTE] started by autostart, not by a person — $_inflight of $_limit slot(s) were in use" >> "$_jr"
+        chmod 0666 "$_jr" 2>/dev/null || true
+        log "$_num: autostart ($_story) — $_inflight of $_limit slot(s) in use"
+        return 0
+      done
+    fi
+  fi
+
   # 6. a story written but not yet judged answerable
   for f in "$repo"/requirements/*.md; do
     [ -f "$f" ] || continue

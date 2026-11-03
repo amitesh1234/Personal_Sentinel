@@ -158,4 +158,39 @@ printf 'spec cycle=3\n' >> "$PJ"             # product writing its OWN output
 tried "$R" revise s5 "$DV" >/dev/null
 eq "S36.8i product's own journal does not retrigger revising" 0 "$?"
 
+# --- S36.9  autostart's start note matches the one everything reads --------
+# A task runs only once its journal carries the board's start note, so sixty
+# accepted task briefs sat still waiting for sixty clicks. Autostart writes that
+# note itself, bounded by MAX_CONCURRENT_TASKS.
+#
+# The literal is duplicated -- api.request_start writes it in Python, the spec
+# lane writes it in shell -- because importing factory across a PYTHONPATH from
+# a shell loop is a dependency that lane does not otherwise have. Duplication is
+# fine; SILENT duplication is not. If the strings drift, dispatch.sh stops
+# recognising autostarted tasks, the queue stops draining, and nothing says so:
+# the exact shape of every outage in this build.
+NOTE_SH=$(grep -ohE 'start requested from the board' "$DS" | head -1)
+NOTE_PY=$(grep -ohE 'start requested from the board' "$ROOT/src/factory/api.py" | head -1)
+NOTE_DISP=$(grep -ohE 'start requested from the board' "$ROOT/scripts/dispatch.sh" | head -1)
+eq "S36.9a the spec lane writes the note the board writes" "$NOTE_PY" "$NOTE_SH"
+eq "S36.9b and the note the work lane reads"               "$NOTE_PY" "$NOTE_DISP"
+
+# It must be bounded, and bounded by something read from disk rather than a
+# counter that can drift.
+DSC2="$(cat "$DS")"
+contains "S36.9c autostart is bounded"        'MAX_CONCURRENT_TASKS' "$DSC2"
+contains "S36.9d in-flight is read from disk" 'status: merged'       "$DSC2"
+contains "S36.9e it is opt-in"                'AUTOSTART'            "$DSC2"
+
+# It must not start work on a story the QA lead has not passed.
+contains "S36.9f only stories with criteria are eligible" 'review/criteria-$_story.md' "$DSC2"
+
+# Autostart records that it was NOT a person, or the journal claims a human
+# pressed Start when none did.
+contains "S36.9g autostart records its own provenance" 'not by a person' "$DSC2"
+
+# And it must not re-start a task that already has the note, or every sweep
+# appends another line to the same journal forever.
+contains "S36.9h a task already started is skipped" "grep -c 'start requested'" "$DSC2"
+
 summary
