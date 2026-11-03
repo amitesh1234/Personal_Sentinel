@@ -498,8 +498,24 @@ sweep_one() {                       # sweep_one <repo> -> 0 if it ran something
   # Dependency order is not re-implemented here: dispatch.sh already refuses a
   # task whose dependencies have not landed, and duplicating that would give two
   # answers to one question.
-  if [ "${AUTOSTART:-0}" = 1 ]; then
-    _limit="${MAX_CONCURRENT_TASKS:-1}"
+  # Read PER REPO from its factory.conf, the way MERGE_BY and
+  # MAX_CRITERIA_PER_TASK are read a few steps up. This lane does not source
+  # factory.conf at all -- it pulls individual keys with sed -- so the first
+  # version of this step read the switch from its own environment, where this
+  # lane never puts it. The default therefore applied on every sweep, the guard
+  # was always false, and the whole step was dead code. The switch sat enabled
+  # in two config files with nothing reading it: the same defect I spent today
+  # removing from four other places, written fresh.
+  #
+  # S36.9e3 fails the build if the environment form comes back, which is why
+  # this comment describes it rather than quoting it.
+  #
+  # Per repo is also the right scope. One project wanting its queue drained
+  # should not switch it on for every project the lane watches.
+  _as="$(sed -n 's/^AUTOSTART=//p' "$repo/factory.conf" 2>/dev/null | head -1 | tr -d "\"'")"
+  if [ "${_as:-0}" = 1 ]; then
+    _limit="$(sed -n 's/^MAX_CONCURRENT_TASKS=//p' "$repo/factory.conf" 2>/dev/null | head -1 | tr -d "\"'")"
+    _limit="${_limit:-1}"
     _inflight=0
     for _j in "$repo"/review/[0-9][0-9][0-9][0-9].md; do
       [ -f "$_j" ] || continue

@@ -180,7 +180,31 @@ eq "S36.9b and the note the work lane reads"               "$NOTE_PY" "$NOTE_DIS
 DSC2="$(cat "$DS")"
 contains "S36.9c autostart is bounded"        'MAX_CONCURRENT_TASKS' "$DSC2"
 contains "S36.9d in-flight is read from disk" 'status: merged'       "$DSC2"
-contains "S36.9e it is opt-in"                'AUTOSTART'            "$DSC2"
+# Not `contains AUTOSTART` -- that passed while the step was DEAD CODE. This
+# lane never sources factory.conf; it pulls individual keys with sed. So
+# ${AUTOSTART:-0} tested an environment that never had the variable, was always
+# 0, and the whole step never ran. The word was present in three files and
+# nothing read it, which is the defect this suite exists to catch and which the
+# check itself failed to catch.
+#
+# So: the switch must be READ FROM THE REPO, like every other per-project key.
+contains "S36.9e autostart is read from the repo's factory.conf" \
+         "sed -n 's/^AUTOSTART=//p' \"\$repo/factory.conf\"" "$DSC2"
+contains "S36.9e2 so is the concurrency limit" \
+         "sed -n 's/^MAX_CONCURRENT_TASKS=//p' \"\$repo/factory.conf\"" "$DSC2"
+lacks    "S36.9e3 and not from an environment this lane never sets" \
+         '${AUTOSTART:-0}' "$DSC2"
+
+# Drive it: the guard must be false for a repo whose conf omits the key, and
+# true for one that sets it. A switch that cannot be off is not a switch.
+AS_T="$TMP/conf-on"; AS_F="$TMP/conf-off"; mkdir -p "$AS_T" "$AS_F"
+printf 'AUTOSTART=1\nMAX_CONCURRENT_TASKS=3\n' > "$AS_T/factory.conf"
+printf 'TRUNK=main\n'                           > "$AS_F/factory.conf"
+read_as() { sed -n 's/^AUTOSTART=//p' "$1/factory.conf" 2>/dev/null | head -1 | tr -d "\"'"; }
+read_lim() { sed -n 's/^MAX_CONCURRENT_TASKS=//p' "$1/factory.conf" 2>/dev/null | head -1 | tr -d "\"'"; }
+eq "S36.9e4 a repo that sets it reads 1"        "1" "$(read_as "$AS_T")"
+eq "S36.9e5 a repo that omits it reads empty"   ""  "$(read_as "$AS_F")"
+eq "S36.9e6 the limit is read too"              "3" "$(read_lim "$AS_T")"
 
 # It must not start work on a story the QA lead has not passed.
 contains "S36.9f only stories with criteria are eligible" 'review/criteria-$_story.md' "$DSC2"
