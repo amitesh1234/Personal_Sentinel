@@ -313,12 +313,20 @@ start_task() {                      # start_task <project-dir> <num>
   # dispatcher does not silently reset it. A cap the operator resets by
   # accident is not a cap.
   local _starts_f _starts
-  _starts_f="$repo/.dispatch-starts-$num"
+  # .board/, not the project root. This lane runs as DELIVERY and the project
+  # root is product-owned mode 1775, so every write here failed with
+  # "Permission denied" on stderr and the `|| true` swallowed it: the counter
+  # never incremented, the cap it feeds could never fire, and the only trace was
+  # a line in the dispatcher log nobody reads. A cap that cannot count is not a
+  # cap. .board/ is delivery-owned, which is why the board's own markers live
+  # there.
+  _bd="$repo/.board"; mkdir -p "$_bd" 2>/dev/null
+  _starts_f="$_bd/.dispatch-starts-$num"
   _starts=$(cat "$_starts_f" 2>/dev/null || echo 0)
   case "$_starts" in ''|*[!0-9]*) _starts=0 ;; esac
   if [ "$_starts" -ge "${MAX_TASK_STARTS:-25}" ]; then
-    if [ ! -f "$repo/.dispatch-parked-$num" ]; then
-      : > "$repo/.dispatch-parked-$num" 2>/dev/null || true
+    if [ ! -f "$_bd/.dispatch-parked-$num" ]; then
+      : > "$_bd/.dispatch-parked-$num" 2>/dev/null || true
       log "$num: parked after $_starts starts with no verdict — it cannot progress unaided"
       ( cd "$repo" && ./lib/notify.sh "$num" too-big \
           "$num has been restarted $_starts times without reaching a verdict. It is stuck, not working." ) \
