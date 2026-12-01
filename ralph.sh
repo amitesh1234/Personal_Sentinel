@@ -20,7 +20,13 @@ cd "$ROOT" || exit 1
 # shellcheck source=scripts/lib.sh
 . "$ROOT/scripts/lib.sh"
 # Tells a session that ran OUT from one that was WRONG. See lib/retry.sh.
-. "$ROOT/lib/retry.sh"
+# Guarded: a fixture repo carries no lib/, and a role that cannot start is
+# worse than one that cannot classify.
+if [ -f "$ROOT/lib/retry.sh" ]; then
+  . "$ROOT/lib/retry.sh"
+else
+  classify_failure() { return 1; }
+fi
 # shellcheck source=factory.conf
 . ./factory.conf
 

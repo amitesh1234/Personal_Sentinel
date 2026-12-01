@@ -33,7 +33,17 @@ cd "$ROOT" || exit 1
 . ./factory.conf
 # Tells a session that ran OUT from one that was WRONG, so exhaustion parks with
 # a time on it instead of landing on a person's desk. See lib/retry.sh.
-. ./lib/retry.sh
+# Sourced defensively: a fixture repo and an older project copy do not carry
+# lib/retry.sh, and an unconditional source turned "no such file" into a hard
+# failure of every role in those repos. The fallback keeps the OLD behaviour --
+# nothing is classified, so exhaustion fails as it used to -- which is worse
+# than the fix and far better than a role that cannot start.
+if [ -f ./lib/retry.sh ]; then
+  . ./lib/retry.sh
+else
+  maybe_park_retry() { return 1; }
+  classify_failure() { return 1; }
+fi
 
 # The model this role runs on, from factory.conf.
 # How much of a journal or thread goes into a prompt.

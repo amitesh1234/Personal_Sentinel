@@ -125,8 +125,16 @@ lacks    "S25.13 ...and does not tell a human nobody is working on it" \
 # Within two lines, and not inside stop()/ask() or the notify() wrapper itself.
 # An [ASSUME] notify deliberately does NOT exit — the loop carries on — so
 # pairing a notify with the next exit anywhere would flag it wrongly.
+# park_retry is the THIRD sanctioned exit, added when exhaustion stopped being
+# filed as failure. It belongs here for the same reason stop() and ask() do: it
+# is the single place that gets ITS kind of exit right -- journal a
+# [RETRY-AFTER], notify the board, exit 75 -- so there is still one place per
+# exit kind rather than a site inventing its own. The discipline inside it is
+# asserted by S37.5b/c/d, which check that it journals a time, does NOT write
+# [ASSIGN] human, and exits EX_TEMPFAIL. Exempting it here without that proof
+# elsewhere would be weakening the gate.
 loose=$(awk '
-  /^(stop|ask|notify)\(\)/ { fn=1 }
+  /^(stop|ask|notify|park_retry)\(\)/ { fn=1 }
   fn && /^\}/              { fn=0; next }
   fn                      { next }
   /^ *#/                  { next }
