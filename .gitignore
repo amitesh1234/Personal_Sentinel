@@ -12,3 +12,14 @@ On branch*
 ui/preview.html
 ui/office-preview.html
 ui/office-states.html
+
+# Runtime state from live runs. The directories are tracked (via .gitkeep)
+# because the roles write into them, but what a particular run produced is not
+# source — it is this machine's history, and in a public repo it is noise that
+# also happens to contain whatever a person typed into the board.
+answers/*.md
+review/*.md
+logs/tasks/*.md
+spec/
+scratchpad/
+.lane-retry-after
