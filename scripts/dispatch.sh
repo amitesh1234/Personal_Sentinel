@@ -28,6 +28,31 @@
 set -uo pipefail
 
 ROOT="${FACTORY_PROJECTS:-/home/product/.factory/projects}"
+# ---- lane cooldown ------------------------------------------------------
+#
+# When an account is out of quota NOTHING in its lane can run, so the lane waits
+# instead of asking once per sweep. The stamp is written by the role scripts via
+# lib/retry.sh (maybe_park_retry -> exit 75) and by this loop when it sees a 75.
+#
+# Read, never sourced: this file is product's and this loop may be delivery.
+# A missing or malformed stamp reads as CLEAR, because a lane that cannot parse
+# its own stamp must keep working rather than stop forever.
+lane_cooling() {                    # lane_cooling <repo> -> secs left on stdout
+  local f="$1/spec/.lane-retry-after" at now
+  [ -f "$f" ] || return 1
+  at="$(cut -d" " -f1 "$f" 2>/dev/null)"
+  case "$at" in ""|*[!0-9]*) return 1 ;; esac
+  now="$(date -u +%s)"
+  if [ "$now" -ge "$at" ]; then rm -f "$f" 2>/dev/null; return 1; fi
+  printf "%s" $(( at - now ))
+}
+lane_cool() {                       # lane_cool <repo> <secs> <reason>
+  mkdir -p "$1/spec" 2>/dev/null || true
+  printf '%s %s\n' "$(( $(date -u +%s) + $2 ))" "${3:-exhausted}" \
+    > "$1/spec/.lane-retry-after" 2>/dev/null || true
+  chmod 0666 "$1/spec/.lane-retry-after" 2>/dev/null || true
+}
+
 FACTORY="${FACTORY_REPO:-/home/root-exp/multiagent}"
 EVERY="${DISPATCH_INTERVAL:-15}"
 ONCE=0
@@ -153,6 +178,30 @@ queued_in() {                       # queued_in <project-dir>
     [ -f "$f" ] || continue
     grep -q 'start requested from the board' "$f" || continue
     num="$(basename "$f" .md)"
+
+    # A parked task is not ready until its window elapses, and IS ready after.
+    #
+    # Both halves matter. Without the first, the dispatcher retries an
+    # exhausted account every fifteen seconds and burns the next quota the
+    # moment it arrives. Without the second, nothing ever picks the task up
+    # again: it has a branch, no new answer and no send-back, so the loop below
+    # skips it forever -- which is exactly how an expired token became a
+    # four-week outage. The elapsed window is a third reason to run, alongside
+    # an answer and a send-back.
+    _rw="$(retry_window "$repo" "$num")"
+    _retry_due=no
+    if [ -n "$_rw" ]; then
+      if [ "$(date -u +%s)" -lt "$_rw" ]; then
+        continue
+      fi
+      _retry_due=yes
+    fi
+
+    if [ "$_retry_due" = yes ]; then
+      printf '%s\n' "$num"
+      continue
+    fi
+
     if git -C "$repo" rev-parse --verify -q "feature/CARD-$num" >/dev/null 2>&1; then
       # It has a branch, so it started. The only reason to pick it up again is
       # that it stopped to ask something and a human has since answered.
@@ -231,6 +280,28 @@ sent_back() {                       # sent_back <project-dir> <num>
 # truth and drifts. ralph.sh folds the answer into STATUS.md and drops the
 # [CLARIFY], so the question being gone is what makes this stop firing — the
 # answer file can sit there forever afterwards and never restart anything.
+# retry_window — the epoch a parked task may be tried again, or empty.
+#
+# ralph.sh writes "[RETRY-AFTER] <epoch> :: ..." when a session did not run --
+# an expired token, a usage limit, a 429, a 5xx. None of those is a decision
+# anybody owes, so the task is not assigned to a person; it is parked with a
+# time on it, and this is what reads that time.
+#
+# The marker must be the CURRENT state, not merely present. The journal is
+# append-only, so a RETRY-AFTER from an attempt that later succeeded is still
+# in the file, and treating presence as current would make the task eligible
+# on every sweep forever. Only the last state-bearing line counts -- the same
+# test waiting_on_owner() uses in the spec lane, for the same reason.
+retry_window() {                    # retry_window <project-dir> <num>
+  local j="$1/review/$2.md" last
+  [ -f "$j" ] || return 0
+  last="$(grep -oE '^\[(RETRY-AFTER [0-9]+|ASSIGN|ANSWER|READY|STOP|DEFECT|APPROVE)' "$j" 2>/dev/null | tail -1)"
+  case "$last" in
+    "[RETRY-AFTER "*) printf '%s' "${last##* }" ;;
+    *) : ;;
+  esac
+}
+
 answered_since() {                  # answered_since <project-dir> <num>
   local repo="$1" num="$2" a wt last
   for a in "$repo/answers/CARD-$num.md" "$repo/answers/$num.md"; do
@@ -346,7 +417,16 @@ start_task() {                      # start_task <project-dir> <num>
 
   log "$num: running the pair loop"
   ( cd "$wt" && ./run.sh "$num" ) 2>&1 | sed "s/^/  [$num] /"
-  log "$num: loop finished (rc ${PIPESTATUS[0]})"
+  _rc=${PIPESTATUS[0]}
+  log "$num: loop finished (rc $_rc)"
+  # 75 is EX_TEMPFAIL from ralph.sh: the session could not run -- an expired
+  # token, a spent quota, a 429, a 5xx. The task is fine and the clock is the
+  # problem, so the task keeps its own [RETRY-AFTER] and the LANE pauses too,
+  # because quota is per account and every other task would fail identically.
+  if [ "$_rc" = 75 ]; then
+    lane_cool "$repo" "${LANE_COOLDOWN_SECONDS:-3600}" exhausted
+    log "$num: the account is exhausted — pausing this lane for ${LANE_COOLDOWN_SECONDS:-3600}s; no work is lost and nobody is needed"
+  fi
 }
 
 # A task QA has passed that the tech lead has not looked at.
@@ -554,6 +634,17 @@ sweep() {
   local repo num
   for repo in "$ROOT"/*/ "$FACTORY"; do
     [ -f "$repo/factory.conf" ] || continue
+    # Paused for exhaustion: say so at most once a minute. A pause that
+    # announces itself every fifteen seconds recreates the log noise it exists
+    # to stop -- this lane logged one unchanged line 13,330 times.
+    if _left="$(lane_cooling "$repo")"; then
+      _now=$(date -u +%s)
+      if [ $(( _now - ${_said:-0} )) -ge 60 ]; then
+        log "$(basename "$repo"): account exhausted — ${_left}s before the next attempt"
+        _said=$_now
+      fi
+      continue
+    fi
 
     # Finish what is in flight before starting anything new. A task QA has
     # passed is the one thing here nobody else will move — the same reason

@@ -31,6 +31,9 @@ ROOT="$(cd "$(dirname "$(git rev-parse --git-common-dir 2>/dev/null || echo .git
 cd "$ROOT" || exit 1
 # shellcheck source=factory.conf
 . ./factory.conf
+# Tells a session that ran OUT from one that was WRONG, so exhaustion parks with
+# a time on it instead of landing on a person's desk. See lib/retry.sh.
+. ./lib/retry.sh
 
 # The model this role runs on, from factory.conf.
 # How much of a journal or thread goes into a prompt.
@@ -641,12 +644,21 @@ rc=$?
 if [ "$rc" -ne 0 ]; then
   { printf '\n--- techlead exited %s ---\n' "$rc"; printf '%s\n' "$out" | head -c 2000; } >> "$LOG"
   record "[STOP] techlead exited $rc — see $LOG"
-  notify failed "$STORY: the tech lead exited $rc"; exit 1
+  # Exhaustion is not failure. Classify first: an expired token or a spent
+    # quota has no decision in it and resolves on a clock, so it parks with a
+    # retry time and exits 75 rather than telling someone their story broke.
+    printf '%s' "$out" | maybe_park_retry "$JOURNAL" "techlead-$STORY" || true
+    notify failed "$STORY: the tech lead exited $rc"; exit 1
 fi
 printf '%s\n' "$out" | head -c 4000 >> "$LOG"
 
 # It may say a story cannot be split. That is a real answer, not a failure.
-if printf '%s' "$out" | grep -q '\[BLOCKED\]'; then
+# A here-string, not a pipe. `printf | grep -q` under pipefail returns 141
+# once the text is large enough to still be writing when grep -q exits on
+# its first match, so the condition reads as NO MATCH on matching text --
+# demonstrated at rc=141 on a 34 KB input. Here that would discard a
+# [BLOCKED] the model really did write.
+if grep -q '\[BLOCKED\]' <<< "$out"; then
   BL="$(printf '%s' "$out" | grep -oE '\[BLOCKED\][^"]*' | head -1)"
   record "$BL"
   notify waiting "$STORY: the tech lead cannot split this cleanly — needs you"

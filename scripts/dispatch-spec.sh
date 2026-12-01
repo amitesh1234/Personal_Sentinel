@@ -23,6 +23,31 @@
 set -uo pipefail
 
 ROOT="${FACTORY_PROJECTS:-/home/product/.factory/projects}"
+# ---- lane cooldown ------------------------------------------------------
+#
+# When an account is out of quota NOTHING in its lane can run, so the lane waits
+# instead of asking once per sweep. The stamp is written by the role scripts via
+# lib/retry.sh (maybe_park_retry -> exit 75) and by this loop when it sees a 75.
+#
+# Read, never sourced: this file is product's and this loop may be delivery.
+# A missing or malformed stamp reads as CLEAR, because a lane that cannot parse
+# its own stamp must keep working rather than stop forever.
+lane_cooling() {                    # lane_cooling <repo> -> secs left on stdout
+  local f="$1/spec/.lane-retry-after" at now
+  [ -f "$f" ] || return 1
+  at="$(cut -d" " -f1 "$f" 2>/dev/null)"
+  case "$at" in ""|*[!0-9]*) return 1 ;; esac
+  now="$(date -u +%s)"
+  if [ "$now" -ge "$at" ]; then rm -f "$f" 2>/dev/null; return 1; fi
+  printf "%s" $(( at - now ))
+}
+lane_cool() {                       # lane_cool <repo> <secs> <reason>
+  mkdir -p "$1/spec" 2>/dev/null || true
+  printf '%s %s\n' "$(( $(date -u +%s) + $2 ))" "${3:-exhausted}" \
+    > "$1/spec/.lane-retry-after" 2>/dev/null || true
+  chmod 0666 "$1/spec/.lane-retry-after" 2>/dev/null || true
+}
+
 EVERY="${DISPATCH_INTERVAL:-20}"
 ONCE=0
 [ "${1:-}" = "--once" ] && ONCE=1
@@ -149,6 +174,14 @@ sweep_one() {                       # sweep_one <repo> -> 0 if it ran something
     log "$slug: product is hardening the ask"
     ( cd "$repo" && ./product.sh "$slug" --interrogate ) 2>&1 | sed "s/^/  [harden $slug] /"
     rc=${PIPESTATUS[0]}
+    # Exhaustion pauses the lane. See lane_cool above: the role has already
+    # recorded its own [RETRY-AFTER], and nothing else in this lane can run on
+    # an account with no quota left.
+    if [ "$rc" = 75 ]; then
+      lane_cool "$repo" "${LANE_COOLDOWN_SECONDS:-3600}" exhausted
+      log "account exhausted — pausing this lane for ${LANE_COOLDOWN_SECONDS:-3600}s; nothing is lost and nobody is needed"
+      return 0
+    fi
     # A run that failed did not happen. Keeping the marker means a rate limit,
     # a dropped connection or a restart stops that ask for good — silently,
     # because nothing is running and nothing is written down.
@@ -407,6 +440,20 @@ sweep_one() {                       # sweep_one <repo> -> 0 if it ran something
       [ "$_back" -gt 0 ] && log "$slug: the split failed — restored $_back task brief(s)"
     fi
     rm -rf "$_stash" 2>/dev/null
+
+    # Exhaustion, before the split-blocked counter below can spend a retry on
+    # it. The briefs have just been restored, so the story is exactly as it was
+    # -- the account ran out, the tech lead did not refuse anything, and
+    # counting this as a refusal would burn one of only two attempts and then
+    # escalate a story nobody has actually judged. The role recorded its own
+    # [RETRY-AFTER]; the lane pauses because quota is per account.
+    if [ "$rc" = 75 ]; then
+      untried "$repo" split "$slug"
+      lane_cool "$repo" "${LANE_COOLDOWN_SECONDS:-3600}" exhausted
+      log "$slug: account exhausted during the split — pausing this lane for ${LANE_COOLDOWN_SECONDS:-3600}s; the briefs are back and nobody is needed"
+      return 0
+    fi
+
     # A refused split is a question, and it climbs the same ladder everything
     # else does: the agent who can fix it, then the one with more context, then
     # a person. It must not jump straight to a person, and when it does reach
@@ -636,6 +683,14 @@ while :; do
   if ! busy; then
     for repo in "$ROOT"/*/; do
       [ -f "$repo/factory.conf" ] || continue
+      if _left="$(lane_cooling "$repo")"; then
+        _now=$(date -u +%s)
+        if [ $(( _now - ${_said:-0} )) -ge 60 ]; then
+          log "$(basename "$repo"): account exhausted — ${_left}s before the next attempt"
+          _said=$_now
+        fi
+        continue
+      fi
       sweep_one "$repo" && break
     done
   fi

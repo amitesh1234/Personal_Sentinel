@@ -187,4 +187,37 @@ if [ -f "$DSP" ]; then
   contains "S34.5c and restores them on failure" 'restored' "$dspc"
 fi
 
+# --- S34.6  no `| grep -q` under pipefail --------------------------------
+# `cmd | grep -q PAT` with `set -o pipefail` returns 141 -- SIGPIPE -- whenever
+# the first stage is still writing as grep -q exits on its first match. The
+# condition then reads NO MATCH on text that plainly matches. Demonstrated at
+# rc=141 on a 34 KB input.
+#
+# It is a silent, size-dependent wrong answer, which makes it worse than a
+# crash: it bit two checks in this very suite's siblings, reporting a 36 KB file
+# as unguarded and a 34 KB file as fine on identical code, and it bit
+# lib/retry.sh's classifier -- where a spurious no-match would file an exhausted
+# account as a broken story and stall the factory, the exact outage that file
+# exists to prevent.
+#
+# A here-string has no writer process to kill; grep -c reads to the end. Use
+# either. Never the pipe.
+PFSCAN="qa.sh techlead.sh product.sh qa-lead.sh ralph.sh run.sh
+scripts/dispatch.sh scripts/dispatch-spec.sh lib/retry.sh lib/notify.sh"
+for f in $PFSCAN; do
+  [ -f "$ROOT/$f" ] || continue
+  # Only a hazard where pipefail is in force, which includes a sourced lib: it
+  # inherits the setting of whatever sourced it, so lib/retry.sh counts.
+  # CODE lines only. The first version of this check matched the comments that
+  # describe the hazard, so every file explaining the bug was reported as having
+  # it -- the third time in this repo a check has fired on prose about itself.
+  hits=$(grep -nE '\| *grep -q' "$ROOT/$f" 2>/dev/null | grep -vE '^[0-9]+: *#')
+  if [ -z "$hits" ]; then
+    ok "S34.6 $f has no pipe into grep -q"
+  else
+    bad "S34.6 $f pipes into grep -q" \
+        "$(printf '%s' "$hits" | head -2 | tr '\n' ' ') — returns 141 under pipefail on a large input; use a here-string or grep -c"
+  fi
+done
+
 summary

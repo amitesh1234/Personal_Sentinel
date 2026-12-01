@@ -27,6 +27,9 @@ ROOT="$(cd "$(dirname "$(git rev-parse --git-common-dir 2>/dev/null || echo .git
 cd "$ROOT" || exit 1
 # shellcheck source=factory.conf
 . ./factory.conf
+# Tells a session that ran OUT from one that was WRONG, so exhaustion parks with
+# a time on it instead of landing on a person's desk. See lib/retry.sh.
+. ./lib/retry.sh
 
 # The model this role runs on, from factory.conf. Empty -> omit --model and let
 # the account default stand, so a repo that never set it behaves as before.
@@ -47,6 +50,46 @@ notify() { ./lib/notify.sh "design-$STORY" "$1" "${2:-}" 2>/dev/null ||
 record() {        # record <why> — one journal, same as every other role
   { printf '%s\n' "$1"; } >> "$VERDICT"
   chmod 0666 "$VERDICT" 2>/dev/null || true
+}
+
+# The requirements go by REFERENCE, with a head excerpt.
+#
+# THIS IS THE TOKEN BILL. Both prompts below inlined the whole requirements
+# file, and on llm-cost-tracker that file is 115 KB -- about 29k tokens. It was
+# re-sent on every judging round and again when the criteria were written, so a
+# three-round story paid for the same document four times before a line of code
+# existed. That is the single largest avoidable cost in the spec loop.
+#
+# It was also about to stop working: 115 KB of requirements plus the role prompt
+# is within a few KB of MAX_ARG_STRLEN, the 128 KiB kernel cap on ONE argv
+# string. The tech lead already hit that wall and exited 126.
+#
+# qa-lead is granted Read, Glob and Grep, so the file is available to it. It
+# gets the head for immediate context and the path for the rest, and the prompt
+# says plainly that what it can see is not the whole thing -- a model that does
+# not know it was truncated is the one real hazard here.
+REQ_HEAD_LINES="${REQ_HEAD_LINES:-120}"
+req_excerpt() {
+  { printf 'The first %s lines are below. THE FILE IS LONGER THAN THIS -- read\n' "$REQ_HEAD_LINES"
+    printf '%s from disk before you judge or write a single criterion, or you\n' "$REQFILE"
+    printf 'will be judging requirements you have not seen.\n\n'
+    head -n "$REQ_HEAD_LINES" "$REQFILE"; }
+}
+
+# A prompt that cannot be handed to execve fails as exit 126 with "Argument
+# list too long", and the only trace is a log line. Assert instead: one clear
+# sentence in the journal beats discovering it from the wreckage.
+assert_prompt_fits() {              # assert_prompt_fits <prompt> <label>
+  local n; n=$(printf '%s' "$1" | wc -c)
+  if [ "$n" -gt "${MAX_PROMPT_BYTES:-100000}" ]; then
+    { printf '\n--- %s prompt is %s bytes, over the %s byte bound ---\n' \
+        "$2" "$n" "${MAX_PROMPT_BYTES:-100000}"
+      printf 'MAX_ARG_STRLEN caps one argv string at 131072 bytes whatever ARG_MAX is.\n'
+      printf 'Something this prompt inlines has grown. Pass it by reference.\n'; } >> "$LOG"
+    record "[STOP] qa-lead cannot $2 $STORY — the prompt is $n bytes, over the argv bound (see $LOG)"
+    notify failed "$STORY: the qa-lead $2 prompt is $n bytes and cannot be spawned"
+    exit 1
+  fi
 }
 
 echo "── qa-lead: $STORY ──"
@@ -100,13 +143,12 @@ write_criteria() {
     echo "  criteria already written: $CRITFILE"
   else
     : > "$CRITDRAFT"
-    cout=$(timeout "${MAX_SECONDS:-3600}" claude -p "${MODEL_ARGS[@]}" --settings "$SETTINGS" \
-      "$(cat .agents/roles/qa-design.md)
+    CPROMPT="$(cat .agents/roles/qa-design.md)
 
 You have already judged requirements/$STORY.md [READY]. Now write the acceptance
 criteria, which is the only thing you write that others must obey.
 
-$(cat "$REQFILE")
+$(req_excerpt)
 
 Write to $CRITDRAFT, that file and nothing else, in exactly this shape:
 
@@ -128,8 +170,10 @@ RULES, and the first is the one that matters:
 4. Cover the cases the happy path misses: empty input, a duplicate, the
  boundary, the second call, the failure. You counted these when you judged it.
 5. Invent no requirement. You are saying how to test what is written, not adding
- to it. If the story does not cover something, that is product's to fix." \
-      --output-format json < /dev/null 2>>"$LOG")
+ to it. If the story does not cover something, that is product's to fix."
+    assert_prompt_fits "$CPROMPT" criteria
+    cout=$(timeout "${MAX_SECONDS:-3600}" claude -p "${MODEL_ARGS[@]}" --settings "$SETTINGS" \
+      "$CPROMPT" --output-format json < /dev/null 2>>"$LOG")
     crc=$?
     if [ "$crc" -ne 0 ] || [ ! -s "$CRITDRAFT" ]; then
       record "[STOP] qa-lead judged $STORY ready but wrote no criteria (exit $crc)"
@@ -202,8 +246,7 @@ else
 round $((_ROUND + 1)) costs a whole round out of $_MAXR."
 fi
 
-out=$(timeout "${MAX_SECONDS:-3600}" claude -p "${MODEL_ARGS[@]}" --settings "$SETTINGS" \
-  "$(cat .agents/roles/qa-design.md)
+JPROMPT="$(cat .agents/roles/qa-design.md)
 
 Story: $STORY
 Requirements: $REQFILE
@@ -213,12 +256,14 @@ $_ROUND_NOTE
 Tag findings with i$_ROUND unless you are carrying one forward, in which case keep
 its original number and do not raise its P grade.
 
-$(cat "$REQFILE")
+$(req_excerpt)
 
 Write your findings to $DRAFT. That file and nothing else — you may not edit
 the requirements you are judging, and the deny list will stop you if you try.
-End with one verdict line per problem, or a single [READY] line." \
-  --output-format json < /dev/null 2>>"$LOG")
+End with one verdict line per problem, or a single [READY] line."
+assert_prompt_fits "$JPROMPT" judge
+out=$(timeout "${MAX_SECONDS:-3600}" claude -p "${MODEL_ARGS[@]}" --settings "$SETTINGS" \
+  "$JPROMPT" --output-format json < /dev/null 2>>"$LOG")
 rc=$?
 
 if [ "$rc" -eq 124 ]; then
@@ -228,7 +273,11 @@ fi
 if [ "$rc" -ne 0 ]; then
   { printf '\n--- qa-lead exited %s ---\n' "$rc"; printf '%s\n' "$out" | head -c 2000; } >> "$LOG"
   record "[STOP] qa-lead exited $rc — see $LOG"
-  notify failed "$STORY: qa-lead exited $rc"; exit 1
+  # Exhaustion is not failure. Classify first: an expired token or a spent
+    # quota has no decision in it and resolves on a clock, so it parks with a
+    # retry time and exits 75 rather than telling someone their story broke.
+    printf '%s' "$out" | maybe_park_retry "$VERDICT" "design-$STORY" || true
+    notify failed "$STORY: qa-lead exited $rc"; exit 1
 fi
 
 if [ ! -s "$DRAFT" ]; then

@@ -185,7 +185,12 @@ $(grep -E '^\[(DEFECT|READY|SCOPE)' "$REVIEW" | tail -4)"
                '/^worktree /{w=$2} $0==b{print w; exit}')
     [ -n "$_wst" ] || _wst="${WORKTREE_ROOT:-/home/delivery/worktrees}/$(basename "$PWD")/$ID"
     if [ -r "$_wst/STATUS.md" ]; then _wst="$_wst/STATUS.md"; else _wst=STATUS.md; fi
-    if grep -A 6 -E "$SIGNAL_CLARIFY_RE" "$_wst" 2>/dev/null | grep -q 'tests/acceptance/'; then
+    # grep -c on the inner stage, because `... | grep -q` under pipefail
+    # returns 141 when the first stage is still writing as grep -q exits -- the
+    # condition then reads false on text that matches. This one decides whether
+    # a worker's question is about an acceptance test, so a false read sends it
+    # up the wrong chain.
+    if [ "$(grep -A 6 -E "$SIGNAL_CLARIFY_RE" "$_wst" 2>/dev/null | grep -c 'tests/acceptance/')" -gt 0 ]; then
       hand_to qa "$cycle" "the worker says an acceptance test contradicts a decision"
       echo "$ID: an acceptance test is disputed — QA owns that file"
       # Say why QA is being called. The red gate is in QA's own file, so the

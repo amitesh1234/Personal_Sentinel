@@ -101,6 +101,9 @@ ROOT="$(cd "$(dirname "$(git rev-parse --git-common-dir 2>/dev/null || echo .git
 cd "$ROOT" || exit 1
 # shellcheck source=factory.conf
 . ./factory.conf
+# Tells a session that ran OUT from one that was WRONG, so exhaustion parks with
+# a time on it instead of landing on a person's desk. See lib/retry.sh.
+. ./lib/retry.sh
 
 # The model this role runs on, from factory.conf. Empty -> omit --model and let
 # the account default stand, so a repo that never set it behaves as before.
@@ -249,6 +252,10 @@ Output ONLY question blocks in the documented three-line shape, or the single
     { printf '\n--- product --interrogate exited %s ---\n' "$rc"
       printf '%s\n' "$out" | head -c 2000; } >> "$LOG"
     record "[STOP] product exited $rc during interrogation — see $LOG"
+    # Exhaustion is not failure. Classify first: an expired token or a spent
+    # quota has no decision in it and resolves on a clock, so it parks with a
+    # retry time and exits 75 rather than telling someone their story broke.
+    printf '%s' "$out" | maybe_park_retry "$JOURNAL" "product-$STORY" || true
     notify failed "$STORY: product exited $rc while hardening the ask"; exit 1
   fi
 
@@ -270,7 +277,12 @@ print(d.get("result") or d.get("text") or raw)
   ASKED=$(printf '%s\n' "$TEXT" | grep -cE '^[[:space:]]*\[CLARIFY\]' | head -1)
   ASKED="${ASKED:-0}"
   if [ "$ASKED" -eq 0 ]; then
-    if printf '%s\n' "$TEXT" | grep -qE '^[[:space:]]*\[READY\]'; then
+    # A here-string, not a pipe. `printf | grep -q` under pipefail returns 141
+    # once the text is large enough to still be writing when grep -q exits on
+    # its first match, so the condition reads as NO MATCH on matching text --
+    # demonstrated at rc=141 on a 34 KB input. Here that would discard a
+    # [READY] the model really did write.
+    if grep -qE '^[[:space:]]*\[READY\]' <<< "$TEXT"; then
       record "[READY] product :: nothing to ask — the ask is decidable as written"
       notify ready "$STORY: no questions — the ask is clear"
       echo "$STORY: no questions"; exit 0
@@ -362,6 +374,10 @@ Decide which of these it is, and say which in your reply:
     { printf '\n--- product exited %s on card %s ---\n' "$rc" "$NUM"
       printf '%s\n' "$out" | head -c 2000; } >> "$LOG"
     record "[STOP] product exited $rc on card $NUM — see $LOG"
+    # Exhaustion is not failure. Classify first: an expired token or a spent
+    # quota has no decision in it and resolves on a clock, so it parks with a
+    # retry time and exits 75 rather than telling someone their story broke.
+    printf '%s' "$out" | maybe_park_retry "$JOURNAL" "product-$STORY" || true
     notify failed "product could not answer $NUM"; exit 1
   fi
 
@@ -536,6 +552,10 @@ $FINDINGS — that is the QA lead's." \
     { printf '\n--- product exited %s revising ---\n' "$rc"
       printf '%s\n' "$out" | head -c 2000; } >> "$LOG"
     record "[STOP] product exited $rc revising — see $LOG"
+    # Exhaustion is not failure. Classify first: an expired token or a spent
+    # quota has no decision in it and resolves on a clock, so it parks with a
+    # retry time and exits 75 rather than telling someone their story broke.
+    printf '%s' "$out" | maybe_park_retry "$JOURNAL" "product-$STORY" || true
     notify failed "$STORY: product could not revise"; exit 1
   fi
 
@@ -679,7 +699,11 @@ if [ "$rc" -ne 0 ]; then
   { printf '\n--- product exited %s ---\n' "$rc"
     printf '%s\n' "$out" | head -c 2000; } >> "$LOG"
   record "[STOP] product exited $rc — see $LOG"
-  notify failed "$STORY: product exited $rc"; exit 1
+  # Exhaustion is not failure. Classify first: an expired token or a spent
+    # quota has no decision in it and resolves on a clock, so it parks with a
+    # retry time and exits 75 rather than telling someone their story broke.
+    printf '%s' "$out" | maybe_park_retry "$JOURNAL" "product-$STORY" || true
+    notify failed "$STORY: product exited $rc"; exit 1
 fi
 
 if ! ./scripts/check-intake.sh "$STORY" >> "$LOG" 2>&1; then

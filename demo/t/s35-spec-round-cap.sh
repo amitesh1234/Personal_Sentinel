@@ -153,13 +153,23 @@ contains "S35.8 qa-design forbids raising a grade" 'never raise' \
 # A check that fails because the file grew, not because the behaviour changed,
 # is a check coupled to formatting. Removing the upper bound fixes it.
 #
-# The sibling check below (S35.10e) failed in the same run and I could NOT
-# reproduce it afterwards: the committed line is byte-identical to one that now
-# matches, against a product.sh I have not edited since. I guessed SIGPIPE --
-# grep -q exits early, awk dies, pipefail reports the pipeline as failed -- and
-# then could not make that happen at 100, 5000 or 200000 lines. So the cause is
-# UNKNOWN, and saying so is the point: a guessed cause written into a comment
-# reads as evidence to whoever finds it next.
+# CORRECTION. This comment used to say the sibling failure's cause was unknown,
+# because I guessed SIGPIPE and then failed to reproduce it. The guess was
+# right and the reproduction was wrong: I tested `awk file | grep -q` where the
+# match was on line 1 and the output fit the 64 KiB pipe buffer, which is
+# precisely the case that does NOT fail.
+#
+# It is now demonstrated. `printf '%s' "$big" | grep -q PAT` under
+# `set -o pipefail` returns 141 -- SIGPIPE -- on a 34 KB input: grep -q exits on
+# its first match while printf is still writing, printf dies of SIGPIPE, and
+# pipefail reports the pipeline as failed. The condition reads NO MATCH on text
+# that plainly matches. S37 hit the same thing and called dispatch-spec.sh
+# (36 KB) unguarded while calling dispatch.sh (34 KB) fine, on identical code.
+#
+# Every such site in the machine and the suites is now a here-string or a
+# grep -c, and S34.6 fails the build if one comes back. The lesson stands in
+# the opposite direction from the one I recorded: I retracted a correct
+# diagnosis on the strength of a test that could not have shown it.
 #
 # Both are converted to grep -c anyway. It reads to the end, so there is nothing
 # to race whether or not that was ever the problem, and it costs nothing here.

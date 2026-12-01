@@ -19,6 +19,8 @@ ROOT="$(cd "$(dirname "$0")" && pwd)"
 cd "$ROOT" || exit 1
 # shellcheck source=scripts/lib.sh
 . "$ROOT/scripts/lib.sh"
+# Tells a session that ran OUT from one that was WRONG. See lib/retry.sh.
+. "$ROOT/lib/retry.sh"
 # shellcheck source=factory.conf
 . ./factory.conf
 
@@ -147,6 +149,32 @@ stop() {          # stop <reason-tag> <code> <why> [detail]
   notify "$1" "$3${4:+
 $4}"
   exit "$2"
+}
+
+# park_retry — the session never ran, so nobody owes a decision.
+#
+# stop() ends with "[ASSIGN] human cycle=0 :: the round stopped; nobody is
+# working on this", which is the correct thing to say about a model that
+# produced a bad diff and the wrong thing to say about one that could not
+# authenticate. The task is not stuck; the clock is. Writing [ASSIGN] human
+# here is what put tasks 0027 and 0028 on a person's desk over an expired OAuth
+# token and left them there for four weeks.
+#
+# [RETRY-AFTER] <epoch> is the whole contract. The dispatcher skips the task
+# until that epoch and picks it up afterwards with nothing else required, so
+# recovery needs no person and no restart.
+park_retry() {            # park_retry <reason> <epoch> <detail>
+  mkdir -p "$(dirname "$_JOURNAL")" 2>/dev/null || true
+  {
+    printf '[RETRY-AFTER] %s :: %s — the session did not run, so there is nothing to decide\n' "$2" "$1"
+    printf '%s\n' "${3:-}" | head -c 400
+  } >> "$_JOURNAL" 2>/dev/null || true
+  chmod 0666 "$_JOURNAL" 2>/dev/null || true
+  # Board only. notify.sh sends to Telegram for `waiting` and `too-big`
+  # exclusively, and a clock running down is neither -- waking someone for it
+  # is the noise the owner asked to be rid of.
+  notify retry "$ID: $1 — retrying at $(date -u -d "@$2" +%H:%M) UTC, nothing needed from anyone" || true
+  exit 75                 # EX_TEMPFAIL: tried, could not, will again
 }
 
 _journal_stop() {         # _journal_stop <why> [detail]
@@ -399,6 +427,13 @@ Read STATUS.md first. Run ./checks.sh. Commit when it passes." \
       printf '\n--- round %s: claude exited %s ---\n' "$i" "$rc"
       printf '%s\n' "$out" | head -c 4000
     } >> "$LOG"
+    # Ran out, or was wrong? The exit code cannot tell -- `claude -p` exits 1
+    # for an expired token and 1 for a model that wrote nonsense -- so the
+    # message decides. Exhaustion is a clock problem with no human decision in
+    # it; a defect is everything else and still stops the round.
+    if _cls="$(printf '%s' "$out" | classify_failure "$(date -u +%s)")"; then
+      park_retry "${_cls%% *}" "${_cls##* }" "round $i exited $rc"
+    fi
     stop failed 1 "round $i: the session exited $rc" "$out"
   fi
 
