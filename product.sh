@@ -31,36 +31,108 @@ set -uo pipefail
 # The grep remains as a fallback for a reply that is not valid JSON, reading to
 # end of line now rather than to the first quote. A truncated question still
 # beats no question; it is simply no longer the usual path.
-ask_line() {                        # ask_line <<< "$out"
-  local raw ask
-  raw="$(cat)"
-  ask="$(printf '%s' "$raw" | python3 -c '
+# ask_line — every question the reply contains, ONE PER LINE.
+#
+# Observed live on the telemetry story: seven distinct questions arrived as a
+# single journal entry, with JSON envelope text trailing off the end
+# (`","ttft_ms":1867,...}`). The owner's standing complaint about this factory
+# was "it raised a question to me which is a single line I don't understand" --
+# this was that, built back in by the extraction.
+#
+# Four separate defects, all in the matching:
+#
+#   1. It looked for `[ASK]` only at the start of a line. The model writes
+#      `**[ASK]` in bold, so later questions were neither recognised as new
+#      questions NOR as the stop-tag that ends the previous one -- they were
+#      swallowed into whichever question came first.
+#   2. It `break`s after the first match, so only one question could ever be
+#      emitted however many were asked.
+#   3. The fallback `grep -oE '\[ASK\].*'` runs to end of line, and when the
+#      reply is one long JSON line that is the entire envelope.
+#   4. A reply that is not a single JSON object fell through to treating the raw
+#      JSON as prose, which is how 1-3 all fired at once.
+#
+# So: parse defensively, split on every [ASK] however it is decorated, and emit
+# each as its own line. The caller records one journal entry per line, which is
+# what makes them separately answerable.
+ask_line() {                        # ask_line <<< "$out"   -> 0+ lines
+  printf '%s' "$(cat)" | python3 -c '
 import json, re, sys
 raw = sys.stdin.read()
-try:
-    text = json.loads(raw).get("result") or ""
-except Exception:
-    text = ""
-if not isinstance(text, str) or not text:
-    text = raw
-# The question is a PARAGRAPH, not a line. It wraps, and taking only the
-# first line cut one at "It decides the" -- the newline, not the quote,
-# which is the second cause of the same symptom. Read from [ASK] until the
-# next tag line or a blank line, then fold it back into one line, because
-# the journal format is one entry per line.
-lines, out = text.splitlines(), []
-for i, ln in enumerate(lines):
-    if re.match(r"^\s*\[ASK\]", ln):
-        out.append(ln.strip())
-        for nxt in lines[i + 1:]:
-            if not nxt.strip() or re.match(r"^\s*\[[A-Z]", nxt):
-                break
-            out.append(nxt.strip())
-        break
-print(" ".join(out).strip())
-' 2>/dev/null)"
-  [ -n "$ask" ] || ask="$(printf '%s' "$raw" | grep -oE '\[ASK\].*' | head -1)"
-  printf '%s' "$ask"
+
+def payload(t):
+    """The model text, from whatever shape the CLI emitted."""
+    # A single JSON object, the normal case.
+    try:
+        d = json.loads(t)
+        if isinstance(d, dict):
+            v = d.get("result") or d.get("text") or ""
+            if isinstance(v, str) and v:
+                return v
+    except Exception:
+        pass
+    # JSONL: several events, the last complete one wins.
+    for ln in reversed(t.splitlines()):
+        ln = ln.strip()
+        if not ln.startswith("{"):
+            continue
+        try:
+            d = json.loads(ln)
+        except Exception:
+            continue
+        if isinstance(d, dict):
+            v = d.get("result") or d.get("text") or ""
+            if isinstance(v, str) and v:
+                return v
+    # Truncated or otherwise unparseable: pull the result field out by hand and
+    # undo the JSON escaping, so a broken envelope still yields real prose
+    # rather than prose with \\n littered through it.
+    # Closing quote OPTIONAL: a truncated reply has none, and that is exactly
+    # the case that produced the seven-questions-in-one-line journal entry.
+    # Without the optional terminator this fallback matched nothing and the raw
+    # JSON was treated as prose.
+    m = re.search(r"\"result\"\s*:\s*\"((?:[^\"\\]|\\.)*)", t, re.S)
+    if m:
+        try:
+            return json.loads("\"" + m.group(1) + "\"")
+        except Exception:
+            return m.group(1).replace("\\n", "\n").replace("\\\"", "\"")
+    return t
+
+text = payload(raw)
+# Escaped newlines survive some of those paths; make them real before splitting.
+if "\\n" in text and "\n" not in text:
+    text = text.replace("\\n", "\n")
+
+# Split on [ASK] wherever it appears, however decorated: "[ASK]", "**[ASK]",
+# "- [ASK]". Everything up to the next such marker belongs to this question.
+# [ \t]* after the marker, not \s*: \s includes newlines, so the split itself
+# consumed the blank line that is supposed to END the question. A lone "[ASK]"
+# then absorbed the paragraph after the blank line and reported it as the
+# question -- the terminator was present and unreachable.
+parts = re.split(r"(?:^|\n)[ \t>*_-]*\[ASK\][ \t]*", text)
+for part in parts[1:]:
+    # A question ends at the next tag line, a horizontal rule, or the end.
+    # A blank line ends a question, as well as a tag line or a rule. The
+    # original line-walking code had this and the regex rewrite dropped it, so
+    # a lone "[ASK]" marker swallowed whatever prose followed the blank line
+    # after it and reported it as the question. Questions in a real reply are
+    # blank-line separated, and none observed has ever spanned one.
+    stop = re.search(r"\n[\s>*_-]*\[[A-Z]{3,}[\]:]|\n---+\s*\n|\n\s*\n", part)
+    if stop:
+        part = part[: stop.start()]
+    # Never let JSON envelope through, whatever path produced this.
+    part = re.split(r"\"\s*,\s*\"(?:ttft_ms|type|uuid|duration_ms|usage|result)\"", part)[0]
+    one = " ".join(part.split())          # fold to one line: one entry, one line
+    # Strip the markdown the model writes for emphasis. These lines are read by
+    # a person in a journal and in Telegram, neither of which renders markdown,
+    # so ** and __ are literal noise in the middle of a sentence.
+    one = re.sub(r"\*\*|__", "", one)
+    one = re.sub(r"\s+([?.!,;:])", r"\1", one)
+    one = one.rstrip("\\").strip()
+    if len(one) > 12:                     # a bare marker is not a question
+        print("[ASK] " + one)
+' 2>/dev/null
 }
 
 
@@ -589,7 +661,12 @@ $FINDINGS — that is the QA lead's." \
     notify failed "$STORY: product's revision fails check-intake"; exit 1
   fi
 
-  ASKLINE="$(ask_line <<< "$out")"
+  # Every question, each its own journal entry. One entry per line is what makes
+  # them answerable one at a time; a single entry holding seven questions is the
+  # thing the owner could not read.
+  ASKLINES="$(ask_line <<< "$out")"
+  ASKLINE="$(printf '%s' "$ASKLINES" | head -1)"
+  ASKCOUNT="$(printf '%s' "$ASKLINES" | grep -c '^\[ASK\]')"
 
   # An escalation needs a P1 finding to escalate.
   #
@@ -639,9 +716,11 @@ $FINDINGS — that is the QA lead's." \
   fi
 
   if [ -n "$ASKLINE" ]; then
-    record "$ASKLINE"
+    while IFS= read -r _q; do
+      [ -n "$_q" ] && record "$_q"
+    done <<< "$ASKLINES"
     record "[ASSIGN] human cycle=0 :: product revised what it could; the rest needs you"
-    notify waiting "$STORY: $ASKLINE"
+    notify waiting "$STORY: ${ASKCOUNT:-1} question(s) need you. First: $ASKLINE"
     echo "$STORY: revised, and some of it needs you"; exit 4
   fi
   record "[READY] $STORY revised"
