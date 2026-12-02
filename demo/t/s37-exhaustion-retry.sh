@@ -219,4 +219,52 @@ fi
 lacks "S37.10b a retry is not sent as 'waiting'" 'notify waiting' \
       "$(awk '/^park_retry\(\)/{inb=1} inb{print} inb && /^}/{exit}' "$rsh")"
 
+# --- S37.11  what a model call cost is written down --------------------
+# The owner's first reported problem was "the loop between product and QA is
+# taking too many tokens per single task", and the factory could not answer that
+# about itself. Every role writes its transcript with `> "$LOG"`, truncating on
+# each run, so only the LAST call's cost existed on disk — and the journals,
+# which ARE append-only, carried no cost at all. A story judged fourteen times
+# showed the cost of judgement fourteen.
+#
+# You cannot manage what you cannot measure, and this factory's own product is a
+# cost tracker.
+if [ -f "$ROOT/lib/spend.sh" ]; then
+  ok "S37.11a lib/spend.sh exists"
+  # EVERY model call records, not just the convenient ones. A fixed lookback
+  # window first instrumented 3 of 9, because a prompt is long enough that the
+  # claude call sits fifty lines above its own rc capture.
+  for f in product.sh qa-lead.sh techlead.sh; do
+    calls=$(grep -n 'claude -p' "$ROOT/$f" | grep -vcE '^[0-9]+:[[:space:]]*#')
+    recs=$(grep -c 'record_spend "' "$ROOT/$f")
+    if [ "$recs" -ge "$calls" ]; then
+      ok "S37.11b $f records all $calls model call(s)"
+    else
+      bad "S37.11b $f records all its model calls" \
+          "$calls call(s), $recs record(s) — an unrecorded call is spend nobody can see"
+    fi
+  done
+  # Accounting must never be able to break a build. A role that dies because a
+  # cost line would not parse is strictly worse than not knowing the cost.
+  # shellcheck disable=SC1091
+  . "$ROOT/lib/spend.sh"
+  J="$TMP/spend.md"; : > "$J"
+  if printf 'not json at all' | record_spend "$J" test; then
+    ok "S37.11c malformed output does not fail the caller"
+  else
+    bad "S37.11c malformed output does not fail the caller" \
+        "record_spend returned non-zero — accounting that breaks a build gets deleted"
+  fi
+  eq "S37.11d and writes no partial line" 0 "$(grep -c '^\[SPEND\]' "$J")"
+  # The context size must come from the CACHE fields. input_tokens alone reads
+  # as single digits on a 30k prompt, which is how an accounting bug once hid
+  # three orders of magnitude.
+  printf '%s' '{"total_cost_usd":1.5,"num_turns":9,"duration_ms":1000,"usage":{"input_tokens":2,"output_tokens":8,"cache_creation_input_tokens":44865,"cache_read_input_tokens":1000}}' \
+    | record_spend "$J" test
+  contains "S37.11e the context includes the cache fields" 'context=45867' "$(cat "$J")"
+  contains "S37.11f and the cost is recorded"              'cost=1.5000'  "$(cat "$J")"
+else
+  bad "S37.11a lib/spend.sh exists" "no spend accounting — the token question cannot be answered"
+fi
+
 summary

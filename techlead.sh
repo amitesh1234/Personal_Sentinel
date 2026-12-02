@@ -38,6 +38,10 @@ cd "$ROOT" || exit 1
 # failure of every role in those repos. The fallback keeps the OLD behaviour --
 # nothing is classified, so exhaustion fails as it used to -- which is worse
 # than the fix and far better than a role that cannot start.
+# Writes down what each model call cost, in the append-only journal.
+# The role logs are truncated every run, so without this the factory
+# cannot answer what it spent -- the owner's first reported problem.
+if [ -f ./lib/spend.sh ]; then . ./lib/spend.sh; else record_spend() { return 0; }; fi
 if [ -f ./lib/retry.sh ]; then
   . ./lib/retry.sh
 else
@@ -189,6 +193,7 @@ $( { printf '(the most recent %s lines of %s; the whole file is on disk at that 
 End with exactly one verdict line, as the last line you write." \
     --output-format json < /dev/null 2>>"$RLOG")
   rrc=$?
+  printf '%s' "$rout" | record_spend "$JOURNAL" techlead-review || true
   if [ "$rrc" -ne 0 ]; then
     { printf '\n--- techlead --review exited %s ---\n' "$rrc"; printf '%s\n' "$rout" | head -c 2000; } >> "$RLOG"
     printf '[STOP] the tech lead exited %s reviewing %s\n' "$rrc" "$NUM" >> "$RJOURNAL"
@@ -406,6 +411,7 @@ $DIFF_STAT
 End with exactly one verdict line, as the last line you write." \
     --output-format json < /dev/null 2>>"$ALOG")
   arc=$?
+  printf '%s' "$aout" | record_spend "$JOURNAL" techlead-answer || true
   if [ "$arc" -ne 0 ]; then
     { printf '\n--- techlead --answer exited %s ---\n' "$arc"; printf '%s\n' "$aout" | head -c 2000; } >> "$ALOG"
     arecord "[STOP] the tech lead exited $arc on the question on $NUM"
@@ -651,6 +657,7 @@ fi
 out=$(timeout "${MAX_SECONDS:-3600}" claude -p "${MODEL_ARGS[@]}" --settings "$SETTINGS" \
   "$PROMPT" --output-format json < /dev/null 2>>"$LOG")
 rc=$?
+printf '%s' "$out" | record_spend "$JOURNAL" techlead || true
 if [ "$rc" -ne 0 ]; then
   { printf '\n--- techlead exited %s ---\n' "$rc"; printf '%s\n' "$out" | head -c 2000; } >> "$LOG"
     # The guard runs BEFORE the [STOP] is written.

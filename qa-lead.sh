@@ -34,6 +34,10 @@ cd "$ROOT" || exit 1
 # failure of every role in those repos. The fallback keeps the OLD behaviour --
 # nothing is classified, so exhaustion fails as it used to -- which is worse
 # than the fix and far better than a role that cannot start.
+# Writes down what each model call cost, in the append-only journal.
+# The role logs are truncated every run, so without this the factory
+# cannot answer what it spent -- the owner's first reported problem.
+if [ -f ./lib/spend.sh ]; then . ./lib/spend.sh; else record_spend() { return 0; }; fi
 if [ -f ./lib/retry.sh ]; then
   . ./lib/retry.sh
 else
@@ -185,6 +189,7 @@ RULES, and the first is the one that matters:
     cout=$(timeout "${MAX_SECONDS:-3600}" claude -p "${MODEL_ARGS[@]}" --settings "$SETTINGS" \
       "$CPROMPT" --output-format json < /dev/null 2>>"$LOG")
     crc=$?
+    printf '%s' "$cout" | record_spend "$VERDICT" qa-lead || true
     if [ "$crc" -ne 0 ] || [ ! -s "$CRITDRAFT" ]; then
       record "[STOP] qa-lead judged $STORY ready but wrote no criteria (exit $crc)"
       notify failed "$STORY: judged ready but the criteria are missing"; exit 1
@@ -275,6 +280,7 @@ assert_prompt_fits "$JPROMPT" judge
 out=$(timeout "${MAX_SECONDS:-3600}" claude -p "${MODEL_ARGS[@]}" --settings "$SETTINGS" \
   "$JPROMPT" --output-format json < /dev/null 2>>"$LOG")
 rc=$?
+printf '%s' "$out" | record_spend "$VERDICT" qa-lead || true
 
 if [ "$rc" -eq 124 ]; then
   record "[STOP] qa-lead did not respond within ${MAX_SECONDS:-3600}s"

@@ -180,6 +180,10 @@ cd "$ROOT" || exit 1
 # failure of every role in those repos. The fallback keeps the OLD behaviour --
 # nothing is classified, so exhaustion fails as it used to -- which is worse
 # than the fix and far better than a role that cannot start.
+# Writes down what each model call cost, in the append-only journal.
+# The role logs are truncated every run, so without this the factory
+# cannot answer what it spent -- the owner's first reported problem.
+if [ -f ./lib/spend.sh ]; then . ./lib/spend.sh; else record_spend() { return 0; }; fi
 if [ -f ./lib/retry.sh ]; then
   . ./lib/retry.sh
 else
@@ -330,6 +334,7 @@ Output ONLY question blocks in the documented three-line shape, or the single
 [READY] line if there is genuinely nothing to ask. Write no files." \
     --output-format json < /dev/null 2>>"$LOG")
   rc=$?
+  printf '%s' "$out" | record_spend "$JOURNAL" product || true
   if [ "$rc" -ne 0 ]; then
     { printf '\n--- product --interrogate exited %s ---\n' "$rc"
       printf '%s\n' "$out" | head -c 2000; } >> "$LOG"
@@ -454,6 +459,7 @@ Decide which of these it is, and say which in your reply:
                one [ASK] line stating the choice in plain language." \
     --output-format json < /dev/null 2>>"$LOG")
   rc=$?
+  printf '%s' "$out" | record_spend "$JOURNAL" product || true
   if [ "$rc" -ne 0 ]; then
     # Log $out before dying. RAG-4 took a forensic read of the CLI's own
     # session files to establish why a round ended, because the result JSON was
@@ -663,6 +669,7 @@ You may edit requirements/$STORY.md and the tasks. You may not edit
 $FINDINGS — that is the QA lead's." \
     --output-format json < /dev/null 2>>"$LOG")
   rc=$?
+  printf '%s' "$out" | record_spend "$JOURNAL" product || true
   if [ "$rc" -ne 0 ]; then
     { printf '\n--- product exited %s revising ---\n' "$rc"
       printf '%s\n' "$out" | head -c 2000; } >> "$LOG"
@@ -822,6 +829,7 @@ If the ask is incomplete, do NOT fill the gap. Write what you were told, and
 end your reply with one [ASK] line naming the choice in plain language." \
   --output-format json < /dev/null 2>>"$LOG")
 rc=$?
+printf '%s' "$out" | record_spend "$JOURNAL" product || true
 if [ "$rc" -ne 0 ]; then
   { printf '\n--- product exited %s ---\n' "$rc"
     printf '%s\n' "$out" | head -c 2000; } >> "$LOG"
