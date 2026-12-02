@@ -121,4 +121,33 @@ contains "S39.6a the caller reads all the lines" 'ASKLINES' "$ps"
 contains "S39.6b and records each one"           'while IFS= read -r _q' "$ps"
 contains "S39.6c and counts them for the owner"  'ASKCOUNT' "$ps"
 
+# --- S39.7  product can see the questions it has already asked ----------
+# Observed on the analytics story: the same gap was put to the owner on three
+# separate rounds. The journal held all three, the answers were in the prompt --
+# and product's own PRIOR QUESTIONS were not, so it had no way to know it was
+# repeating itself. The owner's words for this are "we stuck again at same spot
+# ... why does this keep happening".
+#
+# A re-ask can be legitimate. The owner's answer there capped history at 72
+# hours, which says how far back to read and not how to attribute a session that
+# straddles the window -- a different question wearing the same words. What is
+# not legitimate is asking it again with no acknowledgement, because the person
+# cannot tell a new question from a repeat.
+ps2="$(cat "$ROOT/product.sh")"
+contains "S39.7a the revise prompt carries product's prior questions" \
+         "grep '^\\[ASK\\]' \"\$JOURNAL\"" "$ps2"
+contains "S39.7b and tells it to name the answer it expected to settle one" \
+         'why it does not' "$ps2"
+contains "S39.7c and to drop a question an answer did settle" \
+         'do not ask it again' "$ps2"
+
+# The block must only appear when there IS a prior question, or every first
+# round carries an empty heading telling the model to check nothing.
+if grep -q 'grep -c .\^\\\[ASK' "$ROOT/product.sh"; then
+  ok "S39.7d the block is conditional on a prior question existing"
+else
+  bad "S39.7d the block is conditional on a prior question existing" \
+      "no count guard — a first round would carry an empty prior-questions section"
+fi
+
 summary

@@ -628,6 +628,23 @@ of the ask, do not ask any of them again, and if a finding below is answered
 here then say so and fix the requirement to match:' \
     "$(readcap "answers/$STORY.md")"; fi)
 
+$(if [ -f "$JOURNAL" ] && [ "$(grep -c '^\[ASK\]' "$JOURNAL")" -gt 0 ]; then
+    printf '%s\n\n%s\n' \
+    'QUESTIONS YOU HAVE ALREADY PUT TO THIS PERSON. You could not see these
+before, which is why one gap was put to them three times across three rounds
+while they experienced it as the story being stuck in the same place.
+
+If anything you are about to ask is one of these again, you must say so in that
+exact question: name the answer above that you expected to settle it, and say
+in one sentence why it does not. "''You capped the history at 72 hours, which
+tells me how far back to read but not how to attribute a session that was
+already running when the window opened''" is a question a person can answer.
+The same sentence a third time with no acknowledgement is not.
+
+And if one of these IS in fact settled by an answer above, do not ask it again
+at all — fix the requirement and say which answer settled it.' \
+    "$(grep '^\[ASK\]' "$JOURNAL" | tail -12 | cut -c1-400)"; fi)
+
 Fix ONLY what the ask already settles. A criterion the ask implies and the
 requirement forgot — say, the breakdown surviving a reopen when the totals
 already have that criterion — is yours to add.
