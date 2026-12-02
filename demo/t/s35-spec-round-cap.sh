@@ -221,7 +221,11 @@ fi
 # wrote it down". P3 means "indistinguishable from outside the product". A P2 or
 # P3 is worth recording; it is not a reason a story may never be built.
 QLF="$ROOT/qa-lead.sh"
-qlblk=$(awk '/_ROUND" -ge "\$_MAXR/{inb=1} inb{print} inb && /^    fi$/{exit}' "$QLF")
+# Anchored on the branch that carries the RULE -- the one that also tests the
+# P1 count -- not on the first line mentioning the cap. qa-lead has two: the
+# round-note block that tells the model it is the last round, and this one. The
+# looser pattern matched the note block and reported the rule missing.
+qlblk=$(awk '/_ROUND" -ge "\$_MAXR" \] && \[ "\$_p1"/{inb=1} inb{print} inb && /^    fi$/{exit}' "$QLF")
 if [ -n "$qlblk" ]; then
   ok "S35.11a qa-lead has a round-cap branch"
   contains "S35.11b it is conditional on no P1 open" '_p1' "$qlblk"

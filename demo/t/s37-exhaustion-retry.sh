@@ -127,7 +127,10 @@ fi
 # its own copy of the same failure handling. Four copies of a decision is four
 # places for it to be wrong.
 for r in product.sh qa-lead.sh techlead.sh; do
-  if [ "$(grep -c 'maybe_park_retry' "$ROOT/$r")" -gt 0 ]; then
+  # park_retry_now, not maybe_park_retry: renamed when it stopped reading stdin,
+  # because the stdin version forced every caller into a pipe and a pipe made
+  # its exit unreachable. See S38.
+  if [ "$(grep -c 'park_retry_now' "$ROOT/$r")" -gt 0 ]; then
     ok "S37.6 $r classifies before failing"
   else
     bad "S37.6 $r classifies before failing" \
