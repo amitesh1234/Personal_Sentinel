@@ -1,4 +1,4 @@
-# The Second Key — architecture
+# Personal Sentinel — architecture
 
 The system exists to prevent one failure: **an agent given a loose requirement
 quietly fills the gaps with its own guesses, and nobody notices until
@@ -217,7 +217,7 @@ is not a mechanism that works.** Verify the consumer, not the emitter.
 | `knowledge/` | technical docs for agents, ≤800 tokens each | delivery |
 | `logs/tasks/` | per-task record of what happened | delivery |
 | `checks.sh`, `scripts/`, `lib/`, `hooks/` | the machine | product |
-| `ui/` | the board (separate repo: `second_key_fe`) | product |
+| `ui/` | the board and the other three pages | product |
 
 `scripts/product-owned.txt` is the authoritative ownership list; gate 8 derives
 its guard from it.

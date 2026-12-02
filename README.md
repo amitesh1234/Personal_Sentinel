@@ -1,4 +1,4 @@
-<h1 align="center">THE SECOND KEY</h1>
+<h1 align="center">PERSONAL SENTINEL</h1>
 
 <p align="center">
   <strong>An agent factory that is not allowed to mark its own homework.</strong><br>
@@ -31,9 +31,10 @@ whether the *question* was ever settled.
 
 > **An AI agent must not be allowed to decide that its own work is finished.**
 
-One agent turns one key. A second key is always required, and **the second key
-is never held by the agent that did the work**. This repository is what it costs
-to take that decision away from the model and give it to a mechanism.
+One agent turns one key. **A second key is always required, and it is never held
+by the agent that did the work.** Personal Sentinel is the thing that holds the
+second key — and this repository is what it costs to take that decision away
+from the model and give it to a mechanism.
 
 ---
 
@@ -42,7 +43,7 @@ to take that decision away from the model and give it to a mechanism.
 Frontend and backend, one repo, one system.
 
 ```
-THE SECOND KEY
+PERSONAL SENTINEL
 │
 ├── ui/                     ← FRONTEND · 7 pages, zero build step, zero deps
 │   ├── board.html              Jira-style board: columns, swimlanes, questions panel
@@ -243,8 +244,8 @@ labelled as such.
 ## Run it
 
 ```bash
-git clone https://github.com/amitesh1234/second_key_be.git
-cd second_key_be
+git clone https://github.com/amitesh1234/Personal_Sentinel.git
+cd Personal_Sentinel
 
 ./checks.sh                      # the oracle — exit 0 means mergeable
 bash demo/t/s37-exhaustion-retry.sh   # the retry/backoff suite
