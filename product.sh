@@ -636,10 +636,16 @@ while they experienced it as the story being stuck in the same place.
 
 If anything you are about to ask is one of these again, you must say so in that
 exact question: name the answer above that you expected to settle it, and say
-in one sentence why it does not. "''You capped the history at 72 hours, which
-tells me how far back to read but not how to attribute a session that was
-already running when the window opened''" is a question a person can answer.
-The same sentence a third time with no acknowledgement is not.
+in one sentence why it does not. For example -- you capped the history at 72
+hours, which tells me how far back to read but not how to attribute a session
+that was already running when the window opened -- is a question a person can
+answer. The same sentence a third time with no acknowledgement is not.
+
+(No quotation marks in that example, deliberately. This whole prompt is one
+single-quoted shell string and a stray quote closes it early: unescaped prose
+quotes once split the QA prompt into eight separate arguments and bash executed
+the rest of the role description as commands. demo/t/s34 fails the build on it,
+and it just caught this very block.)
 
 And if one of these IS in fact settled by an answer above, do not ask it again
 at all — fix the requirement and say which answer settled it.' \
