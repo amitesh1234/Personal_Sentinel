@@ -149,23 +149,39 @@ classify_failure() {                # classify_failure <now-epoch> <<< "$json"
 #
 # Exit 75 is EX_TEMPFAIL, and the dispatchers read it as "this account cannot
 # run right now" rather than "this story is broken".
-maybe_park_retry() {      # maybe_park_retry <journal> <id> <<< "$out"
-  local journal="$1" id="$2" out cls reason at
-  out="$(cat)"
-  cls="$(printf '%s' "$out" | classify_failure "$(date -u +%s)")" || return 1
-  reason="${cls%% *}"; at="${cls##* }"
+# park_retry_now — journal a retry window, tell the board, and exit 75.
+#
+# TAKES THE CLASSIFICATION AS ARGUMENTS, and must be called DIRECTLY — never on
+# the right-hand side of a pipe.
+#
+# The first version of this read the result JSON from stdin, which meant every
+# caller wrote `printf '%s' "$out" | maybe_park_retry ... || true`. The right
+# side of a pipe runs in a subshell, so `exit 75` exited the SUBSHELL and the
+# `|| true` swallowed it; the script then fell through to `exit 1` and filed the
+# exhaustion as a defect. The guard was present at six sites and inert at all
+# six. scripts/lib.sh documents this exact trap about base_ref -- "a guard that
+# cannot reach the process it guards" -- and I built another one.
+#
+# Classification is the part that is safe in a subshell, because it only prints.
+# So the contract is: classify in `$( )`, park in the main shell.
+#
+#   if cls="$(printf '%s' "$out" | classify_failure "$(date -u +%s)")"; then
+#     park_retry_now "$JOURNAL" "$ID" "${cls%% *}" "${cls##* }"
+#   fi
+park_retry_now() {        # park_retry_now <journal> <id> <reason> <epoch>
+  local journal="$1" id="$2" reason="$3" at="$4"
   mkdir -p "$(dirname "$journal")" 2>/dev/null || true
-  {
-    printf '[RETRY-AFTER] %s :: %s — the session did not run, so there is nothing to decide\n' "$at" "$reason"
-  } >> "$journal" 2>/dev/null || true
+  printf '[RETRY-AFTER] %s :: %s — the session did not run, so there is nothing to decide\n' \
+    "$at" "$reason" >> "$journal" 2>/dev/null || true
   chmod 0666 "$journal" 2>/dev/null || true
   # Board only: notify.sh reaches Telegram for `waiting` and `too-big` alone,
   # and a quota refilling is neither.
   ./lib/notify.sh "$id" retry \
     "$reason — retrying at $(date -u -d "@$at" +%H:%M) UTC, nothing needed from anyone" \
     >/dev/null 2>&1 || true
-  printf '%s: %s — not a failure, retrying at %s UTC\n' "$id" "$reason" "$(date -u -d "@$at" +%H:%M)" >&2
-  exit 75
+  printf '%s: %s — not a failure, retrying at %s UTC\n' \
+    "$id" "$reason" "$(date -u -d "@$at" +%H:%M)" >&2
+  exit 75                 # EX_TEMPFAIL — reaches the real shell, not a subshell
 }
 
 # ---- the lane half -------------------------------------------------------

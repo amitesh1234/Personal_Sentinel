@@ -111,7 +111,7 @@ cd "$ROOT" || exit 1
 if [ -f ./lib/retry.sh ]; then
   . ./lib/retry.sh
 else
-  maybe_park_retry() { return 1; }
+  park_retry_now() { return 1; }
   classify_failure() { return 1; }
 fi
 
@@ -261,11 +261,16 @@ Output ONLY question blocks in the documented three-line shape, or the single
   if [ "$rc" -ne 0 ]; then
     { printf '\n--- product --interrogate exited %s ---\n' "$rc"
       printf '%s\n' "$out" | head -c 2000; } >> "$LOG"
+    # The guard runs BEFORE the [STOP] is written.
+    #
+    # Recorded first, the journal said both "the round stopped" and "retrying at
+    # 09:12" about the same run -- contradictory state on a board that reads
+    # these markers to decide whether anything is wrong. A [STOP] means a
+    # failure somebody may need to look at; an exhausted quota is not one.
+    if _cls="$(printf '%s' "$out" | classify_failure "$(date -u +%s)")"; then
+      park_retry_now "$JOURNAL" "product-$STORY" "${_cls%% *}" "${_cls##* }"
+    fi
     record "[STOP] product exited $rc during interrogation — see $LOG"
-    # Exhaustion is not failure. Classify first: an expired token or a spent
-    # quota has no decision in it and resolves on a clock, so it parks with a
-    # retry time and exits 75 rather than telling someone their story broke.
-    printf '%s' "$out" | maybe_park_retry "$JOURNAL" "product-$STORY" || true
     notify failed "$STORY: product exited $rc while hardening the ask"; exit 1
   fi
 
@@ -383,11 +388,16 @@ Decide which of these it is, and say which in your reply:
     # captured into a variable and thrown away.
     { printf '\n--- product exited %s on card %s ---\n' "$rc" "$NUM"
       printf '%s\n' "$out" | head -c 2000; } >> "$LOG"
+    # The guard runs BEFORE the [STOP] is written.
+    #
+    # Recorded first, the journal said both "the round stopped" and "retrying at
+    # 09:12" about the same run -- contradictory state on a board that reads
+    # these markers to decide whether anything is wrong. A [STOP] means a
+    # failure somebody may need to look at; an exhausted quota is not one.
+    if _cls="$(printf '%s' "$out" | classify_failure "$(date -u +%s)")"; then
+      park_retry_now "$JOURNAL" "product-$STORY" "${_cls%% *}" "${_cls##* }"
+    fi
     record "[STOP] product exited $rc on card $NUM — see $LOG"
-    # Exhaustion is not failure. Classify first: an expired token or a spent
-    # quota has no decision in it and resolves on a clock, so it parks with a
-    # retry time and exits 75 rather than telling someone their story broke.
-    printf '%s' "$out" | maybe_park_retry "$JOURNAL" "product-$STORY" || true
     notify failed "product could not answer $NUM"; exit 1
   fi
 
@@ -561,11 +571,16 @@ $FINDINGS — that is the QA lead's." \
   if [ "$rc" -ne 0 ]; then
     { printf '\n--- product exited %s revising ---\n' "$rc"
       printf '%s\n' "$out" | head -c 2000; } >> "$LOG"
+    # The guard runs BEFORE the [STOP] is written.
+    #
+    # Recorded first, the journal said both "the round stopped" and "retrying at
+    # 09:12" about the same run -- contradictory state on a board that reads
+    # these markers to decide whether anything is wrong. A [STOP] means a
+    # failure somebody may need to look at; an exhausted quota is not one.
+    if _cls="$(printf '%s' "$out" | classify_failure "$(date -u +%s)")"; then
+      park_retry_now "$JOURNAL" "product-$STORY" "${_cls%% *}" "${_cls##* }"
+    fi
     record "[STOP] product exited $rc revising — see $LOG"
-    # Exhaustion is not failure. Classify first: an expired token or a spent
-    # quota has no decision in it and resolves on a clock, so it parks with a
-    # retry time and exits 75 rather than telling someone their story broke.
-    printf '%s' "$out" | maybe_park_retry "$JOURNAL" "product-$STORY" || true
     notify failed "$STORY: product could not revise"; exit 1
   fi
 
@@ -708,11 +723,16 @@ rc=$?
 if [ "$rc" -ne 0 ]; then
   { printf '\n--- product exited %s ---\n' "$rc"
     printf '%s\n' "$out" | head -c 2000; } >> "$LOG"
+    # The guard runs BEFORE the [STOP] is written.
+    #
+    # Recorded first, the journal said both "the round stopped" and "retrying at
+    # 09:12" about the same run -- contradictory state on a board that reads
+    # these markers to decide whether anything is wrong. A [STOP] means a
+    # failure somebody may need to look at; an exhausted quota is not one.
+    if _cls="$(printf '%s' "$out" | classify_failure "$(date -u +%s)")"; then
+      park_retry_now "$JOURNAL" "product-$STORY" "${_cls%% *}" "${_cls##* }"
+    fi
   record "[STOP] product exited $rc — see $LOG"
-  # Exhaustion is not failure. Classify first: an expired token or a spent
-    # quota has no decision in it and resolves on a clock, so it parks with a
-    # retry time and exits 75 rather than telling someone their story broke.
-    printf '%s' "$out" | maybe_park_retry "$JOURNAL" "product-$STORY" || true
     notify failed "$STORY: product exited $rc"; exit 1
 fi
 

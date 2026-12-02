@@ -41,7 +41,7 @@ cd "$ROOT" || exit 1
 if [ -f ./lib/retry.sh ]; then
   . ./lib/retry.sh
 else
-  maybe_park_retry() { return 1; }
+  park_retry_now() { return 1; }
   classify_failure() { return 1; }
 fi
 
@@ -653,11 +653,16 @@ out=$(timeout "${MAX_SECONDS:-3600}" claude -p "${MODEL_ARGS[@]}" --settings "$S
 rc=$?
 if [ "$rc" -ne 0 ]; then
   { printf '\n--- techlead exited %s ---\n' "$rc"; printf '%s\n' "$out" | head -c 2000; } >> "$LOG"
+    # The guard runs BEFORE the [STOP] is written.
+    #
+    # Recorded first, the journal said both "the round stopped" and "retrying at
+    # 09:12" about the same run -- contradictory state on a board that reads
+    # these markers to decide whether anything is wrong. A [STOP] means a
+    # failure somebody may need to look at; an exhausted quota is not one.
+    if _cls="$(printf '%s' "$out" | classify_failure "$(date -u +%s)")"; then
+      park_retry_now "$JOURNAL" "techlead-$STORY" "${_cls%% *}" "${_cls##* }"
+    fi
   record "[STOP] techlead exited $rc — see $LOG"
-  # Exhaustion is not failure. Classify first: an expired token or a spent
-    # quota has no decision in it and resolves on a clock, so it parks with a
-    # retry time and exits 75 rather than telling someone their story broke.
-    printf '%s' "$out" | maybe_park_retry "$JOURNAL" "techlead-$STORY" || true
     notify failed "$STORY: the tech lead exited $rc"; exit 1
 fi
 printf '%s\n' "$out" | head -c 4000 >> "$LOG"
