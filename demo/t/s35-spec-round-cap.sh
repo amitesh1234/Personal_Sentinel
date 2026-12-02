@@ -280,4 +280,32 @@ contains "S35.12d restamps an indented line"                      '[AMBIGUOUS:P1
 contains "S35.12e leaves [READY] alone"                           '[READY]'                    "$out"
 contains "S35.12f leaves prose alone"                             'prose mentioning :i1:'      "$out"
 
+# --- S35.13  passing at the cap withdraws the moot questions -------------
+# The analytics story escalated a question to the owner and then passed at the
+# round cap WITHOUT it, leaving them holding a question nothing would consume.
+# Answering it would have changed nothing — which is worse than never being
+# asked, because it spends the one resource this entire design exists to
+# protect.
+qlc="$(cat "$QLF")"
+capblk=$(awk '/no P1 open at the round cap/{inb=1} inb{print} inb && /^    fi$/{exit}' "$QLF")
+contains "S35.13a the cap-pass withdraws open questions" 'withdrawn' "$capblk"
+contains "S35.13b into the product journal, where the ASK lines live" \
+         'review/product-$STORY.md' "$capblk"
+# A bare [ANSWER] with no q=<id> is how api.py closes every question above it.
+# With an id it would close exactly one and leave the rest standing.
+# CODE only. The comment inside that branch explains the bare-[ANSWER] rule and
+# therefore contains "q=<id>", so checking the whole block reported the code as
+# wrong because of prose describing why it is right. That is the FOURTH check in
+# this repo to fire on a comment about itself; strip comments first, always.
+capcode=$(printf '%s\n' "$capblk" | grep -vE '^[[:space:]]*#')
+if [ "$(printf '%s' "$capcode" | grep -c 'ANSWER\] withdrawn')" -gt 0 ]; then
+  lacks "S35.13c the withdrawal is BARE, so it closes all of them" 'q=' "$capcode"
+else
+  bad "S35.13c the withdrawal is bare" "no [ANSWER] withdrawn line in the cap branch"
+fi
+# It must not claim somebody answered. Nobody did.
+contains "S35.13d and says they were not answered" 'not answered' "$capcode"
+# Only when something is actually open, or every cap-pass appends noise.
+contains "S35.13e only when a question is open" 'grep -c' "$capblk"
+
 summary

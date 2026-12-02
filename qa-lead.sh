@@ -367,6 +367,28 @@ case "$verdict" in
       record "[NOTE] round $_ROUND of $_MAXR reached with ${_n:-0} finding(s) open and none graded P1 — passing the story; every finding stays in this verdict for the build to read"
       write_criteria || exit $?
       record "[READY] qa-lead :: no P1 open at the round cap, criteria written over ${_n:-0} recorded note(s)"
+      # Withdraw any question still standing on the owner's desk.
+      #
+      # The analytics story escalated a question, then passed at the cap without
+      # it — so the owner was left holding a question that nothing would consume.
+      # Answering it would have changed nothing, which is worse than never being
+      # asked: it spends the one resource this whole design exists to protect.
+      #
+      # A bare [ANSWER] with no q=<id> is how the board closes every question
+      # above it (api.py's last_bare rule), and it is the only mechanism that
+      # exists. The text says withdrawn rather than answered because nobody
+      # answered it, and the [ASK] lines stay in the journal as the record of
+      # what was asked. The owner can still overturn any assumption on the
+      # board; they are simply no longer blocking.
+      _pj="review/product-$STORY.md"
+      if [ -f "$_pj" ] && [ "$(grep -c '^\[ASK\]' "$_pj")" -gt 0 ]; then
+        _lastmark="$(grep -oE '^\[(ASK|ANSWER)' "$_pj" | tail -1)"
+        if [ "$_lastmark" = "[ASK" ]; then
+          printf '%s\n' "[ANSWER] withdrawn :: the QA lead passed this story at the round cap, so the question(s) above are no longer blocking anything — they were not answered, and nothing is waiting on them" >> "$_pj"
+          chmod 0666 "$_pj" 2>/dev/null || true
+          echo "  withdrew the open question(s) — the story passed without them"
+        fi
+      fi
       notify pr "$STORY: passed at the round cap — ${_n:-0} note(s) recorded, nothing needed a person"
       echo "$STORY: [READY] at the round cap + criteria"; exit 0
     fi
