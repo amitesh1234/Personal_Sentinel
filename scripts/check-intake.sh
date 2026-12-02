@@ -65,16 +65,41 @@ for r in $REQS; do
   esac
 done
 
-# --- 4. every requirement is claimed by exactly one task ------------------
-# Claimed twice and two tasks both own it, so neither is the one that failed.
+# --- 4. every requirement is owned, at the grain this story has reached ----
 # Claimed never and gate 6 never asks for it: the requirement ships untested.
+# That half is unconditional.
+#
+# "Exactly one task" is the right rule only BEFORE the split. Product drafts one
+# coarse task per requirement, and at that stage two claims really do mean
+# neither task owns the failure.
+#
+# After the tech lead splits, the decomposition is per CRITERION: a requirement
+# with sixteen criteria is deliberately spread across sixteen tasks, and
+# check-decomp.py enforces that each criterion is claimed exactly once. So this
+# rule and that one became incompatible the moment a story was split, and both
+# split stories on llm-cost-tracker failed here for that reason alone —
+# "REQ-012 is claimed by 11 tasks" on a decomposition check-decomp had just
+# called correct. The analytics story then bounced between the split and the QA
+# lead, each refusing for the other's reason.
+#
+# review/criteria-<story>.md exists only once the QA lead has passed the story,
+# so its presence is exactly "the split is now the governing decomposition".
+# Deferring here is not a weakening: ownership of a failure becomes the task
+# owning the failing CRITERION, which is strictly more precise than the task
+# owning the requirement.
+_SPLIT=no
+[ -f "review/criteria-$STORY.md" ] && _SPLIT=yes
 for r in $REQS; do
   n=$(grep -lE "^claims:.*\b$r\b" "$TASKDIR"/*.md 2>/dev/null | wc -l)
-  case "$n" in
-    0) err "$r is claimed by no task — it would ship with no acceptance test" ;;
-    1) ok "$r claimed once" ;;
-    *) err "$r is claimed by $n tasks — neither owns it when it fails" ;;
-  esac
+  if [ "$n" -eq 0 ]; then
+    err "$r is claimed by no task — it would ship with no acceptance test"
+  elif [ "$n" -eq 1 ]; then
+    ok "$r claimed once"
+  elif [ "$_SPLIT" = yes ]; then
+    ok "$r claimed by $n tasks — split by criterion; check-decomp.py owns uniqueness"
+  else
+    err "$r is claimed by $n tasks — neither owns it when it fails"
+  fi
 done
 
 # --- 5. no task claims a requirement that does not exist ------------------

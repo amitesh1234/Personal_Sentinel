@@ -429,15 +429,31 @@ sweep_one() {                       # sweep_one <repo> -> 0 if it ran something
     ( cd "$repo" && ./techlead.sh "$slug" ) 2>&1 | sed "s/^/  [techlead $slug] /"
     rc=${PIPESTATUS[0]}
 
-    # Put them back on any failure, before anything reads tasks/ and concludes
-    # the story has no decomposition.
-    if [ "$rc" -ne 0 ]; then
+    # Put them back ONLY IF THE SPLIT PRODUCED NOTHING.
+    #
+    # A split REPLACES a decomposition, so restoring the old drafts next to a new
+    # one mixes two of them. That happened: the tech lead wrote a complete
+    # 52-task decomposition for usage-analytics-api and then emitted [BLOCKED] to
+    # flag two questions a human must settle — a non-zero exit that is a real
+    # answer, not a crash. My restore dropped the seven old drafts back on top,
+    # and the next gate reported "REQ-101 is claimed by 8 tasks — neither owns it
+    # when it fails" for every requirement in the story.
+    #
+    # So the test is not "did it exit non-zero" but "is there a decomposition
+    # now". An empty directory means the split genuinely produced nothing — it
+    # could not spawn, it timed out, it was killed — and that is the case the
+    # stash exists for. A directory with briefs in it is the tech lead's work,
+    # whatever its exit code, and the old drafts must stay gone.
+    _new=$(find "$repo/tasks/$slug" -maxdepth 1 -name '*.md' 2>/dev/null | wc -l)
+    if [ "$rc" -ne 0 ] && [ "${_new:-0}" -eq 0 ]; then
       _back=0
       for _b in "$_stash"/*.md; do
         [ -e "$_b" ] || continue
         mv -f "$_b" "$repo/tasks/$slug/" 2>/dev/null && _back=$((_back + 1))
       done
-      [ "$_back" -gt 0 ] && log "$slug: the split failed — restored $_back task brief(s)"
+      [ "$_back" -gt 0 ] && log "$slug: the split produced nothing — restored $_back task brief(s)"
+    elif [ "$rc" -ne 0 ]; then
+      log "$slug: the split was refused but wrote $_new brief(s) — keeping them; the old drafts are not restored, because a split replaces a decomposition"
     fi
     rm -rf "$_stash" 2>/dev/null
 
