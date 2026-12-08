@@ -298,6 +298,14 @@ PYTHONPATH=src python3 -c "from pathlib import Path; from factory.api import ser
 
 ---
 
+---
+
+## License
+
+[MIT](LICENSE). Use it, fork it, build on it.
+
+---
+
 <p align="center">
   <sub>254 commits · 7,156 lines of Python · 14,505 lines of shell · 25 knowledge docs<br>
   Built with <a href="https://claude.com/claude-code">Claude Code</a></sub>
